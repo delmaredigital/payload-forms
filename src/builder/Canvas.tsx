@@ -11,7 +11,7 @@ const withSettings = (question: Question, settings?: Record<string, unknown>): Q
 export function TypePicker({ onPick }: { onPick: (type: string) => void }) {
   const { types, typeOptions } = useEditor()
   const custom = [...types.keys()].filter((name) => !typeInfo.some((info) => info.name === name))
-  const groups = [...new Set(typeInfo.map(({ group }) => group))].map((group) => ({ group: group as string, names: typeInfo.filter((info) => info.group === group).map(({ name }) => name) }))
+  const groups = [...new Set(typeInfo.map(({ group }) => group))].map((group) => ({ group: group as string, names: typeInfo.filter((info) => info.group === group && types.has(info.name)).map(({ name }) => name) }))
   if (custom.length) groups.push({ group: 'Your own', names: custom })
   return groups.map(({ group, names }) => (
     <div key={group} className="pfb-types__group">

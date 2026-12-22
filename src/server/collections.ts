@@ -3,6 +3,7 @@ import { validateDefinition, validateFollowUps, type FormDefinition } from '../c
 import { isRecord, stableStringify } from '../core/util.js'
 import { encryptionHooks } from './encrypt.js'
 import { createEndpoints, createResponseEndpoints } from './endpoints.js'
+import { fileCollection } from './files.js'
 import { latestVersion } from './live.js'
 import type { BuilderSettings, FormsContext } from './options.js'
 
@@ -19,7 +20,7 @@ export function createCollections(context: FormsContext): CollectionConfig[] {
   const actions = (options.followUps?.actions ?? []).map(({ name, label, description, inputs }) => ({ name, label, description, inputs }))
   const media = options.media === undefined ? undefined : [options.media].flat()
 
-  const custom = { payloadForms: { formURL: options.formURL, media, slugs, actions, encrypted: Boolean(encrypt) } satisfies BuilderSettings }
+  const custom = { payloadForms: { formURL: options.formURL, media, slugs, actions, encrypted: Boolean(encrypt), uploads: Boolean(options.uploads) } satisfies BuilderSettings }
 
   const forms: CollectionConfig = {
     slug: slugs.forms,
@@ -100,6 +101,8 @@ export function createCollections(context: FormsContext): CollectionConfig[] {
           if (totalDocs) {
             throw new APIError(`This form has ${totalDocs} ${totalDocs === 1 ? 'response' : 'responses'}. Delete them first, or stop accepting responses instead.`, 409, null, true)
           }
+          // Files someone chose without sending the form.
+          if (options.uploads) await req.payload.delete({ collection: slugs.files, where: { form: { equals: id } }, req, overrideAccess: true })
           await req.payload.delete({ collection: slugs.versions, where: { form: { equals: id } }, req, overrideAccess: true })
         },
       ],
@@ -159,6 +162,7 @@ export function createCollections(context: FormsContext): CollectionConfig[] {
         async ({ id, req }) => {
           // Payload has already checked that this user may delete the response. What was done with it goes too.
           await req.payload.delete({ collection: slugs.deliveries, where: { response: { equals: id } }, req, overrideAccess: true })
+          if (options.uploads) await req.payload.delete({ collection: slugs.files, where: { response: { equals: id } }, req, overrideAccess: true })
         },
       ],
     },
@@ -185,8 +189,9 @@ export function createCollections(context: FormsContext): CollectionConfig[] {
     indexes: [{ fields: ['status', 'nextAttemptAt'] }],
   }
 
-  const all = { forms, versions, responses, deliveries }
-  return (Object.keys(all) as (keyof typeof all)[]).map((name) => options.overrides?.[name]?.(all[name]) ?? all[name])
+  const files = options.uploads ? { files: fileCollection(context, { create: nobody, read: manage, update: nobody, delete: nobody }) } : {}
+  const all: Partial<Record<keyof typeof slugs, CollectionConfig>> = { forms, versions, responses, deliveries, ...files }
+  return (Object.entries(all) as [keyof typeof slugs, CollectionConfig][]).map(([name, collection]) => options.overrides?.[name]?.(collection) ?? collection)
 }
 
 /**

@@ -2,10 +2,11 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState, type ComponentType, type FormEvent } from 'react'
 import {
-  createQuestionTypes, evaluateForm, getSteps, resolveText,
+  createQuestionTypes, evaluateForm, fileEnding, getSteps, resolveText,
   type AnswerError, type Answers, type Evaluation, type FormDefinition, type QuestionType,
 } from '../core/index.js'
 import type { FieldProps, FormContext } from './fields.js'
+import type { UploadFile } from './FileField.js'
 import { DoneAction, Frame, Screen, StepView } from './stage.js'
 import { createTexts } from './texts.js'
 
@@ -13,6 +14,7 @@ export interface FormToShow {
   id: string | number
   version: number
   definition: FormDefinition
+  maxFileBytes?: number
 }
 export interface SendBody { version: number; key: string; answers: Answers; locale?: string; token?: string; trap?: string }
 export type SendResult = { ok: true } | { ok: false; error: string; answers?: Record<string, AnswerError> }
@@ -48,6 +50,8 @@ export interface PayloadFormProps {
   className?: string
   /** Replaces sending. The builder uses it to test a form without storing anything. */
   send?: (body: SendBody) => Promise<SendResult>
+  /** Replaces sending files. */
+  upload?: UploadFile
   /** Told after every change, with what the visitor sees now. */
   onChange?: (values: Answers, evaluation: Evaluation) => void
 }
@@ -56,13 +60,27 @@ const newKey = () => Array.from(crypto.getRandomValues(new Uint8Array(16)), (byt
 const SEND_ERRORS: Record<string, string> = {
   tooManyRequests: 'sendTooMany', verificationFailed: 'sendRefused', notAllowed: 'sendNotAllowed', tooLarge: 'sendTooLarge', formChanged: 'formUpdated',
 }
+/** Codes a visitor can do something about. Everything else is "try again". */
+const FILE_ERRORS: Record<string, string> = { tooManyRequests: 'fileTooOften' }
+async function sendFile(url: string, version: number, file: File, question: string): ReturnType<UploadFile> {
+  const query = new URLSearchParams({ version: String(version), question, ending: fileEnding(file.name) })
+  const response = await fetch(`${url}?${query}`, { method: 'POST', headers: { 'Content-Type': 'application/octet-stream' }, body: file })
+  const result = (await response.json()) as { ok: boolean; file?: string; error?: string; problem?: AnswerError }
+  return result.ok && result.file ? { file: result.file } : { error: result.problem ?? { code: FILE_ERRORS[result.error ?? ''] ?? 'fileFailed' } }
+}
 type Place = 'welcome' | 'closed' | 'done' | number
 
 /** A published form, ready to fill in. */
 export function PayloadForm(props: PayloadFormProps) {
+  const { form, serverURL = '', path = '/api/forms' } = props
+  // Another form starts from the beginning: answers, step and errors belong to one form.
+  return <LiveForm key={`${serverURL}${path}/${form.id}`} {...props} />
+}
+
+function LiveForm(props: PayloadFormProps) {
   const {
     form, locale, fallbackLocale, messages, questionTypes, components, fonts, serverURL = '', path = '/api/forms',
-    getToken, onSent, fullPage, remember = true, styles, className, send, onChange,
+    getToken, onSent, fullPage, remember = true, styles, className, send, upload, onChange,
   } = props
   // Replaced when the form changes while someone is filling it in.
   const [updated, setUpdated] = useState<FormToShow>()
@@ -70,16 +88,22 @@ export function PayloadForm(props: PayloadFormProps) {
   const { definition } = live
   const types = useMemo(() => createQuestionTypes(questionTypes), [questionTypes])
   const context = useMemo<FormContext>(() => ({
-    locale, fallbackLocale, messages, types, components, origin: serverURL, texts: createTexts(messages),
-  }), [locale, fallbackLocale, messages, types, components, serverURL])
+    locale, fallbackLocale, messages, types, components, origin: serverURL, texts: createTexts(messages), maxFileBytes: live.maxFileBytes,
+    upload: upload ?? ((file, question) => sendFile(`${serverURL}${path}/${live.id}/files`, live.version, file, question.id)),
+  }), [locale, fallbackLocale, messages, types, components, serverURL, path, live, upload])
   const { texts } = context
 
   const [values, setValues] = useState<Answers>({})
+  /** Newer than `values` while several changes arrive before the next render. */
+  const newest = useRef<Answers>(values)
+  const change = (next: Answers) => { newest.current = next; setValues(next) }
   const [place, setPlace] = useState<Place>(definition.welcome ? 'welcome' : 0)
   const [errors, setErrors] = useState<Record<string, AnswerError>>({})
   const [notice, setNotice] = useState('')
   const [sending, setSending] = useState(false)
   const key = useRef('')
+  /** The answers the key was used for. */
+  const sentAs = useRef('')
   const stepRef = useRef<HTMLDivElement>(null)
   const trapRef = useRef<HTMLInputElement>(null)
   /** What to focus after the next render. Nothing on load: the form may sit far down the page. */
@@ -96,17 +120,19 @@ export function PayloadForm(props: PayloadFormProps) {
     if (!remember) return
     // Private windows and full storage throw. The form works without it.
     try {
-      if (next) sessionStorage.setItem(storageKey, JSON.stringify({ values: next, key: key.current }))
+      if (next) sessionStorage.setItem(storageKey, JSON.stringify({ values: next, key: key.current, sent: sentAs.current }))
       else sessionStorage.removeItem(storageKey)
     } catch { /* see above */ }
   }, [remember, storageKey])
   useEffect(() => {
     if (!remember) return
     try {
-      const saved = JSON.parse(sessionStorage.getItem(storageKey) ?? 'null') as { values?: Answers; key?: string } | null
+      const saved = JSON.parse(sessionStorage.getItem(storageKey) ?? 'null') as { values?: Answers; key?: string; sent?: string } | null
       if (saved?.values && typeof saved.values === 'object') {
         key.current = saved.key ?? ''
-        setValues(saved.values)
+        // Without the old key, answers changed since would look like the ones already sent.
+        sentAs.current = saved.sent ?? ''
+        change(saved.values)
       }
     } catch { /* see above */ }
   }, [remember, storageKey])
@@ -138,9 +164,10 @@ export function PayloadForm(props: PayloadFormProps) {
     focusNext.current = 'step'
   }
   const answer = (id: string, value: unknown) => {
-    const next = { ...values, [id]: value }
-    if (value === undefined || value === '') delete next[id]
-    setValues(next)
+    const now = typeof value === 'function' ? (value as (current: unknown) => unknown)(newest.current[id]) : value
+    const next = { ...newest.current, [id]: now }
+    if (now === undefined || now === '') delete next[id]
+    change(next)
     store(next)
     if (errors[id]) setErrors(({ [id]: _, ...rest }) => rest)
   }
@@ -171,18 +198,24 @@ export function PayloadForm(props: PayloadFormProps) {
     if (Object.keys(seen.errors).length && showErrors(seen.errors)) return
     setSending(true)
     setNotice('')
-    key.current ||= newKey()
+    // As typed: the server reads them itself, and a question type may turn what it reads into something else.
+    const answers = Object.fromEntries(Object.keys(seen.answers).map((id) => [id, values[id]]))
+    // A retry with the same answers keeps its key, so it is stored once. Corrected answers must never pass as already sent.
+    const snapshot = JSON.stringify(answers)
+    if (!key.current || sentAs.current !== snapshot) key.current = newKey()
+    sentAs.current = snapshot
     store(values)
     try {
       const token = await getToken?.()
       const result = await (send ?? post)({
-        version: live.version, key: key.current, answers: seen.answers, ...(locale && { locale }), ...(token && { token }),
+        version: live.version, key: key.current, answers, ...(locale && { locale }), ...(token && { token }),
         ...(trapRef.current?.value && { trap: trapRef.current.value }),
       })
       if (result.ok) {
         key.current = ''
         store()
-        setValues({})
+        sentAs.current = ''
+        change({})
         setErrors({})
         go('done')
         onSent?.(seen.answers)

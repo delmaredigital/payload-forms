@@ -19,7 +19,7 @@ let docs: any[]
 let deliveries: any[]
 let calls: [string, string, any][]
 let fail = false
-const slugs = { forms: 'forms', versions: 'form-versions', responses: 'form-responses', deliveries: 'form-deliveries' }
+const slugs = { forms: 'forms', versions: 'form-versions', responses: 'form-responses', deliveries: 'form-deliveries', files: 'form-files' }
 let user = userEvent.setup()
 beforeEach(() => {
   user = userEvent.setup()

@@ -1,4 +1,5 @@
 import { checkImage, videoSource } from './design.js'
+import { fileQuestion } from './files.js'
 import type { AnswerError, Choice, LocalizedText, ParsedAnswer, QuestionType, QuestionTypes } from './types.js'
 import { isId, isRecord, isStorable, own, resolveText } from './util.js'
 
@@ -183,6 +184,7 @@ export const builtInTypes: readonly QuestionType[] = [
     format: (value: Address) => [value.line1, value.line2, [value.postalCode, value.city].filter(Boolean).join(' '), value.region, value.country].filter(Boolean).join(', '),
   },
   // A heading or a paragraph between questions. The label is the heading, the help text goes under it.
+  fileQuestion,
   { name: 'statement', kind: 'none', settings: { size: oneOf('small', 'medium', 'large'), align: oneOf('start', 'center') }, parse: () => fail('invalid') },
   // For pictures and videos, the label describes them to people who can't see them.
   { name: 'image', kind: 'none', settings: { image: (value) => checkImage(value, () => undefined) }, checkSettings: ({ image }) => (image ? undefined : 'Choose a picture'), parse: () => fail('invalid') },

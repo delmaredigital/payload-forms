@@ -161,7 +161,7 @@ function Edit({ doc, request, settings, extensions, artBase, readOnly, hasPublis
         {...extensions} initial={initial} published={hasPublished} changed={doc._status !== 'published'} readOnly={readOnly} save={save} publish={publish} unpublish={unpublish}
         onDuplicate={() => void duplicate()} onDelete={canDelete ? () => void remove() : undefined} onTitle={onTitle}
         liveURL={settings.formURL?.replace(':id', String(id))} locales={locales} defaultLocale={localization ? localization.defaultLocale : undefined} origin={serverURL || undefined}
-        actions={settings.actions} me={user?.email}
+        actions={settings.actions} uploads={settings.uploads} me={user?.email}
         openLibrary={collections.length ? openLibrary : undefined} art={art}
       />
       {collections.length > 0 && <ListDrawer onSelect={onSelect} />}

@@ -1,17 +1,21 @@
 import { commitTransaction, headersWithCors, initTransaction, killTransaction, type Endpoint, type Payload, type PayloadRequest, type Where } from 'payload'
-import { evaluateForm, readAnswers, type AnswerError } from '../core/index.js'
+import { checkFile, evaluateForm, fileType, readAnswers, type AnswerError, type FileSettings } from '../core/index.js'
 import { isRecord } from '../core/util.js'
 import { findLive, toId, type VersionDoc } from './live.js'
 import type { FormsContext, LiveForm } from './options.js'
 import { art } from './art.js'
 import { columns, heading, responseRow, row } from './csv.js'
 import { deleteExpired, deliver, deliverDue, planFollowUps } from './followUps.js'
+import { attachFiles, contentFits, deleteAbandonedFiles, findFiles, maxFileBytes, storeFile } from './files.js'
 import { safeMessage } from './log.js'
 import { createMemoryStore } from './rateLimit.js'
 
 export type SubmitErrorCode =
   | 'badRequest' | 'tooLarge' | 'tooManyRequests' | 'notFound' | 'notAllowed'
-  | 'closed' | 'formChanged' | 'invalidAnswers' | 'verificationFailed' | 'unavailable'
+  | 'closed' | 'formChanged' | 'badFile' | 'invalidAnswers' | 'verificationFailed' | 'unavailable'
+
+/** The reply to a file. `file` stands for it when the form is sent. */
+export type UploadResult = { ok: true; file: string } | { ok: false; error: SubmitErrorCode; /** For `badFile`. */ problem?: AnswerError }
 
 export type SubmitResult =
   | { ok: true }
@@ -19,7 +23,7 @@ export type SubmitResult =
 
 const STATUS: Record<SubmitErrorCode, number> = {
   badRequest: 400, tooLarge: 413, tooManyRequests: 429, notFound: 404, notAllowed: 403,
-  closed: 410, formChanged: 409, invalidAnswers: 422, verificationFailed: 403, unavailable: 503,
+  closed: 410, formChanged: 409, invalidAnswers: 422, badFile: 422, verificationFailed: 403, unavailable: 503,
 }
 
 export function createEndpoints(context: FormsContext): Endpoint[] {
@@ -41,7 +45,7 @@ export function createEndpoints(context: FormsContext): Endpoint[] {
       if (!live) return refuse(req, 'notFound')
       if (!(await mayRespond({ req, form: live.form }))) return refuse(req, 'notAllowed')
       if (live.closed) return refuse(req, 'closed')
-      return reply(req, { id: live.form.id, version: live.latest.number, definition: live.latest.definition } satisfies LiveForm, 200)
+      return reply(req, { id: live.form.id, version: live.latest.number, definition: live.latest.definition, maxFileBytes: maxFileBytes(context) } satisfies LiveForm, 200)
     },
   }
 
@@ -88,8 +92,9 @@ export function createEndpoints(context: FormsContext): Endpoint[] {
       if (!version) return refuse(req, 'formChanged')
 
       const seen = evaluateForm(version.definition, body.answers, types)
-      const { answers, errors } = seen
-      if (Object.keys(errors).length) return refuse(req, 'invalidAnswers', errors)
+      if (Object.keys(seen.errors).length) return refuse(req, 'invalidAnswers', seen.errors)
+      const { answers, files, errors } = options.uploads ? await findFiles(context, req, form.id, version.definition, seen.answers) : { answers: seen.answers, files: [], errors: undefined }
+      if (errors) return refuse(req, 'invalidAnswers', errors)
 
       // Last, because most services accept a token only once.
       if (verify) {
@@ -117,6 +122,7 @@ export function createEndpoints(context: FormsContext): Endpoint[] {
           // Nobody may create responses directly. This is the checked way in.
           overrideAccess: true, req,
         })
+        await attachFiles(context, req, (response as { id: number | string }).id, files)
         planned = await planFollowUps(context, req, { form: form.id, response: (response as { id: number | string }).id, followUps: live.followUps, seen })
         if (own) await commitTransaction(req)
       } catch (error) {
@@ -132,13 +138,52 @@ export function createEndpoints(context: FormsContext): Endpoint[] {
         // Sites without a cron job still get their retries and deletions this way.
         await deliverDue(context, payload, 5)
         if (live.keepDays) await deleteExpired(context, payload, form.id)
+        await deleteAbandonedFiles(context, payload)
       }
       const quietly = () => work().catch((error: unknown) => payload.logger.error({ msg: `[payload-forms] follow-ups stopped: ${safeMessage(error)}` }))
-      if (planned.length || live.keepDays) {
+      if (planned.length || live.keepDays || options.uploads) {
         if (options.followUps?.background) options.followUps.background(quietly)
         else await Promise.race([quietly(), new Promise((done) => setTimeout(done, 5000).unref())])
       }
       return accept(req)
+    },
+  }
+
+  /** Takes one file, before the form is sent. The body is the file itself. */
+  const upload: Endpoint = {
+    path: '/:id/files', method: 'post',
+    handler: async (req) => {
+      const { payload } = req
+      const maxBytes = maxFileBytes(context)!
+      // Like JSON, a type that other sites can't send without asking.
+      if (!/^application\/octet-stream\b/i.test(req.headers.get('content-type') ?? '')) return refuse(req, 'badRequest')
+      const id = toId(context, payload, req.routeParams?.id)
+      if (id === undefined) return refuse(req, 'notFound')
+      const visitor = limit?.visitor(req)
+      if (limit && visitor && (await limit.store.hit(`${id}:files:${visitor}`, limit.windowSeconds * 1000)) > limit.max) return refuse(req, 'tooManyRequests')
+
+      const live = await findLive(context, payload, id, req)
+      if (!live) return refuse(req, 'notFound')
+      if (!(await mayRespond({ req, form: live.form }))) return refuse(req, 'notAllowed')
+      if (live.closed) return refuse(req, 'closed')
+      const { question: wanted, version: number, ending } = (req.query ?? {}) as Record<string, unknown>
+      const version = /^\d{1,9}$/.test(String(number)) ? await usableVersion(req, live.form.id, live.latest, Number(number)) : undefined
+      if (!version) return refuse(req, 'formChanged')
+      const question = version.definition.pages.flatMap(({ questions }) => questions).find(({ id, type }) => id === wanted && type === 'file')
+      if (!question || typeof ending !== 'string' || !fileType(ending)) return refuse(req, 'badRequest')
+
+      const bad = (problem: AnswerError) => reply(req, { ok: false, error: 'badFile', problem } satisfies UploadResult, STATUS.badFile)
+      const data = await readBytes(req, maxBytes)
+      const size = data === 'tooLarge' ? maxBytes + 1 : data.byteLength
+      const problem = checkFile({ name: `file.${ending}`, size }, question.settings as FileSettings, maxBytes)
+      if (problem) return bad(problem)
+      if (!contentFits(ending, data as Buffer)) return bad({ code: 'fileContent' })
+      try {
+        return reply(req, { ok: true, file: await storeFile(context, req, { form: live.form.id, question: question.id, ending, data: data as Buffer }) } satisfies UploadResult, 200)
+      } catch (error) {
+        payload.logger.error({ msg: `[payload-forms] could not store a file for form ${live.form.id}: ${safeMessage(error)}` })
+        return refuse(req, 'unavailable')
+      }
     },
   }
 
@@ -211,7 +256,7 @@ export function createEndpoints(context: FormsContext): Endpoint[] {
     },
   }
 
-  return [picture, read, submit, exportCsv]
+  return [picture, read, submit, exportCsv, ...(options.uploads ? [upload] : [])]
 }
 
 const reply = (req: PayloadRequest, body: object, status: number) =>
@@ -266,9 +311,9 @@ const toLocale = (value: unknown) =>
   typeof value === 'string' && /^[A-Za-z]{2,3}([-_][A-Za-z0-9]{2,8}){0,3}$/.test(value) ? value : undefined
 
 /** Reads the body up to a limit, whatever its Content-Length says. */
-async function readJson(req: PayloadRequest, maxBytes: number): Promise<unknown> {
+async function readBytes(req: PayloadRequest, maxBytes: number): Promise<Buffer | 'tooLarge'> {
   const reader = req.body?.getReader()
-  if (!reader) return
+  if (!reader) return Buffer.alloc(0)
   const chunks: Uint8Array[] = []
   let size = 0
   for (;;) {
@@ -281,8 +326,13 @@ async function readJson(req: PayloadRequest, maxBytes: number): Promise<unknown>
     }
     chunks.push(value)
   }
+  return Buffer.concat(chunks)
+}
+async function readJson(req: PayloadRequest, maxBytes: number): Promise<unknown> {
+  const bytes = await readBytes(req, maxBytes)
+  if (bytes === 'tooLarge') return bytes
   try {
-    return JSON.parse(Buffer.concat(chunks).toString('utf8'))
+    return JSON.parse(bytes.toString('utf8'))
   } catch {
     return undefined
   }

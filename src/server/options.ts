@@ -48,11 +48,22 @@ export interface FormsPluginOptions {
      */
     background?: (work: () => Promise<unknown>) => void
   }
+  /**
+   * Lets forms ask for files. They are kept in a collection of their own, which
+   * only those who read responses can open. Storage plugins work with it: use
+   * the slug `form-files`, and list them after this plugin.
+   */
+  uploads?: boolean | {
+    /** Largest file, in bytes. Default: 4,000,000, because Vercel stops requests at 4.5 MB. */
+    maxBytes?: number
+    /** Where files go when no storage plugin takes care of them. */
+    staticDir?: string
+  }
   responses?: {
     /**
      * Encrypts answers in the database. `true` uses a key made from Payload's
      * secret, a string is a key of your own. Losing it loses the answers. The
-     * inbox can't search encrypted answers.
+     * inbox can't search encrypted answers. Files are not encrypted.
      */
     encrypt?: boolean | string
   }
@@ -86,6 +97,8 @@ export interface Slugs {
   versions: string
   responses: string
   deliveries: string
+  /** Only with `uploads`. */
+  files: string
 }
 
 export interface FormsContext {
@@ -99,6 +112,8 @@ export interface LiveForm {
   id: number | string
   version: number
   definition: FormDefinition
+  /** Only when the site takes files. */
+  maxFileBytes?: number
 }
 
 /** What the builder needs to know, passed through the admin's client config. */
@@ -108,4 +123,5 @@ export interface BuilderSettings {
   slugs: Slugs
   actions: ActionInfo[]
   encrypted: boolean
+  uploads: boolean
 }

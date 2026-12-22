@@ -148,6 +148,8 @@ export interface EmailContent { subject: string; text: string; html: string }
 export function writeEmail(followUp: EmailFollowUp, answered: readonly AnsweredQuestion[], { locale, toVisitor }: { locale?: string; toVisitor?: boolean } = {}): EmailContent {
   const recipient = 'question' in followUp.to ? followUp.to.question : undefined
   const safe = ({ id, type, text }: AnsweredQuestion) => {
+    // File names look like web addresses to mail programs.
+    if (toVisitor && type === 'file') return '✓'
     const known = ['radio', 'dropdown', 'checkboxes'].includes(type) || (id === recipient && isEmail(text))
     return toVisitor && !known && mayBecomeLink(text) ? '…' : text
   }

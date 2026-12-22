@@ -50,6 +50,20 @@ select.pf__input{padding-inline-end:42px;background-image:linear-gradient(45deg,
 .pf__input[aria-invalid=true]{border-color:var(--pf-error);box-shadow:inset 0 0 0 1px var(--pf-error)}
 .pf :is(.pf__input,.pf__button,a):focus-visible,.pf__choice:has(input:focus-visible),.pf__star:has(input:focus-visible){outline:3px solid var(--pf-mark);outline-offset:2px}
 .pf__choices{display:grid;gap:10px}
+.pf__drop{position:relative;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:4px;min-height:112px;padding:20px 16px;border:1px dashed var(--pf-line);border-radius:min(var(--pf-radius),14px);background:var(--pf-field);text-align:center;cursor:pointer}
+.pf__drop input{position:absolute;inset:0;width:100%;height:100%;margin:0;opacity:0;cursor:pointer}
+.pf__drop[data-over=true]{border-style:solid;border-color:var(--pf-mark)}
+.pf__drop:has(input:focus-visible){outline:3px solid var(--pf-mark);outline-offset:2px}
+.pf__drop-text{font-weight:600}
+.pf__drop .pf__help{margin:0;font-size:.875em}
+.pf__file-list{display:grid;gap:8px;margin:0;padding:0;list-style:none}
+.pf__drop+.pf__file-list{margin-top:10px}
+.pf__file-list li{display:flex;align-items:center;gap:12px;min-height:50px;padding:4px 4px 4px 14px;border:1px solid var(--pf-line);border-radius:min(var(--pf-radius),14px);background:var(--pf-field)}
+.pf__file-list .pf__help{flex:none;margin:0;font-size:.875em}
+.pf__file-name{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.pf__file-list button{flex:none;width:42px;height:42px;padding:0;border:0;border-radius:var(--pf-radius);background:none;color:inherit;font:inherit;font-size:22px;line-height:1;cursor:pointer}
+.pf__file-list button:focus-visible{outline:3px solid var(--pf-mark);outline-offset:-3px}
+.pf__sr{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
 .pf__choice{position:relative;display:flex;align-items:flex-start;gap:12px;min-height:50px;padding:12px 14px;border:1px solid var(--pf-line);border-radius:var(--pf-radius);background:var(--pf-field);cursor:pointer}
 .pf__choice:hover{border-color:var(--pf-text)}
 .pf__choice:has(input:checked){border-color:var(--pf-mark);box-shadow:inset 0 0 0 1px var(--pf-mark)}

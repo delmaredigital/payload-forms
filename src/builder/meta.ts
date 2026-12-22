@@ -11,7 +11,7 @@ export const icons = {
   up: 'M8 13V3M4 7l4-4 4 4', down: 'M8 3v10M4 9l4 4 4-4', copy: 'M5 5h9v9H5zM2 11V2h9', bin: 'M3 4h10M6 4V2h4v2M4 4l1 10h6l1-10',
   plus: 'M8 3v10M3 8h10', close: 'M4 4l8 8M12 4l-8 8', grip: 'M6 3h.01M10 3h.01M6 8h.01M10 8h.01M6 13h.01M10 13h.01', more: 'M3 8h.01M8 8h.01M13 8h.01',
   undo: 'M6 3 3 6l3 3M3 6h6a4 4 0 0 1 0 8H6', redo: 'M10 3l3 3-3 3M13 6H7a4 4 0 0 0 0 8h3', expand: 'M6 2H2v4M10 2h4v4M6 14H2v-4M10 14h4v-4', shrink: 'M2 6h4V2M14 6h-4V2M2 10h4v4M14 10h-4v4',
-  door: 'M4 14V2h8v12M2 14h12M9.5 8h.01', check: 'M3 8.5l3.5 3.5L13 4.5', custom: 'M6 2v3a1.5 1.5 0 0 0 3 0V2h5v5h-3a1.5 1.5 0 0 0 0 3h3v4H2V2z',
+  file: 'M4 2h5l3 3v9H4zM9 2v3h3M8 12V7.5M6 9.5l2-2 2 2', door: 'M4 14V2h8v12M2 14h12M9.5 8h.01', check: 'M3 8.5l3.5 3.5L13 4.5', custom: 'M6 2v3a1.5 1.5 0 0 0 3 0V2h5v5h-3a1.5 1.5 0 0 0 0 3h3v4H2V2z',
 } as const
 export type IconName = keyof typeof icons
 
@@ -31,6 +31,7 @@ export const typeInfo: readonly TypeInfo[] = [
   { name: 'date', icon: 'date', label: 'Date', group: 'Details' },
   { name: 'time', icon: 'time', label: 'Time', group: 'Details' },
   { name: 'address', icon: 'home', label: 'Address', group: 'Details' },
+  { name: 'file', icon: 'file', label: 'File upload', group: 'Details' },
   { name: 'statement', icon: 'heading', label: 'Heading or text', group: 'Content' },
   { name: 'image', icon: 'image', label: 'Picture', group: 'Content' },
   { name: 'video', icon: 'video', label: 'Video', group: 'Content' },

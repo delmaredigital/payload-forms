@@ -8,6 +8,7 @@ export {
   contrast, CORNERS, DEFAULT_SHADE, defaultDesign, FONTS, isColor, isSafeUrl, LAYOUTS, mix, readableOn, textContrast, videoSource,
   type Confirmation, type FormDesign, type FormImage, type FormScreen, type Layout, type PageLook,
 } from './design.js'
+export { checkFile, FILE_KINDS, fileEnding, fileEndings, fileType, isUploading, MAX_FILES, type FileAnswer, type FileKind, type FileSettings } from './files.js'
 export { getSteps, type Step } from './steps.js'
 export {
   answerText, isEmail, placeholdersIn, readAnswers, ruleHolds, validateFollowUps, writeEmail,

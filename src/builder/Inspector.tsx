@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, type ClipboardEvent, type KeyboardEvent } from 'react'
-import { isSafeUrl, videoSource, type Choice, type Confirmation, type FormImage, type Question } from '../core/index.js'
+import { isSafeUrl, MAX_FILES, videoSource, type Choice, type Confirmation, type FileKind, type FormImage, type Question } from '../core/index.js'
 import { useEditor } from './editor.js'
 import { infoFor, startChoices, typeInfo } from './meta.js'
 import * as ops from './ops.js'
@@ -81,6 +81,7 @@ function DateRow({ label, value, onChange }: { label: string; value: string | un
   return <Row label={label}>{(id) => <input id={id} className="pfb-input" type="date" value={value ?? ''} onChange={(event) => onChange(event.target.value || undefined)} />}</Row>
 }
 
+const FILE_CHOICES: readonly (readonly [FileKind, string])[] = [['image', 'Pictures'], ['pdf', 'PDF'], ['document', 'Text documents'], ['spreadsheet', 'Spreadsheets']]
 const PURPOSES = [
   { value: '', label: 'Nothing in particular' }, { value: 'name', label: 'Their full name' }, { value: 'given-name', label: 'Their first name' }, { value: 'family-name', label: 'Their last name' },
   { value: 'organization', label: 'Where they work' }, { value: 'organization-title', label: 'Their job title' },
@@ -141,6 +142,19 @@ function TypeSettings({ question }: { question: Question }) {
           <div className="pfb-pair">{text('Lowest means', 'lowLabel')}{text('Highest means', 'highLabel')}</div>
         </>
       )
+    case 'file': {
+      const kinds = settings.kinds as FileKind[] | undefined
+      const toggle = (kind: FileKind, on: boolean) => {
+        const next = FILE_CHOICES.map(([name]) => name).filter((name) => (name === kind ? on : !kinds || kinds.includes(name)))
+        if (next.length) set({ kinds: next.length === FILE_CHOICES.length ? undefined : next })
+      }
+      return (
+        <>
+          <NumberRow label="How many files at most" value={settings.maxFiles ?? 1} min={1} onChange={(value) => { if (value !== undefined && Number.isInteger(value) && value <= MAX_FILES) set({ maxFiles: value === 1 ? undefined : value }) }} />
+          <fieldset className="pfb-kinds"><legend>What visitors can send</legend>{FILE_CHOICES.map(([kind, label]) => <Check key={kind} label={label} checked={!kinds || kinds.includes(kind)} onChange={(on) => toggle(kind, on)} />)}</fieldset>
+        </>
+      )
+    }
     case 'statement':
       return (
         <div className="pfb-pair">

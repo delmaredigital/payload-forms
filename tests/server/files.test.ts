@@ -1,0 +1,132 @@
+import { existsSync, mkdtempSync, readdirSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { beforeAll, describe, expect, it } from 'vitest'
+import { runFormTasks, type FormDefinition } from '../../src/index.js'
+import { createSite, type Site } from './fixture.js'
+
+const definition: FormDefinition = { pages: [{ id: 'p', questions: [
+  { id: 'cv', type: 'file', label: 'CV', settings: { kinds: ['pdf', 'document'], maxFiles: 2 } },
+  { id: 'photo', type: 'file', label: 'Photo', settings: { kinds: ['image'] } },
+] }] }
+const pdf = Buffer.from('%PDF-1.7\n1 0 obj\n<<>>\nendobj\ntrailer\n<<>>\n%%EOF')
+const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==', 'base64')
+const staticDir = mkdtempSync(join(tmpdir(), 'form-files-'))
+let site: Site
+let form: number | string
+beforeAll(async () => {
+  site = await createSite({ uploads: { maxBytes: 2000, staticDir }, submissions: { rateLimit: false } })
+  form = (await site.createForm({ definition })).id
+}, 30_000)
+
+const upload = (data: Buffer, { question = 'cv', ending = 'pdf', version = 1, id = form, type = 'application/octet-stream' }: Record<string, any> = {}) =>
+  site.request('POST', `/forms/${id}/files?${new URLSearchParams({ question, ending, version: String(version) })}`, undefined, { raw: data as never, headers: { 'content-type': type } })
+const token = async (...args: Parameters<typeof upload>) => { const { body } = await upload(...args); expect(body.ok).toBe(true); return body.file as string }
+const answer = (id: unknown, name = 'My CV.pdf') => ({ id, name, size: 9_999, type: 'text/html' })
+const responses = async () => (await site.request('GET', '/form-responses?limit=100&sort=-createdAt', undefined, { as: site.tokens.editor })).body.docs
+
+describe('files', () => {
+  it('stores a file, ties it to the response and lets only the team open it', async () => {
+    const file = await token(pdf)
+    expect((await site.submit(form, { answers: { cv: [answer(file)] } })).body).toEqual({ ok: true })
+    const [response] = await responses()
+    // The server's own facts, not the visitor's.
+    const [stored] = response.answers.cv
+    expect(stored).toEqual({ id: expect.anything(), name: 'My CV.pdf', size: pdf.byteLength, type: 'application/pdf' })
+    expect(JSON.stringify(response)).not.toContain(file)
+
+    const open = `/form-files/${stored.id}/open`
+    expect((await site.text(open)).status).toBe(404)
+    expect((await site.text(open, site.tokens.customer)).status).toBe(404)
+    const redirect = await site.text(open, site.tokens.editor)
+    expect(redirect.status).toBe(302)
+    const path = new URL(redirect.headers.get('location')!, 'http://localhost:3000').pathname.replace(/^\/api/, '')
+    expect(path).not.toContain('CV')
+    expect((await site.text(path)).status).toBe(403)
+    const download = await site.text(path, site.tokens.editor)
+    expect(download).toMatchObject({ status: 200, body: pdf.toString() })
+    expect(download.headers.get('content-disposition')).toBe('attachment')
+    expect(download.headers.get('x-content-type-options')).toBe('nosniff')
+    // Never through Payload's own routes, not even for the team.
+    for (const as of [undefined, site.tokens.customer, site.tokens.editor]) {
+      expect((await site.request('POST', '/form-files', { form, question: 'cv', token: 'x' }, { as })).status).toBe(403)
+      expect((await site.request('DELETE', `/form-files/${stored.id}`, undefined, { as })).status).toBe(403)
+    }
+    expect((await site.request('GET', '/form-files')).status).toBe(403)
+    expect(JSON.stringify((await site.request('GET', '/form-files', undefined, { as: site.tokens.editor })).body)).not.toContain('token')
+    expect((await site.text(`/forms/${form}/export`, site.tokens.editor)).body).toContain('My CV.pdf')
+
+    // Deleting the response deletes the file too.
+    const before = readdirSync(staticDir).length
+    expect((await site.request('DELETE', `/form-responses/${response.id}`, undefined, { as: site.tokens.editor })).status).toBe(200)
+    expect(readdirSync(staticDir)).toHaveLength(before - 1)
+  })
+
+  it.each([
+    ['another ending', pdf, { ending: 'png' }, 'fileType'], ['a page', Buffer.from('<script>'), { ending: 'html' }, undefined], ['an ending of every object', pdf, { ending: 'constructor' }, undefined],
+    ['other content', Buffer.from('<html><script>'), {}, 'fileContent'], ['a program named like a text', Buffer.from('MZ\0\0'), { ending: 'txt' }, 'fileContent'],
+    ['too much', Buffer.concat([pdf, Buffer.alloc(2000)]), {}, 'fileTooLarge'], ['nothing', Buffer.alloc(0), {}, 'fileEmpty'],
+  ])('refuses %s', async (_, data, options, code) => {
+    const before = readdirSync(staticDir).length
+    const { status, body } = await upload(data, options)
+    expect(body).toMatchObject(code ? { ok: false, error: 'badFile', problem: { code } } : { ok: false, error: 'badRequest' })
+    expect(status).toBe(code ? 422 : 400)
+    expect(readdirSync(staticDir)).toHaveLength(before)
+  })
+
+  it('takes files only for a question of a live form, and only as a request other sites can’t fake', async () => {
+    expect((await upload(pdf, { type: 'text/plain' })).status).toBe(400)
+    expect((await upload(pdf, { type: 'multipart/form-data; boundary=x' })).status).toBe(400)
+    expect((await upload(pdf, { question: 'nope' })).status).toBe(400)
+    expect((await upload(pdf, { version: 9 })).status).toBe(409)
+    expect((await upload(pdf, { id: 99_999 })).status).toBe(404)
+    const draft = await site.createForm({ definition, _status: 'draft' })
+    expect((await upload(pdf, { id: draft.id })).status).toBe(404)
+    const closed = await site.createForm({ definition, acceptingResponses: false })
+    expect((await upload(pdf, { id: closed.id })).status).toBe(410)
+  })
+
+  it('refuses files of others, of other questions, used ones and made-up ones', async () => {
+    const [mine, photo] = [await token(pdf), await token(png, { question: 'photo', ending: 'png' })]
+    const other = await site.createForm({ definition })
+    const foreign = await token(pdf, { id: other.id })
+    const missing = { ok: false, error: 'invalidAnswers', answers: { cv: { code: 'fileMissing' } } }
+    const stored = (await site.payload.find({ collection: 'form-files', overrideAccess: true, limit: 1 } as never)).docs[0]!
+    for (const id of [foreign, photo, 'x'.repeat(32), stored.id, String(stored.id)]) expect((await site.submit(form, { answers: { cv: [answer(id)] } })).body, String(id)).toEqual(missing)
+    expect((await site.submit(form, { answers: { cv: [answer(mine), answer(mine)] } })).body).toEqual(missing)
+    expect((await site.submit(form, { answers: { cv: [answer(mine, 'My CV.docx')] } })).body).toEqual(missing)
+    expect((await site.submit(form, { answers: { cv: [answer(mine)], photo: [answer(photo, 'me.png')] } })).body).toEqual({ ok: true })
+    expect((await site.submit(form, { answers: { cv: [answer(mine)] } })).body).toEqual(missing)
+    expect((await site.submit(form, { answers: { cv: [answer(mine, 'evil\u202efdp.exe')] } })).body).toMatchObject({ answers: { cv: { code: 'invalid' } } })
+  })
+
+  it('stores a response once when it is sent twice', async () => {
+    const body = { key: 'the-same-key-twice', answers: { cv: [answer(await token(pdf))] } }
+    const before = (await responses()).length
+    const replies = await Promise.all([site.submit(form, body), site.submit(form, body)])
+    // One may arrive after the file was used, but it is the same response.
+    expect(replies.some(({ body: { ok } }) => ok)).toBe(true)
+    expect((await site.submit(form, body)).body).toEqual({ ok: true })
+    expect(await responses()).toHaveLength(before + 1)
+  })
+
+  it('deletes files nobody sent the form with, after a day', async () => {
+    const file = await token(pdf)
+    const find = async () => (await site.payload.find({ collection: 'form-files', overrideAccess: true, showHiddenFields: true, where: { token: { equals: file } } } as never)).docs[0] as { id: number; filename: string } | undefined
+    const { id, filename } = (await find())!
+    await runFormTasks(site.payload)
+    expect(existsSync(join(staticDir, filename))).toBe(true)
+    await site.payload.db.updateOne({ collection: 'form-files', id, data: { createdAt: new Date(Date.now() - 25 * 3_600_000).toISOString() } } as never)
+    await runFormTasks(site.payload)
+    expect(await find()).toBeUndefined()
+    expect(existsSync(join(staticDir, filename))).toBe(false)
+  })
+
+  it('has no file questions and no route without the option', async () => {
+    const plain = await createSite()
+    await expect(plain.createForm({ definition })).rejects.toThrow()
+    const { id } = await plain.createForm()
+    expect((await plain.request('POST', `/forms/${id}/files`, undefined, { raw: 'x', headers: { 'content-type': 'application/octet-stream' } })).status).toBe(404)
+    expect(plain.config.collections.some(({ slug }) => slug === 'form-files')).toBe(false)
+  }, 30_000)
+})

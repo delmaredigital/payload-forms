@@ -21,6 +21,15 @@ export const defaultMessages: Record<string, string> = {
   notAChoice: 'Pick one of the choices.',
   tooFew: 'Pick at least {limit}.',
   tooMany: 'Pick {limit} or fewer.',
+  fileType: 'This kind of file can’t be used. Choose one of these: {limit}.',
+  fileTooLarge: 'This file is too large. It can have up to {limit} MB.',
+  fileEmpty: 'This file is empty.',
+  fileContent: 'This file seems to be damaged, or isn’t what its name says.',
+  fileFailed: 'The file couldn’t be sent. Try again.',
+  fileTooOften: 'Too many files in a short time. Wait a few minutes, then try again.',
+  fileUploading: 'Wait until the file has been sent.',
+  fileMissing: 'This file is no longer available. Remove it and choose it again.',
+  tooManyFiles: 'Send {limit} or fewer.',
   addressIncomplete: 'Enter the street, city and country.',
 }
 

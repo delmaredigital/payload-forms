@@ -9,7 +9,7 @@ import { plain } from '../builder/meta.js'
 import * as ops from '../builder/ops.js'
 import { builderStyles } from '../builder/styles.js'
 import { Check, Confirm, IconButton, Segments, TextRow } from '../builder/ui.js'
-import { answerText, isRecord, type Answers, type FollowUp, type FormDefinition, type Question } from '../core/index.js'
+import { answerText, isRecord, type Answers, type FileAnswer, type FollowUp, type FormDefinition, type Question } from '../core/index.js'
 import type { BuilderSettings } from '../server/options.js'
 
 type Id = number | string
@@ -32,7 +32,7 @@ function questionsOf(versions: readonly Version[]) {
 }
 
 /** One response, with the wording of the version that was answered. */
-function AnswerList({ definition, answers }: { definition: FormDefinition; answers: Answers }) {
+function AnswerList({ definition, answers, files }: { definition: FormDefinition; answers: Answers; /** Where the files of visitors are. */ files: string }) {
   const types = ops.typesFor(definition)
   const answered = ops.listQuestions(definition).filter(({ question }) => question.id in answers)
   if (!answered.length) return <p style={{ color: 'var(--mut)' }}>No answers.</p>
@@ -40,7 +40,7 @@ function AnswerList({ definition, answers }: { definition: FormDefinition; answe
     <dl className="pfb-answers">
       {answered.map(({ question }) => {
         const text = answerText(question, answers[question.id], types)
-        return <div key={question.id}><dt>{labelOf(question)}</dt><dd>{question.type === 'email' ? <a href={`mailto:${encodeURIComponent(text)}`}>{text}</a> : question.type === 'phone' ? <a href={`tel:${text.replace(/[^\d+]/g, '')}`}>{text}</a> : text}</dd></div>
+        return <div key={question.id}><dt>{labelOf(question)}</dt><dd>{question.type === 'email' ? <a href={`mailto:${encodeURIComponent(text)}`}>{text}</a> : question.type === 'file' && Array.isArray(answers[question.id]) ? <ul className="pfb-files">{(answers[question.id] as FileAnswer[]).map(({ id, name }) => <li key={id}><a href={`${files}/${id}/open`} download={name}>{name}</a></li>)}</ul> : question.type === 'phone' ? <a href={`tel:${text.replace(/[^\d+]/g, '')}`}>{text}</a> : text}</dd></div>
       })}
     </dl>
   )
@@ -240,7 +240,7 @@ function Detail({ response, definition, request, slugs, actions, adminPage, onCh
         </div>
       </div>
       <Check label="Done" checked={response.status === 'done'} onChange={(done) => void onChange({ status: done ? 'done' : 'new' })} />
-      {locked ? <p className="pfb-problem">These answers can’t be read with the current key.</p> : definition && <AnswerList definition={definition} answers={answersOf(response)} />}
+      {locked ? <p className="pfb-problem">These answers can’t be read with the current key.</p> : definition && <AnswerList definition={definition} answers={answersOf(response)} files={request.url(`/${slugs.files}`)} />}
       {deliveries.length > 0 && (
         <div>
           <h3>What happened next</h3>
@@ -274,7 +274,7 @@ export function AnswersField({ path }: { path: string }) {
   return (
     <div className="pfb pfb-inbox">
       <style href="payload-forms-builder" precedence="medium">{builderStyles}</style>
-      {definition && value && (typeof (value as { encrypted?: unknown }).encrypted === 'string' ? <p className="pfb-problem">These answers can’t be read with the current key.</p> : <AnswerList definition={definition} answers={value as Answers} />)}
+      {definition && value && (typeof (value as { encrypted?: unknown }).encrypted === 'string' ? <p className="pfb-problem">These answers can’t be read with the current key.</p> : <AnswerList definition={definition} answers={value as Answers} files={request.url(`/${settings?.slugs.files}`)} />)}
     </div>
   )
 }

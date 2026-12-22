@@ -4,6 +4,7 @@ import {
   type AnswerError, type Choice, type FormImage, type Question, type QuestionTypes,
 } from '../core/index.js'
 import { inline, Prose } from './inline.js'
+import { FileField, type UploadFile } from './FileField.js'
 import type { Texts } from './texts.js'
 
 export interface FormContext {
@@ -15,12 +16,16 @@ export interface FormContext {
   origin?: string
   types: QuestionTypes
   components?: Record<string, ComponentType<FieldProps>>
+  /** Sends a file before the form is sent, for `file` questions. */
+  upload?: UploadFile
+  maxFileBytes?: number
 }
 
 /** What a component for a custom question type gets. */
 export interface FieldProps {
   question: Question
   value: unknown
+  /** Takes the new value, or a function that gets the newest value and returns the next. */
   onChange: (value: unknown) => void
   /** Give your control these, so the label and messages belong to it. */
   controlProps: { id: string; 'aria-describedby'?: string; 'aria-invalid'?: true; 'aria-required'?: true }
@@ -64,9 +69,11 @@ function NumberInput({ question, value, onChange, controlProps }: FieldProps) {
   const [typed, setTyped] = useState(value === undefined ? '' : String(value))
   const read = (text: string) => {
     const plain = text.trim().replace(',', '.')
-    return plain === '' ? undefined : /^[+-]?(\d+\.?\d*|\.\d+)$/.test(plain) ? Number(plain) : text
+    // Very small and very large numbers come back from a saved form as "1e-7".
+    return plain === '' ? undefined : /^[+-]?(\d+\.?\d*|\.\d+)(e[+-]?\d+)?$/i.test(plain) ? Number(plain) : text
   }
-  if (read(typed) !== value) setTyped(value === undefined ? '' : String(value))
+  const shown = value === undefined ? '' : String(value)
+  if (read(typed) !== value && typed !== shown) setTyped(shown)
   return (
     <input
       {...controlProps} className="pf__input" type="text" inputMode={question.settings?.integer ? 'numeric' : 'decimal'} autoComplete="off" value={typed}
@@ -181,10 +188,10 @@ function AddressInput({ value, onChange, controlProps, context }: FieldProps) {
 
 const CONTROLS: Record<string, ComponentType<FieldProps>> = {
   shortText: TextInput, email: TextInput, phone: TextInput, url: TextInput, date: TextInput, time: TextInput,
-  longText: LongText, number: NumberInput, dropdown: Dropdown, radio: Radios, checkboxes: Checkboxes, rating: Rating, address: AddressInput,
+  longText: LongText, number: NumberInput, dropdown: Dropdown, radio: Radios, checkboxes: Checkboxes, rating: Rating, address: AddressInput, file: FileField,
 }
 /** Several controls under one question, so the question is a legend and not a label. */
-const GROUPS = new Set(['radio', 'checkboxes', 'rating', 'address'])
+const GROUPS = new Set(['radio', 'checkboxes', 'rating', 'address', 'file'])
 
 function Content({ question, context }: { question: Question; context: FormContext }) {
   const text = resolveText(question.label, context.locale, context.fallbackLocale)

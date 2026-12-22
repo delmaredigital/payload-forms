@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { createQuestionTypes, defaultQuestionTypes, evaluateForm, validateDefinition, validateFollowUps, type ActionInfo, type Evaluation, type FormDefinition, type FormImage, type QuestionType } from '../core/index.js'
+import { createQuestionTypes, evaluateForm, validateDefinition, validateFollowUps, type ActionInfo, type Evaluation, type FormDefinition, type FormImage, type QuestionType } from '../core/index.js'
 import type { FieldProps, FormContext } from '../react/fields.js'
 import { fontStacks } from '../react/look.js'
 import { PayloadForm } from '../react/PayloadForm.js'
@@ -60,6 +60,8 @@ export interface BuilderProps extends BuilderExtensions {
   onTitle?: (title: string) => void
   /** What the site offers besides email. */
   actions?: readonly ActionInfo[]
+  /** Whether the site has a place for visitors' files. */
+  uploads?: boolean
   /** The person working on the form, as a first address for emails. */
   me?: string
 }
@@ -68,7 +70,7 @@ type Mode = 'build' | 'design' | 'test' | 'settings'
 const MODES = [{ value: 'build', label: 'Build' }, { value: 'design', label: 'Design' }, { value: 'test', label: 'Test' }, { value: 'settings', label: 'Settings' }]
 
 export function Builder(props: BuilderProps) {
-  const { initial, save, publish, unpublish, questionTypes, typeOptions = noOptions, components, fonts: ownFonts, themes, locales, defaultLocale, origin, art = [] } = props
+  const { initial, save, publish, unpublish, uploads = false, questionTypes, typeOptions = noOptions, components, fonts: ownFonts, themes, locales, defaultLocale, origin, art = [] } = props
   const { draft, change, undo, redo, canUndo, canRedo } = useDraft(initial)
   const { definition } = draft
   const [mode, setMode] = useState<Mode>('build')
@@ -118,7 +120,7 @@ export function Builder(props: BuilderProps) {
   useEffect(() => onTitle?.(draft.title), [draft.title, onTitle])
 
   /* Editing */
-  const types = useMemo(() => ops.typesFor(definition, questionTypes ? createQuestionTypes(questionTypes) : defaultQuestionTypes), [definition, questionTypes])
+  const types = useMemo(() => ops.typesFor(definition, new Map([...createQuestionTypes(questionTypes)].filter(([name]) => name !== 'file' || uploads))), [definition, questionTypes, uploads])
   const allTypes = useMemo(() => [...types.values()], [types])
   const fonts = useMemo(() => ({ ...ownFonts, ...Object.fromEntries(Object.entries(fontStacks).map(([name, stack]) => [name, { label: FONT_LABELS[name] ?? name, stack }])) }), [ownFonts])
   const stacks = useMemo(() => Object.fromEntries(Object.entries(fonts).map(([name, { stack }]) => [name, stack])), [fonts])
@@ -267,7 +269,7 @@ export function Builder(props: BuilderProps) {
                 <Device device={device}>
                   <PayloadForm
                     key={attempt} form={{ id: 'test', version: 1, definition }} locale={locale} fallbackLocale={defaultLocale} questionTypes={allTypes} components={components} fonts={stacks}
-                    serverURL={origin} remember={false} send={async () => ({ ok: true })} onChange={(_, evaluation) => setSeen(evaluation)}
+                    serverURL={origin} remember={false} send={async () => ({ ok: true })} upload={async () => ({ file: 'test' + Math.random().toString(36).slice(2) })} onChange={(_, evaluation) => setSeen(evaluation)}
                   />
                 </Device>
                 </>

@@ -120,6 +120,9 @@ textarea.pfb-input{resize:vertical;field-sizing:content;max-height:320px}
 .pfb-picture{position:relative;display:block;width:100%;padding:0;border:1px solid var(--line);border-radius:4px;overflow:hidden;background:var(--soft);cursor:crosshair!important}
 .pfb-picture img{display:block;width:100%;max-height:220px;object-fit:contain}
 .pfb-focus{position:absolute;width:26px;height:26px;margin:-13px 0 0 -13px;border:3px solid #fff;border-radius:50%;box-shadow:0 0 0 2px #000,inset 0 0 0 1.5px #000;pointer-events:none}
+.pfb-kinds{margin:0;padding:0;border:0}
+.pfb-kinds legend{padding:0;margin-bottom:4px;font-weight:500}
+.pfb-files{margin:0;padding:0;list-style:none}
 .pfb-buttons{display:flex;flex-wrap:wrap;gap:8px;margin-top:8px}
 .pfb-gallery{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:6px;margin-top:8px}
 .pfb-gallery button{padding:0;border:1px solid var(--line);border-radius:4px;overflow:hidden;background:none}

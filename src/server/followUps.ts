@@ -1,5 +1,5 @@
 import type { Payload, PayloadRequest } from 'payload'
-import { isRecord, readAnswers, ruleHolds, writeEmail, type AnsweredQuestion, type Answers, type Evaluation, type FollowUp, type FormDefinition } from '../core/index.js'
+import { isRecord, readAnswers, ruleHolds, writeEmail, type AnsweredQuestion, type Answers, type Evaluation, type FileAnswer, type FollowUp, type FormDefinition } from '../core/index.js'
 import { own } from '../core/util.js'
 import { PlainError, withoutAnswers } from './log.js'
 import type { FormsContext } from './options.js'
@@ -107,6 +107,8 @@ async function run(context: FormsContext, payload: Payload, { id, form: formId, 
   function plainValue(source: AnsweredQuestion, definition: FormDefinition, locale?: string): unknown {
     const kind = types.get(source.type)?.kind
     if (kind === 'choice') return source.text
+    // Ready for a relationship to the files.
+    if (source.type === 'file') return (source.answer as FileAnswer[]).map(({ id }) => id)
     if (kind !== 'choices') return source.answer
     return (source.answer as string[]).map((choice) => readAnswers(definition, { [source.id]: [choice] }, types, locale)[0]!.text)
   }
