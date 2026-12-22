@@ -50,6 +50,8 @@ export interface Question {
   restricted?: boolean
   /** What extensions keep on this question, by the name of the extension. Visitors can read it. */
   extensions?: Record<string, unknown>
+  /** Why its settings couldn't be brought up to date. Only on published versions as they are read, never stored. @internal */
+  unreadable?: string
 }
 
 export interface Page extends PageLook {

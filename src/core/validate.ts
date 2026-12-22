@@ -160,7 +160,8 @@ export const settingProblems = (type: QuestionType, settings: Record<string, unk
  * published with a built-in one keeps working.
  */
 export const misfits = (definition: Pick<FormDefinition, 'pages'>, types: QuestionTypes, custom: ReadonlySet<string>): string[] =>
-  definition.pages.flatMap(({ questions }) => questions.flatMap(({ id, type: name, settings }) => {
+  definition.pages.flatMap(({ questions }) => questions.flatMap(({ id, type: name, settings, unreadable }) => {
+    if (unreadable) return [`${id} (${name}): ${unreadable}`]
     const type = types.get(name)
     if (!type || !custom.has(name)) return []
     const given = settings ?? {}
@@ -170,7 +171,7 @@ export const misfits = (definition: Pick<FormDefinition, 'pages'>, types: Questi
       problem = unknown ? `"${unknown}" is not known` : settingProblems(type, given)[0]?.join(' ') ?? type.checkSettings?.(given)
     } catch (error) {
       // It met something it didn't expect, which says enough.
-      problem = error instanceof Error ? error.message : 'can’t be checked'
+      problem = (error instanceof Error && error.message) || 'they can’t be checked'
     }
     return problem ? [`${id} (${name}): ${problem}`] : []
   }))

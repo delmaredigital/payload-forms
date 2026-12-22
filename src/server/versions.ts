@@ -56,7 +56,6 @@ export function upgradeDefinition(extensions: Extensions, value: unknown, missin
   const used = usedIn(value)
   const versions = bring(extensions, stampsOf(value.versions), (name) => used.has(name), missing, ({ name, migrate }, from) => {
     const next = structuredClone(definition)
-    const changed: Question[] = []
     for (const question of questionsIn(next)) {
       if (migrate?.question && isRecord(question.extensions) && Object.hasOwn(question.extensions, name)) {
         const kept = migrate.question(question.extensions[name], from, question)
@@ -65,14 +64,19 @@ export function upgradeDefinition(extensions: Extensions, value: unknown, missin
         if (!Object.keys(question.extensions).length) delete question.extensions
       }
       if (!migrate?.type || typeof question.type !== 'string' || extensionOf(question.type) !== name) continue
-      const settings: unknown = migrate.type(question.settings ?? {}, from, question.type.slice(name.length + 1))
-      // Forgetting to return them must not lose them.
-      if (!isRecord(settings)) throw new Error(`"migrate.type" has to return the settings of "${question.type}".`)
-      question.settings = settings
-      changed.push(question)
+      try {
+        const settings: unknown = migrate.type(structuredClone(question.settings ?? {}), from, question.type.slice(name.length + 1))
+        // Forgetting to return them must not lose them.
+        if (!isRecord(settings)) throw new Error(`"migrate.type" has to return the settings of "${question.type}".`)
+        const [wrong] = known ? misfits({ pages: [{ id: 'one', questions: [{ ...question, settings }] }] }, known.types, known.custom) : []
+        if (wrong) throw new Error(`the new settings are not valid: ${wrong}`)
+        question.settings = settings
+      } catch (error) {
+        if (!known) throw error
+        // The form closes, and the answers to its other questions stay readable.
+        question.unreadable = (error instanceof Error && error.message) || 'its settings could not be brought up to date'
+      }
     }
-    const [wrong] = known ? misfits({ pages: [{ id: 'changed', questions: changed }] }, known.types, known.custom) : []
-    if (wrong) throw new Error(`the new settings are not valid: ${wrong}`)
     // Only when all of it worked.
     definition = next
   }, payload)
