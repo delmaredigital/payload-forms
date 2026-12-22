@@ -251,6 +251,15 @@ describe('when the database fails halfway', () => {
     expect(await site.submit(id, { key: same, answers: { email: 'b@example.com' } })).toMatchObject({ status: 409, body: { error: 'keyUsed' } })
   })
 
+  it('does not show which responses have the same answers', async () => {
+    const { id } = await site.createForm()
+    for (let i = 0; i < 2; i++) expect((await site.submit(id, { answers: { email: 'a@example.com' } })).body).toEqual({ ok: true })
+    const { docs } = await site.payload.find({ collection: 'form-responses', where: { form: { equals: id } }, showHiddenFields: true, overrideAccess: true } as never)
+    const digests = docs.map((doc) => (doc as unknown as { digest: string }).digest)
+    expect(digests[0]).toMatch(/^[0-9a-f]{64}$/)
+    expect(new Set(digests).size).toBe(2)
+  })
+
   it('makes a new record for a new response, also when the database uses an id again', async () => {
     const customers = async () => (await site.payload.count({ collection: 'customers', overrideAccess: true } as never)).totalDocs
     const before = await customers()

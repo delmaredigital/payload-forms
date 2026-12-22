@@ -1,4 +1,4 @@
-import { createHmac } from 'node:crypto'
+import { createHmac, hkdfSync } from 'node:crypto'
 import type { Payload, PayloadRequest } from 'payload'
 import { stableStringify } from '../core/util.js'
 import { attachFiles } from './files.js'
@@ -11,7 +11,16 @@ type Id = number | string
 export interface Todo { files: Id[]; followUps: PlannedFollowUp[] }
 export interface StartedResponse { id: Id; form: Id; digest?: string | null; pending?: boolean | null; todo?: Todo | null }
 
-export const digestOf = (payload: Payload, answers: unknown): string => createHmac('sha256', payload.secret).update(stableStringify(answers ?? null)).digest('hex')
+/**
+ * Recognizes the same answers sent again with the same key. It covers the form
+ * and the key too, so equal answers in two responses can't be told from it, and
+ * uses the key that protects the answers.
+ */
+export function digestOf({ options }: FormsContext, payload: Payload, form: Id, key: string, answers: unknown): string {
+  const own = options.responses?.encrypt
+  const secret = Buffer.from(hkdfSync('sha256', typeof own === 'string' ? own : payload.secret, '', 'payload-forms digest', 32))
+  return createHmac('sha256', secret).update(stableStringify([form, key, answers ?? null])).digest('hex')
+}
 
 export async function findStarted({ slugs }: FormsContext, payload: Payload, form: Id, key: string): Promise<StartedResponse | undefined> {
   const { docs } = await payload.find({

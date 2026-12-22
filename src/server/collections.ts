@@ -173,7 +173,7 @@ export function createCollections(context: FormsContext): CollectionConfig[] {
       { name: 'search', label: 'Answers', type: 'textarea', ...sent, admin: { hidden: true, disableListColumn: true, disableListFilter: true } },
       // Chosen by the browser for each attempt, so sending twice stores one response.
       { name: 'key', type: 'text', required: true, ...sent, admin: { hidden: true } },
-      // Tells a repeated request from another one with the same key. Made with Payload's secret, so it gives nothing away.
+      // Tells a repeated request from another one with the same key. See `digestOf`.
       { name: 'digest', type: 'text', hidden: true, ...sent },
       // What is left to do before the response is complete. Empty at once where the database has transactions.
       { name: 'pending', type: 'checkbox', hidden: true, index: true, ...sent },

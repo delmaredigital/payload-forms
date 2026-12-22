@@ -82,7 +82,7 @@ export function createEndpoints(context: FormsContext): Endpoint[] {
       // A field people never see. Say it worked, so a bot learns nothing.
       if (body.trap) return accept(req)
 
-      const digest = digestOf(payload, body.answers)
+      const digest = digestOf(context, payload, form.id, key, body.answers)
       /** The reply when this was sent before, for example when the connection dropped during the first reply. */
       const repeated = async () => {
         const started = await findStarted(context, payload, form.id, key)
