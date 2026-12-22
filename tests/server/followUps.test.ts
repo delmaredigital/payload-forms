@@ -2,6 +2,7 @@ import { createServer, type Server } from 'node:http'
 import { createHmac } from 'node:crypto'
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 import { createRecord, runFormTasks, webhook, type FollowUp, type FormAction } from '../../src/index.js'
+import { newId } from '../../src/server/ids.js'
 import { createSite, definition, key, type Site } from './fixture.js'
 
 const seenByHook: { headers: Record<string, any>; body: string }[] = []
@@ -25,6 +26,7 @@ beforeAll(async () => {
       webhook({ name: 'crm', label: 'Send to the CRM', url: `http://127.0.0.1:${port}/in`, secret }),
       createRecord({ name: 'customer', label: 'Add a customer', collection: 'customers', fields: [{ name: 'email', label: 'Email', required: true }], data: (inputs) => ({ ...inputs, password: 'made-up-password' }), deliveryField: 'delivery' }),
       { name: 'custom', label: 'Custom', inputs: [{ name: 'diet', label: 'Diet' }], run: (args) => run(args) },
+      { name: 'inside', label: 'Inside', transaction: true, run: (args) => run(args) },
     ] },
   })
   site.payload.sendEmail = mail
@@ -156,10 +158,13 @@ describe('several servers', () => {
     expect(await deliveries(id)).toMatchObject([{ status: 'sent' }])
   })
 
-  it.each(['custom', 'inside'])('take over what another one does not finish, and keep their result (%s)', async (name) => {
+  it.each([false, true])('take over what another one does not finish, and keep their result (first one fails: %s)', async (fails) => {
     let resume = () => {}
     run = vi.fn(async ({ delivery }) => {
-      if (delivery.attempt === 1) await new Promise<void>((done) => { resume = done })
+      if (delivery.attempt === 1) {
+        await new Promise<void>((done) => { resume = done })
+        if (fails) throw new Error('too late')
+      }
       return { record: { collection: 'customers', id: delivery.attempt } }
     })
     const { id } = await site.createForm({ followUps: [action('custom')] })
@@ -174,16 +179,46 @@ describe('several servers', () => {
     expect(run).toHaveBeenCalledTimes(2)
     expect(run.mock.calls[0]![0].delivery.id).toBe(run.mock.calls[1]![0].delivery.id)
     vi.useRealTimers()
-    if (name === 'inside') run.mockRejectedValue(new Error('too late'))
     resume()
     await first
     expect(await deliveries(id)).toMatchObject([{ status: 'sent', attempts: 2, record: { id: 2 } }])
   }, 15_000)
 
+  it.runIf(process.env.POSTGRES_URL)('wait for the end of a transaction before they take over', async () => {
+    let resume = () => {}
+    run = vi.fn(async () => { await new Promise<void>((done) => { resume = done }); return { record: { collection: 'customers', id: 1 } } })
+    const { id } = await site.createForm({ followUps: [action('inside')] })
+    const first = site.submit(id, { answers: { email: 'ada@example.com' } })
+    await vi.waitFor(() => expect(run).toHaveBeenCalledOnce())
+    later(11)
+    const second = runFormTasks(site.payload)
+    await new Promise((done) => setTimeout(done, 300))
+    resume()
+    await Promise.all([first, second])
+    expect(run).toHaveBeenCalledOnce()
+    expect(await deliveries(id)).toMatchObject([{ status: 'sent', attempts: 1 }])
+  }, 15_000)
+
+  it.runIf(process.env.POSTGRES_URL)('are not run again when only the end of the transaction got lost', async () => {
+    const real = site.payload.db.commitTransaction
+    let lost = false
+    run = vi.fn(async () => {
+      site.payload.db.commitTransaction = async (id) => { await real.call(site.payload.db, id); if (!lost) { lost = true; throw new Error('connection lost') } }
+      return { record: { collection: 'customers', id: 1 } }
+    })
+    const id = await send([action('inside')])
+    site.payload.db.commitTransaction = real
+    expect(lost).toBe(true)
+    later(20)
+    await runFormTasks(site.payload)
+    expect(run).toHaveBeenCalledOnce()
+    expect(await deliveries(id)).toMatchObject([{ status: 'sent', error: null }])
+  })
+
   it('give up on what never gets to its end', async () => {
     const id = await send([])
     const response = (await site.payload.find({ collection: 'form-responses', where: { form: { equals: id } }, overrideAccess: true } as never)).docs[0]!.id
-    await site.payload.create({ collection: 'form-deliveries', data: { key: 'one-that-crashes', form: id, response, followUp: action('custom'), status: 'sending', attempts: 6, tries: 6, nextAttemptAt: new Date(0).toISOString() }, overrideAccess: true } as never)
+    await site.payload.create({ collection: 'form-deliveries', data: { id: newId(), form: id, response, followUp: action('custom'), status: 'sending', attempts: 6, tries: 6, nextAttemptAt: new Date(0).toISOString() }, overrideAccess: true } as never)
     await runFormTasks(site.payload)
     expect(run).not.toHaveBeenCalled()
     expect(await deliveries(id)).toMatchObject([{ status: 'failed', error: 'It stopped halfway every time.' }])
@@ -208,8 +243,10 @@ describe('when the database fails halfway', () => {
     expect((await site.payload.count({ collection: 'customers', where: { email: { equals: 'once@example.com' } }, overrideAccess: true } as never)).totalDocs).toBe(1)
   })
 
-  /** The first follow-up can't be written down. */
-  async function interrupted() {
+  const stored = async (id: unknown) => (await site.payload.count({ collection: 'form-responses', where: { form: { equals: id } }, overrideAccess: true } as never)).totalDocs
+  const transactions = Boolean(process.env.POSTGRES_URL)
+
+  it('completes an accepted response later when its follow-ups could not be written down', async () => {
     const real = site.payload.create
     let failed = false
     const spy = vi.spyOn(site.payload, 'create').mockImplementation(((args: any) => {
@@ -218,30 +255,82 @@ describe('when the database fails halfway', () => {
     }) as never)
     const { id } = await site.createForm({ followUps: [email()] })
     const body = { key: key(), answers: { email: 'ada@example.com' } }
-    expect((await site.submit(id, body)).status).toBe(503)
+    // With transactions, nothing is stored. Without, it is, and the visitor must not send it twice.
+    expect((await site.submit(id, body)).status).toBe(transactions ? 503 : 200)
     spy.mockRestore()
-    return { id, body }
-  }
-  const stored = async (id: unknown) => (await site.payload.count({ collection: 'form-responses', where: { form: { equals: id } }, overrideAccess: true } as never)).totalDocs
-
-  it('completes the response when it is sent again, even twice at once', async () => {
-    const { id, body } = await interrupted()
-    const replies = await Promise.all([site.submit(id, body), site.submit(id, body)])
-    expect(replies.map(({ body }) => body)).toEqual([{ ok: true }, { ok: true }])
+    expect(await stored(id)).toBe(transactions ? 0 : 1)
+    if (transactions) expect((await site.submit(id, body)).status).toBe(200)
+    later(3)
+    await runFormTasks(site.payload, { limit: 1 })
     expect(await stored(id)).toBe(1)
     expect(await deliveries(id)).toMatchObject([{ status: 'sent' }])
     expect(mail).toHaveBeenCalledOnce()
   })
 
-  it('never confirms what is then gone, and completes what nobody sends again', async () => {
-    const { id } = await interrupted()
-    // With transactions, nothing was stored.
-    const left = process.env.POSTGRES_URL ? 0 : 1
-    expect(await stored(id)).toBe(left)
-    later(3)
+  /** What happens to the first write that accepts a response. */
+  async function whileAccepting(what: (write: () => Promise<unknown>) => Promise<unknown>, act: () => Promise<unknown>) {
+    const real = site.payload.db.updateOne
+    let done = false
+    const spy = vi.spyOn(site.payload.db, 'updateOne').mockImplementation(((args: any) => {
+      const write = () => real.call(site.payload.db, args)
+      if (done || args.data.state !== 'accepted') return write()
+      done = true
+      return what(write)
+    }) as never)
+    try { await act() } finally { spy.mockRestore() }
+    expect(done).toBe(true)
+  }
+
+  it('leaves nothing behind of a response that was not accepted', async () => {
+    const { id } = await site.createForm({ followUps: [email()] })
+    await whileAccepting(async () => { throw new Error('connection lost') }, async () => {
+      expect((await site.submit(id, { answers: { email: 'wrong@example.com' } })).status).toBe(503)
+    })
+    expect(await stored(id)).toBe(0)
+    // The visitor corrects something and sends it again.
+    expect((await site.submit(id, { answers: { email: 'right@example.com' } })).status).toBe(200)
+    later(30)
     await runFormTasks(site.payload)
-    expect(await stored(id)).toBe(left)
-    expect(mail).toHaveBeenCalledTimes(left)
+    expect(await stored(id)).toBe(1)
+    expect(mail).toHaveBeenCalledOnce()
+  })
+
+  it('never takes back what was accepted, also when only the answer of the database got lost', async () => {
+    const { id } = await site.createForm({ followUps: [email()] })
+    await whileAccepting(async (write) => { await write(); throw new Error('connection lost') }, async () => {
+      expect((await site.submit(id, { answers: { email: 'ada@example.com' } })).status).toBe(transactions ? 503 : 200)
+    })
+    expect(await stored(id)).toBe(transactions ? 0 : 1)
+    expect(mail).toHaveBeenCalledTimes(transactions ? 0 : 1)
+  })
+
+  it('confirms two copies that arrive together, and does everything once', async () => {
+    const { id } = await site.createForm({ followUps: [email()] })
+    const body = { key: key(), answers: { email: 'ada@example.com' } }
+    const replies = await Promise.all([site.submit(id, body), site.submit(id, body), site.submit(id, body)])
+    expect(replies.map(({ body }) => body)).toEqual([{ ok: true }, { ok: true }, { ok: true }])
+    expect(await stored(id)).toBe(1)
+    expect(mail).toHaveBeenCalledOnce()
+  })
+
+  it('settles what a crashed server left behind', async () => {
+    const { id } = await site.createForm()
+    const version = (await site.payload.find({ collection: 'form-versions', where: { form: { equals: id } }, overrideAccess: true } as never)).docs[0]!.id
+    const now = new Date().toISOString()
+    for (const state of ['open', 'cancelled', 'accepted']) {
+      const todo = { files: [], followUps: [{ id: newId(), followUp: email({ subject: state }) }] }
+      await site.payload.db.create({ collection: 'form-responses', data: { id: newId(), form: id, version, status: 'new', key: key(), answers: { email: `${state}@example.com` }, state, todo, createdAt: now, updatedAt: now } } as never)
+    }
+    await runFormTasks(site.payload)
+    expect(await stored(id)).toBe(3)
+    later(3)
+    // Counted like every other follow-up.
+    expect(await runFormTasks(site.payload)).toMatchObject({ sent: 1 })
+    expect(await stored(id)).toBe(2)
+    later(8)
+    await runFormTasks(site.payload)
+    expect(await stored(id)).toBe(1)
+    expect(mail.mock.calls.map(([{ subject }]) => subject)).toEqual(['accepted'])
   })
 
   it('refuses other answers with a key that was already used', async () => {
@@ -260,7 +349,17 @@ describe('when the database fails halfway', () => {
     expect(new Set(digests).size).toBe(2)
   })
 
-  it('makes a new record for a new response, also when the database uses an id again', async () => {
+  it('gives every response, follow-up and file an id that sorts by time and is never used again', async () => {
+    const ids = Array.from({ length: 5000 }, newId)
+    expect([...ids].sort()).toEqual(ids)
+    expect(new Set(ids).size).toBe(5000)
+    expect(ids[0]).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/)
+    const id = await send([email()])
+    const [{ id: delivery, response }] = await deliveries(id)
+    expect([delivery, response].every((id) => /^[0-9a-f-]{36}$/.test(id))).toBe(true)
+  })
+
+  it('makes a new record for a new response, also after the first one was deleted', async () => {
     const customers = async () => (await site.payload.count({ collection: 'customers', overrideAccess: true } as never)).totalDocs
     const before = await customers()
     for (const name of ['first', 'second']) {
@@ -380,7 +479,6 @@ describe('deleting', () => {
     const [first, second] = [await own.createForm(), await own.createForm()]
     expect((await own.submit(second.id, { answers: { email: 'ada@example.com' } })).body).toEqual({ ok: true })
     const response = (await own.payload.find({ collection: 'form-responses', overrideAccess: true } as never)).docs[0]!
-    expect(response.id).toBe(first.id)
     const user = (await own.payload.find({ collection: 'users', overrideAccess: true } as never)).docs[0]!
     await own.payload.create({ collection: 'payload-locked-documents', data: { document: { relationTo: 'forms', value: first.id }, user: { relationTo: 'users', value: user.id } }, overrideAccess: true } as never)
     const req = { payload: own.payload, context: {}, headers: new Headers() }
@@ -416,11 +514,11 @@ describe('a long export', () => {
     const { id } = await site.createForm()
     const version = (await site.payload.find({ collection: 'form-versions', where: { form: { equals: id } }, overrideAccess: true } as never)).docs[0]!.id
     const now = new Date(Date.now() - 1000).toISOString()
-    for (let i = 0; i < 850; i++) await site.payload.db.create({ collection: 'form-responses', data: { form: id, version, status: 'new', key: key(), answers: { email: `${i}@example.com` }, createdAt: now, updatedAt: now } } as never)
+    for (let i = 0; i < 850; i++) await site.payload.db.create({ collection: 'form-responses', data: { id: newId(), form: id, version, status: 'new', key: key(), answers: { email: `${i}@example.com` }, createdAt: now, updatedAt: now } } as never)
     const reader = (await site.send('GET', `/forms/${id}/export`, undefined, { as: site.tokens.editor })).body!.getReader()
     const text = new TextDecoder()
     let csv = text.decode((await reader.read()).value, { stream: true })
-    const first = csv.trim().split('\r\n').slice(1).map((line) => Number(line.split(',')[0]))
+    const first = csv.trim().split('\r\n').slice(1).map((line) => line.split(',')[0])
     expect(first).toHaveLength(200)
     await site.payload.db.deleteMany({ collection: 'form-responses', where: { id: { in: first } } } as never)
     for (;;) { const { done, value } = await reader.read(); if (done) break; csv += text.decode(value, { stream: true }) }

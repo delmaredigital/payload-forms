@@ -1,6 +1,7 @@
 import { randomBytes } from 'node:crypto'
 import type { CollectionConfig, Payload, PayloadRequest } from 'payload'
 import { fileEndings, fileType, type AnswerError, type Answers, type FileAnswer, type FileSettings, type FormDefinition } from '../core/index.js'
+import { idField } from './ids.js'
 import type { FormsContext } from './options.js'
 import { updateIf } from './updateIf.js'
 
@@ -50,6 +51,7 @@ export function fileCollection({ slugs, options }: FormsContext, access: Collect
       },
     },
     fields: [
+      idField,
       { name: 'form', type: 'relationship', relationTo: slugs.forms, index: true },
       { name: 'question', type: 'text', required: true },
       // Known only to the browser that sent the file, so nobody else can use it in a response.

@@ -5,7 +5,7 @@ import { deleteAbandonedFiles, maxFileBytes } from './files.js'
 import { deleteExpired, deliverDue } from './followUps.js'
 import { findLive } from './live.js'
 import { release } from './locks.js'
-import { completeStarted } from './responses.js'
+import { settleStarted } from './responses.js'
 import type { FormsContext, FormsPluginOptions, LiveForm } from './options.js'
 
 /** Without `uploads` there is no place for files, so no question can ask for them. */
@@ -46,7 +46,7 @@ export const formsPlugin = (options: FormsPluginOptions = {}): Plugin => (config
  */
 export async function runFormTasks(payload: Payload, { limit = 50 }: { limit?: number } = {}): Promise<{ sent: number; failed: number; deleted: number }> {
   const context = contextOf(payload)
-  await completeStarted(context, payload)
+  await settleStarted(context, payload)
   await deleteAbandonedFiles(context, payload)
   // Long after anyone could still be working on the same thing.
   await release(payload, context.slugs.locks, { olderThan: new Date(Date.now() - 86_400_000) })

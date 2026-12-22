@@ -1,9 +1,9 @@
-import { randomUUID } from 'node:crypto'
 import { commitTransaction, initTransaction, killTransaction, type Payload, type PayloadRequest } from 'payload'
 import { isRecord, readAnswers, ruleHolds, writeEmail, type AnsweredQuestion, type Answers, type Evaluation, type FileAnswer, type FollowUp, type FormDefinition } from '../core/index.js'
 import { own } from '../core/util.js'
 import type { FormAction } from './actions.js'
 import { isEncrypted } from './encrypt.js'
+import { newId } from './ids.js'
 import { latestVersion, type VersionDoc } from './live.js'
 import { PlainError, withoutAnswers } from './log.js'
 import type { FormsContext } from './options.js'
@@ -11,9 +11,8 @@ import { updateIf } from './updateIf.js'
 
 type Id = number | string
 export interface DeliveryDoc {
-  id: Id
   /** Stays the same for every try, and is never used for another delivery. */
-  key: string
+  id: string
   form: Id
   response: Id
   /** What to do, copied when the response came in, so a later change to the form can't alter it. */
@@ -31,35 +30,32 @@ const WAIT = [1, 5, 30, 120, 720]
 const CLAIM_MINUTES = 10
 const inMinutes = (minutes: number) => new Date(Date.now() + minutes * 60_000).toISOString()
 
-export interface PlannedFollowUp { key: string; followUp: FollowUp }
+export interface PlannedFollowUp { id: string; followUp: FollowUp }
 /** What has to happen for a response. */
 export function planFollowUps(input: unknown, seen: Evaluation): PlannedFollowUp[] {
   return ((Array.isArray(input) ? input : []) as FollowUp[]).filter((followUp) => {
     if (!isRecord(followUp) || !ruleHolds(followUp.when, seen)) return false
     // Someone who left their address empty can't get an email.
     return !(followUp.type === 'email' && 'question' in followUp.to && seen.answers[followUp.to.question] === undefined)
-  }).map((followUp) => ({ key: randomUUID(), followUp }))
+  }).map((followUp) => ({ id: newId(), followUp }))
 }
 
 /** Writes the plan down, and may be repeated. Returns the ids of the deliveries. */
-export async function writeFollowUps({ slugs }: FormsContext, payload: Payload, { form, response, planned }: { form: Id; response: Id; planned: PlannedFollowUp[] }, req?: PayloadRequest): Promise<Id[]> {
+export async function writeFollowUps({ slugs }: FormsContext, payload: Payload, { form, response, planned, wait = 2 }: { form: Id; response: Id; planned: PlannedFollowUp[]; /** When others may pick them up, in minutes. */ wait?: number }, req?: PayloadRequest): Promise<Id[]> {
   // Nobody may write deliveries directly.
   const full = { collection: slugs.deliveries, depth: 0, overrideAccess: true, req } as const
-  const ids: Id[] = []
-  for (const { key, followUp } of planned) {
-    const existing = async () => ((await payload.find({ ...full, where: { key: { equals: key } }, limit: 1, pagination: false })).docs[0] as { id: Id } | undefined)?.id
-    ids.push(await existing() ?? await payload.create({
-      ...full,
+  for (const { id, followUp } of planned) {
+    const exists = async () => (await payload.count({ collection: slugs.deliveries, where: { id: { equals: id } }, overrideAccess: true, req })).totalDocs > 0
+    if (await exists()) continue
+    try {
       // Tried right after the reply. Only if that never happens do others pick it up.
-      data: { key, form, response, followUp, status: 'waiting', attempts: 0, tries: 0, nextAttemptAt: inMinutes(2) } as never,
-    }).then((doc) => (doc as { id: Id }).id, async (error: unknown) => {
-      // Two requests can write the same plan. The key lets one through.
-      const id = req ? undefined : await existing()
-      if (id === undefined) throw error
-      return id
-    }))
+      await payload.create({ ...full, data: { id, form, response, followUp, status: 'waiting', attempts: 0, tries: 0, nextAttemptAt: inMinutes(wait) } as never })
+    } catch (error) {
+      // Two requests can write the same plan. The id lets one through.
+      if (req || !(await exists())) throw error
+    }
   }
-  return ids
+  return planned.map(({ id }) => id)
 }
 
 /** Does what a delivery says, and writes down how it went. Never throws. */
@@ -68,9 +64,12 @@ export async function deliver(context: FormsContext, payload: Payload, id: Id, {
   let attempt = 0
   let turn: number | undefined
   const typed: string[] = []
-  /** Writes only as long as nobody else took over, which can happen when this try is stuck for very long. */
+  /**
+   * Writes only as long as nobody else took over, which can happen when this try is stuck for very long, and only
+   * once: a transaction can be complete although its last message got lost.
+   */
   const write = (data: Partial<DeliveryDoc> & Record<string, unknown>, req?: PayloadRequest) =>
-    updateIf(payload, slugs.deliveries, { and: [{ id: { equals: id } }, { tries: { equals: turn } }] }, data, req)
+    updateIf(payload, slugs.deliveries, { and: [{ id: { equals: id } }, { tries: { equals: turn } }, { status: { equals: 'sending' } }] }, data, req)
   try {
     // Deliveries run without a signed-in user. Everything here is limited to this one delivery.
     const delivery = (await payload.findByID({ collection: slugs.deliveries, id, disableErrors: true, depth: 0, overrideAccess: true })) as unknown as DeliveryDoc | null
@@ -120,7 +119,7 @@ export async function deliver(context: FormsContext, payload: Payload, id: Id, {
   }
 }
 
-async function run(context: FormsContext, payload: Payload, { key, form: formId, response: responseId, followUp }: DeliveryDoc, { attempt, typed, action, req }: { attempt: number; typed: string[]; action: FormAction | undefined; req: PayloadRequest }) {
+async function run(context: FormsContext, payload: Payload, { id, form: formId, response: responseId, followUp }: DeliveryDoc, { attempt, typed, action, req }: { attempt: number; typed: string[]; action: FormAction | undefined; req: PayloadRequest }) {
   const { slugs, types, options } = context
   // In the transaction, if there is one: another connection may not be free.
   const full = { depth: 0, overrideAccess: true, req } as const
@@ -152,7 +151,7 @@ async function run(context: FormsContext, payload: Payload, { key, form: formId,
     return source ? [[name, plainValue(source, version.definition, locale)]] : []
   }))
   return action.run({
-    payload, req, form: { id: form.id, title: form.title }, inputs, delivery: { id: key, attempt },
+    payload, req, form: { id: form.id, title: form.title }, inputs, delivery: { id, attempt },
     response: { id: response.id, createdAt: response.createdAt, locale, answers, questions },
   })
 
@@ -188,15 +187,20 @@ export async function deleteExpired(context: FormsContext, payload: Payload, onl
   })
   let deleted = 0
   for (const { id: version, form: id } of docs as unknown as (VersionDoc & { form: Id })[]) {
-    for (;;) {
-      // Asked again for each batch: someone may just have published that responses are kept.
+    const days = async () => {
       const latest = await latestVersion(context, payload, id)
-      if (latest?.id !== version || !latest.keepDays) break
+      return latest?.id === version ? latest.keepDays : undefined
+    }
+    for (;;) {
+      const keep = await days()
+      if (!keep) break
       const old = await payload.find({
         collection: slugs.responses, depth: 0, limit: 50, pagination: false, select: {}, overrideAccess: true,
-        where: { and: [{ form: { equals: id } }, { createdAt: { less_than: new Date(Date.now() - latest.keepDays * 86_400_000).toISOString() } }] },
+        where: { and: [{ form: { equals: id } }, { createdAt: { less_than: new Date(Date.now() - keep * 86_400_000).toISOString() } }] },
       })
       if (!old.docs.length) break
+      // Asked again right before each batch: someone may just have published that responses are kept.
+      if (await days() !== keep) continue
       const result = await payload.delete({ collection: slugs.responses, depth: 0, overrideAccess: true, where: { id: { in: old.docs.map((doc) => (doc as { id: Id }).id) } } })
       deleted += result.docs.length
       // What can't be deleted now would come back forever.

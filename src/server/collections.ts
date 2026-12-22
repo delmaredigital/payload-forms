@@ -2,6 +2,7 @@ import { APIError, type Access, type CollectionAfterDeleteHook, type CollectionB
 import { validateDefinition, validateFollowUps, type FormDefinition } from '../core/index.js'
 import { isRecord, stableStringify } from '../core/util.js'
 import { encryptionHooks } from './encrypt.js'
+import { idField } from './ids.js'
 import { createEndpoints, createResponseEndpoints } from './endpoints.js'
 import { fileCollection } from './files.js'
 import { latestVersion } from './live.js'
@@ -156,6 +157,7 @@ export function createCollections(context: FormsContext): CollectionConfig[] {
     access: { create: nobody, read: manage, update: manage, delete: manage },
     versions: false,
     fields: [
+      idField,
       { name: 'form', type: 'relationship', relationTo: slugs.forms, required: true, index: true, ...sent, admin: { readOnly: true, position: 'sidebar' } },
       { name: 'version', type: 'relationship', relationTo: slugs.versions, required: true, ...sent, admin: { hidden: true } },
       {
@@ -175,8 +177,8 @@ export function createCollections(context: FormsContext): CollectionConfig[] {
       { name: 'key', type: 'text', required: true, ...sent, admin: { hidden: true } },
       // Tells a repeated request from another one with the same key. See `digestOf`.
       { name: 'digest', type: 'text', hidden: true, ...sent },
-      // What is left to do before the response is complete. Empty at once where the database has transactions.
-      { name: 'pending', type: 'checkbox', hidden: true, index: true, ...sent },
+      // Where it is on its way to being complete, and what is left to do. Both empty once it is. See `StartedResponse`.
+      { name: 'state', type: 'text', hidden: true, index: true, ...sent },
       { name: 'todo', type: 'json', hidden: true, ...sent },
     ],
     indexes: [{ fields: ['form', 'key'], unique: true }, { fields: ['form', 'createdAt'] }],
@@ -195,10 +197,9 @@ export function createCollections(context: FormsContext): CollectionConfig[] {
     access: { create: nobody, read: manage, update: nobody, delete: nobody },
     versions: false,
     fields: [
+      idField,
       { name: 'form', type: 'relationship', relationTo: slugs.forms, index: true },
       { name: 'response', type: 'relationship', relationTo: slugs.responses, index: true },
-      // Unlike an id, never used again, so others can tell a repeated delivery from a new one.
-      { name: 'key', type: 'text', required: true, unique: true },
       { name: 'followUp', type: 'json', required: true },
       { name: 'status', type: 'select', required: true, options: ['waiting', 'sending', 'sent', 'failed'] },
       { name: 'attempts', type: 'number', required: true, defaultValue: 0 },

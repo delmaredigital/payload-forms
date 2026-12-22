@@ -8,7 +8,8 @@ import { columns, heading, responseRow, row } from './csv.js'
 import { deleteExpired, deliver, deliverDue, planFollowUps } from './followUps.js'
 import { contentFits, deleteAbandonedFiles, findFiles, maxFileBytes, storeFile, tooManyWaiting } from './files.js'
 import { safeMessage } from './log.js'
-import { complete, completeStarted, digestOf, findStarted, takeBack, type Todo } from './responses.js'
+import { newId } from './ids.js'
+import { cancel, complete, digestOf, findStarted, settleStarted, type StartedResponse, type Todo } from './responses.js'
 import { createMemoryStore } from './rateLimit.js'
 
 export type SubmitErrorCode =
@@ -91,7 +92,11 @@ export function createEndpoints(context: FormsContext): Endpoint[] {
         try {
           // The first request may have stopped halfway, or still be at it.
           const ready = await complete(context, payload, started)
-          if (!ready) return refuse(req, 'unavailable')
+          if (!ready) {
+            // It can't be accepted anymore. Make room, so the next try can say what is missing.
+            await cancel(context, payload, started.id)
+            return refuse(req, 'unavailable')
+          }
           if (ready.length) await followUp(payload, live, ready)
           return accept(req)
         } catch (error) {
@@ -119,37 +124,40 @@ export function createEndpoints(context: FormsContext): Endpoint[] {
       const locale = toLocale(body.locale)
       const fileQuestions = new Set(version.definition.pages.flatMap(({ questions }) => questions).filter(({ type }) => type === 'file').map(({ id }) => id))
       const todo: Todo = { files, followUps: planFollowUps(version.followUps, seen) }
+      const created: StartedResponse = { id: newId(), form: form.id, todo, state: files.length || todo.followUps.length ? 'open' : null }
       let ready: (number | string)[] | undefined
-      let created: number | string | undefined
       // The response and what has to happen next are stored together, where the database has transactions.
       const own = await initTransaction(req)
       try {
         const texts = options.responses?.encrypt ? [] : readAnswers(version.definition, answers, types, locale).filter(({ answer }) => typeof answer !== 'boolean').map(({ text }) => text)
-        const pending = todo.files.length + todo.followUps.length > 0
-        const response = await payload.create({
+        await payload.create({
           collection: slugs.responses, depth: 0,
           data: {
-            form: form.id, version: version.id, answers, key, digest, locale, status: 'new', ...(pending && { pending, todo }),
+            id: created.id, form: form.id, version: version.id, answers, key, digest, locale, status: 'new', ...(created.state && { state: created.state, todo }),
             ...(texts.length > 0 && { summary: texts.slice(0, 2).join(', ').replace(/\s+/g, ' ').slice(0, 120), search: texts.join('\n').slice(0, 20_000) }),
           } as never,
           // Nobody may create responses directly. This is the checked way in.
           overrideAccess: true, req,
         })
-        created = (response as { id: number | string }).id
-        ready = await complete(context, payload, { id: created, form: form.id, pending, todo }, own ? req : undefined)
+        ready = await complete(context, payload, created, own ? { req } : {})
         if (!ready) {
           // Someone sent the same file with other answers a moment ago.
           if (own) await killTransaction(req)
-          else await takeBack(context, payload, created)
+          // Another copy of this request may have been luckier.
+          else if (!(await cancel(context, payload, created.id))) return await repeated() ?? refuse(req, 'unavailable')
           return refuse(req, 'invalidAnswers', Object.fromEntries(Object.keys(answers).filter((id) => fileQuestions.has(id)).map((id) => [id, { code: 'fileMissing' }])))
         }
         if (own) await commitTransaction(req)
       } catch (error) {
         if (own) await killTransaction(req)
         payload.logger.error({ msg: `[payload-forms] could not save a response to form ${form.id}: ${safeMessage(error)}` })
-        // Two copies arrived together, and the unique index let one through. A response of this request that is
-        // incomplete stays: sending it again completes it, and so does `runFormTasks`.
-        return (created === undefined && await repeated().catch(() => undefined)) || refuse(req, 'unavailable')
+        try {
+          if (!own) await cancel(context, payload, created.id)
+          // Two copies may have arrived together, and the unique index let one through. Or it was stored after all, and only the answer got lost.
+          return await repeated() ?? refuse(req, 'unavailable')
+        } catch {
+          return refuse(req, 'unavailable')
+        }
       }
       await followUp(payload, live, ready)
       return accept(req)
@@ -162,7 +170,7 @@ export function createEndpoints(context: FormsContext): Endpoint[] {
     const work = async () => {
       for (const id of ready) await deliver(context, payload, id)
       // Sites without a cron job still get their retries and deletions this way.
-      await completeStarted(context, payload)
+      await settleStarted(context, payload)
       await deliverDue(context, payload, 5)
       if (keepDays) await deleteExpired(context, payload, form.id)
       await deleteAbandonedFiles(context, payload)
@@ -179,17 +187,6 @@ export function createEndpoints(context: FormsContext): Endpoint[] {
     } catch (error) {
       args.req.payload.logger.error({ msg: `[payload-forms] the spam check for form ${args.form.id} failed: ${safeMessage(error)}` })
       return 'unavailable'
-    }
-  }
-
-  /** Takes back a response that was only partly stored. */
-  async function undo({ payload }: PayloadRequest, response: number | string, files: (number | string)[]) {
-    try {
-      if (files.length) await payload.update({ collection: slugs.files, where: { id: { in: files } }, data: { response: null } as never, depth: 0, overrideAccess: true })
-      // Its follow-ups go with it.
-      await payload.delete({ collection: slugs.responses, id: response, depth: 0, overrideAccess: true })
-    } catch (error) {
-      payload.logger.error({ msg: `[payload-forms] response ${response} was stored without its follow-ups: ${safeMessage(error)}` })
     }
   }
 
