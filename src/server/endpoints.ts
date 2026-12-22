@@ -1,9 +1,12 @@
-import { headersWithCors, type Endpoint, type PayloadRequest } from 'payload'
-import { evaluateForm, type AnswerError } from '../core/index.js'
+import { commitTransaction, headersWithCors, initTransaction, killTransaction, type Endpoint, type Payload, type PayloadRequest, type Where } from 'payload'
+import { evaluateForm, readAnswers, type AnswerError } from '../core/index.js'
 import { isRecord } from '../core/util.js'
 import { findLive, toId, type VersionDoc } from './live.js'
 import type { FormsContext, LiveForm } from './options.js'
 import { art } from './art.js'
+import { columns, heading, responseRow, row } from './csv.js'
+import { deleteExpired, deliver, deliverDue, planFollowUps } from './followUps.js'
+import { safeMessage } from './log.js'
 import { createMemoryStore } from './rateLimit.js'
 
 export type SubmitErrorCode =
@@ -27,8 +30,6 @@ export function createEndpoints(context: FormsContext): Endpoint[] {
   }
   const mayRespond = options.access?.respond ?? (() => true)
 
-  const reply = (req: PayloadRequest, body: object, status: number) =>
-    Response.json(body, { status, headers: headersWithCors({ headers: new Headers({ 'Cache-Control': 'no-store' }), req }) })
   const refuse = (req: PayloadRequest, error: SubmitErrorCode, answers?: Record<string, AnswerError>) =>
     reply(req, { ok: false, error, ...(answers && { answers }) } satisfies SubmitResult, STATUS[error])
   const accept = (req: PayloadRequest) => reply(req, { ok: true } satisfies SubmitResult, 200)
@@ -86,7 +87,8 @@ export function createEndpoints(context: FormsContext): Endpoint[] {
       const version = await usableVersion(req, form.id, latest, body.version as number)
       if (!version) return refuse(req, 'formChanged')
 
-      const { answers, errors } = evaluateForm(version.definition, body.answers, types)
+      const seen = evaluateForm(version.definition, body.answers, types)
+      const { answers, errors } = seen
       if (Object.keys(errors).length) return refuse(req, 'invalidAnswers', errors)
 
       // Last, because most services accept a token only once.
@@ -100,18 +102,41 @@ export function createEndpoints(context: FormsContext): Endpoint[] {
         }
       }
 
+      const locale = toLocale(body.locale)
+      let planned: (number | string)[]
+      // The response and what has to happen next are stored together, where the database has transactions.
+      const own = await initTransaction(req)
       try {
-        await payload.create({
-          collection: slugs.responses,
-          data: { form: form.id, version: version.id, answers, key, locale: toLocale(body.locale) },
+        const texts = options.responses?.encrypt ? [] : readAnswers(version.definition, answers, types, locale).filter(({ answer }) => typeof answer !== 'boolean').map(({ text }) => text)
+        const response = await payload.create({
+          collection: slugs.responses, depth: 0,
+          data: {
+            form: form.id, version: version.id, answers, key, locale, status: 'new',
+            ...(texts.length > 0 && { summary: texts.slice(0, 2).join(', ').replace(/\s+/g, ' ').slice(0, 120), search: texts.join('\n').slice(0, 20_000) }),
+          } as never,
           // Nobody may create responses directly. This is the checked way in.
           overrideAccess: true, req,
         })
+        planned = await planFollowUps(context, req, { form: form.id, response: (response as { id: number | string }).id, followUps: live.followUps, seen })
+        if (own) await commitTransaction(req)
       } catch (error) {
+        if (own) await killTransaction(req)
         // Two copies arrived together: the unique index let one through.
         if (await alreadySaved()) return accept(req)
         payload.logger.error({ msg: `[payload-forms] could not save a response to form ${form.id}: ${safeMessage(error)}` })
         return refuse(req, 'unavailable')
+      }
+
+      const work = async () => {
+        for (const id of planned) await deliver(context, payload, id)
+        // Sites without a cron job still get their retries and deletions this way.
+        await deliverDue(context, payload, 5)
+        if (live.keepDays) await deleteExpired(context, payload, form.id)
+      }
+      const quietly = () => work().catch((error: unknown) => payload.logger.error({ msg: `[payload-forms] follow-ups stopped: ${safeMessage(error)}` }))
+      if (planned.length || live.keepDays) {
+        if (options.followUps?.background) options.followUps.background(quietly)
+        else await Promise.race([quietly(), new Promise((done) => setTimeout(done, 5000).unref())])
       }
       return accept(req)
     },
@@ -144,7 +169,82 @@ export function createEndpoints(context: FormsContext): Endpoint[] {
     },
   }
 
-  return [picture, read, submit]
+  /** All responses to a form as a spreadsheet. */
+  const exportCsv: Endpoint = {
+    path: '/:id/export', method: 'get',
+    handler: async (req) => {
+      const { payload } = req
+      const id = toId(context, payload, req.routeParams?.id)
+      if (!req.user || id === undefined) return refuse(req, 'notFound')
+      // Only what this user may read.
+      const mine = { req, overrideAccess: false, depth: 0 } as const
+      const form = await payload.findByID({ collection: slugs.forms, id, draft: true, disableErrors: true, ...mine }) as unknown as { title?: string } | null
+      if (!form) return refuse(req, 'notFound')
+      const { docs } = await payload.find({ collection: slugs.versions, where: { form: { equals: id } }, sort: '-number', pagination: false, ...mine })
+      const versions = docs as unknown as VersionDoc[]
+      const cols = columns(versions, types)
+      const status = req.query?.status
+      const where: Where = { and: [{ form: { equals: id } }, ...(status === 'new' || status === 'done' ? [{ status: { equals: status } }] : [])] }
+      const page = async (number: number) => await payload.find({ collection: slugs.responses, where, sort: ['createdAt', 'id'], limit: 200, page: number, ...mine }) as unknown as {
+        docs: { id: number | string; version: number | string; answers: unknown; createdAt: string; status?: string; note?: string; locale?: string }[]; hasNextPage: boolean
+      }
+      const encoder = new TextEncoder()
+      let next: number | undefined = 1
+      const body = new ReadableStream<Uint8Array>({
+        async pull(controller) {
+          if (next === undefined) return controller.close()
+          // The first characters tell Excel that this is UTF-8.
+          let text = next === 1 ? `\uFEFF${row(['Response', 'Sent', 'Status', ...cols.map(heading), 'Note', 'Language'])}` : ''
+          const { docs, hasNextPage } = await page(next)
+          for (const response of docs) {
+            const version = versions.find((version) => version.id === response.version)
+            text += row([String(response.id), response.createdAt, response.status === 'done' ? 'Done' : 'New', ...responseRow(response, cols, version?.definition, types), response.note ?? '', response.locale ?? ''])
+          }
+          next = hasNextPage ? next + 1 : undefined
+          controller.enqueue(encoder.encode(text))
+        },
+      })
+      const name = `${(form.title || 'form').normalize('NFKD').replace(/[^\w-]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 60) || 'form'}-responses.csv`
+      return new Response(body, { headers: headersWithCors({ req, headers: new Headers({
+        'Content-Type': 'text/csv; charset=utf-8', 'Content-Disposition': `attachment; filename="${name}"`, 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff',
+      }) }) })
+    },
+  }
+
+  return [picture, read, submit, exportCsv]
+}
+
+const reply = (req: PayloadRequest, body: object, status: number) =>
+  Response.json(body, { status, headers: headersWithCors({ headers: new Headers({ 'Cache-Control': 'no-store' }), req }) })
+
+export function createResponseEndpoints(context: FormsContext): Endpoint[] {
+  const { slugs } = context
+  /** Tries a follow-up again right now. For anyone who may change the response. */
+  const retry: Endpoint = {
+    path: '/:id/follow-ups/:delivery/retry', method: 'post',
+    handler: async (req) => {
+      const { payload } = req
+      const { id, delivery } = req.routeParams as { id: string; delivery: string }
+      if (!req.user || !(await mayUpdate(payload, req, id))) return reply(req, { ok: false }, 404)
+      const { docs } = await payload.find({
+        collection: slugs.deliveries, depth: 0, limit: 1, pagination: false, req, overrideAccess: false,
+        where: { and: [{ id: { equals: delivery } }, { response: { equals: id } }] },
+      })
+      const doc = docs[0] as unknown as { id: number | string; status: string } | undefined
+      if (!doc) return reply(req, { ok: false }, 404)
+      if (doc.status === 'sent') return reply(req, { ok: true, status: 'sent' }, 200)
+      // Nobody may change deliveries directly. This user may change the response they belong to.
+      await payload.update({ collection: slugs.deliveries, id: doc.id, data: { status: 'waiting', attempts: 0 } as never, depth: 0, overrideAccess: true })
+      return reply(req, { ok: true, status: await deliver(context, payload, doc.id) }, 200)
+    },
+  }
+  async function mayUpdate(payload: Payload, req: PayloadRequest, id: string) {
+    const allowed = await payload.collections[slugs.responses]!.config.access.update({ req, id })
+    if (!allowed) return false
+    const { totalDocs } = await payload.count({ collection: slugs.responses, where: { and: [{ id: { equals: id } }, ...(typeof allowed === 'object' ? [allowed] : [])] }, req, overrideAccess: false })
+    return totalDocs > 0
+  }
+  return [retry]
 }
 
 /**
@@ -186,12 +286,4 @@ async function readJson(req: PayloadRequest, maxBytes: number): Promise<unknown>
   } catch {
     return undefined
   }
-}
-
-/** Database errors can quote the whole query, answers included. Log only what the database itself said. */
-function safeMessage(error: unknown): string {
-  if (!(error instanceof Error)) return 'unknown error'
-  const { cause } = error
-  if (cause instanceof Error) return `${error.name}: ${cause.message}`
-  return /failed query|params:/i.test(error.message) ? error.name : `${error.name}: ${error.message}`
 }

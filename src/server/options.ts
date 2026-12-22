@@ -1,5 +1,6 @@
 import type { Access, CollectionConfig, CollectionSlug, PayloadRequest } from 'payload'
-import type { Answers, FormDefinition, QuestionType, QuestionTypes } from '../core/index.js'
+import type { ActionInfo, Answers, FormDefinition, QuestionType, QuestionTypes } from '../core/index.js'
+import type { FormAction } from './actions.js'
 import type { RateLimitStore } from './rateLimit.js'
 
 export interface VerifyArgs {
@@ -34,6 +35,27 @@ export interface FormsPluginOptions {
   }
   /** Last say over the collections, for extra fields, hooks or admin settings. */
   overrides?: Partial<Record<keyof Slugs, (collection: CollectionConfig) => CollectionConfig>>
+  /** What editors can have happen after someone sends a form. Emails are always offered. */
+  followUps?: {
+    /** Webhooks, records and anything else you allow: see `webhook` and `createRecord`. */
+    actions?: readonly FormAction[]
+    /** The sender of emails. Default: the one of Payload's email adapter. */
+    from?: string | { name?: string; address: string }
+    /**
+     * Keeps work going after the visitor got their reply: `after` from
+     * `next/server`, or `waitUntil` on Vercel. Without it, the visitor waits
+     * for the first try, five seconds at most.
+     */
+    background?: (work: () => Promise<unknown>) => void
+  }
+  responses?: {
+    /**
+     * Encrypts answers in the database. `true` uses a key made from Payload's
+     * secret, a string is a key of your own. Losing it loses the answers. The
+     * inbox can't search encrypted answers.
+     */
+    encrypt?: boolean | string
+  }
   submissions?: {
     /** Return false to refuse a response. Use it for Turnstile, BotID or similar checks. */
     verify?: (args: VerifyArgs) => boolean | Promise<boolean>
@@ -63,6 +85,7 @@ export interface Slugs {
   forms: string
   versions: string
   responses: string
+  deliveries: string
 }
 
 export interface FormsContext {
@@ -82,5 +105,7 @@ export interface LiveForm {
 export interface BuilderSettings {
   formURL?: string
   media?: string[]
-  responses: string
+  slugs: Slugs
+  actions: ActionInfo[]
+  encrypted: boolean
 }

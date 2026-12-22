@@ -43,6 +43,8 @@ export interface Site {
   /** Payload's own REST handler: routing, sign-in and access rules included. */
   request(method: string, path: string, body?: unknown, options?: { as?: string; headers?: Record<string, string>; raw?: string }): Promise<{ status: number; body: any; headers: Headers }>
   submit(form: unknown, body: Record<string, unknown>, headers?: Record<string, string>): Promise<{ status: number; body: any }>
+  /** A reply that isn't JSON. */
+  text(path: string, as?: string): Promise<{ status: number; body: string; headers: Headers }>
   tokens: { editor: string; customer: string }
   createForm(data?: Record<string, unknown>): Promise<{ id: number | string }>
 }
@@ -73,8 +75,8 @@ export async function createSite(options: FormsPluginOptions = {}): Promise<Site
   }
   const tokens = { editor: await login('users'), customer: await login('customers') }
 
-  const request: Site['request'] = async (method, path, body, { as, headers, raw } = {}) => {
-    const response = await handleEndpoints({
+  const send = (method: string, path: string, body?: unknown, { as, headers, raw }: { as?: string; headers?: Record<string, string>; raw?: string } = {}) =>
+    handleEndpoints({
       config, payloadInstanceCacheKey: cacheKey,
       request: new Request(`http://localhost:3000/api${path}`, {
         method,
@@ -82,10 +84,16 @@ export async function createSite(options: FormsPluginOptions = {}): Promise<Site
         body: raw ?? (body === undefined ? undefined : JSON.stringify(body)),
       }),
     } as Parameters<typeof handleEndpoints>[0])
+  const request: Site['request'] = async (...args) => {
+    const response = await send(...args)
     return { status: response.status, body: await response.json().catch(() => undefined), headers: response.headers }
   }
   return {
     payload, config, request, tokens,
+    text: async (path, as) => {
+      const response = await send('GET', path, undefined, { as })
+      return { status: response.status, body: await response.text(), headers: response.headers }
+    },
     submit: (form, body, headers) => request('POST', `/forms/${form}/submit`, { version: 1, key: key(), ...body }, { headers }),
     createForm: (data) => payload.create({ collection: 'forms', data: { title: 'Sign up', definition, _status: 'published', ...data }, overrideAccess: true } as never),
   }

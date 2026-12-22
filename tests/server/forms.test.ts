@@ -230,13 +230,14 @@ describe('who may do what', () => {
         ['GET', '/forms'], ['GET', `/forms/${id}`], ['GET', `/forms/versions?where[parent][equals]=${id}`], ['PATCH', `/forms/${id}`, { title: 'x' }], ['DELETE', `/forms/${id}`],
         ['POST', '/forms', { title: 'x', definition }], ['GET', '/form-versions'], ['GET', '/form-responses'], ['GET', `/form-responses/${response}`],
         ['POST', '/form-responses', { form: id, version, answers: {}, key: key() }], ['DELETE', `/form-responses/${response}`],
+        ['PATCH', `/form-responses/${response}`, { status: 'done' }], ['GET', '/form-deliveries'], ['POST', '/form-deliveries', {}],
       ] as [string, string, unknown?][]) {
         expect([method, path, (await site.request(method, path, body, { as })).status]).toEqual([method, path, 403])
       }
     }
   })
 
-  it('lets staff read responses, but never write one or change history', async () => {
+  it('lets staff read responses, but never write one, change an answer or change history', async () => {
     const { id } = await site.createForm()
     await site.submit(id, good)
     const as = site.tokens.editor
@@ -244,7 +245,12 @@ describe('who may do what', () => {
     const version = (await all('form-versions', id)).docs[0].id
     expect((await site.request('GET', `/form-responses/${response}`, undefined, { as })).status).toBe(200)
     expect((await site.request('POST', '/form-responses', { form: id, version, answers: {}, key: key() }, { as })).status).toBe(403)
-    expect((await site.request('PATCH', `/form-responses/${response}`, { answers: {} }, { as })).status).toBe(403)
+    const other = (await site.createForm()).id
+    await site.request('PATCH', `/form-responses/${response}`, { answers: {}, form: other, version: 999, summary: 'x', search: 'x' }, { as })
+    expect((await all('form-responses', id)).docs[0]).toMatchObject({ id: response, version, answers: good.answers, summary: 'ada@example.com' })
+    for (const [method, body] of [['POST', { form: id, response, followUp: {}, status: 'sent' }], ['PATCH', { status: 'sent' }], ['DELETE', undefined]] as const) {
+      expect((await site.request(method, method === 'POST' ? '/form-deliveries' : '/form-deliveries/1', body, { as })).status).toBe(403)
+    }
     expect((await site.request('PATCH', `/form-versions/${version}`, { definition: {} }, { as })).status).toBe(403)
     expect((await site.request('DELETE', `/form-versions/${version}`, undefined, { as })).status).toBe(403)
   })

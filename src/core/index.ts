@@ -9,3 +9,7 @@ export {
   type Confirmation, type FormDesign, type FormImage, type FormScreen, type Layout, type PageLook,
 } from './design.js'
 export { getSteps, type Step } from './steps.js'
+export {
+  answerText, isEmail, placeholdersIn, readAnswers, ruleHolds, validateFollowUps, writeEmail,
+  type ActionFollowUp, type ActionInfo, type AnsweredQuestion, type EmailFollowUp, type FollowUp, type FollowUpIssue,
+} from './followUps.js'

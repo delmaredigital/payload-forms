@@ -4,7 +4,7 @@ import { defineConfig } from 'vitest/config'
 // `pnpm test:payload-4` runs the same tests against the copy of Payload 4 in compat/.
 const compat = (name: string) => fileURLToPath(new URL(`./compat/payload-4/node_modules/${name}`, import.meta.url))
 const alias = process.env.PAYLOAD_MAJOR === '4'
-  ? { payload: compat('payload'), '@payloadcms/db-sqlite': compat('@payloadcms/db-sqlite') }
+  ? [{ find: /^payload$/, replacement: compat('payload') }, { find: '@payloadcms/db-sqlite', replacement: compat('@payloadcms/db-sqlite') }]
   : undefined
 
 export default defineConfig({

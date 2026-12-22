@@ -1,0 +1,210 @@
+import { createServer, type Server } from 'node:http'
+import { createHmac } from 'node:crypto'
+import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
+import { createRecord, runFormTasks, webhook, type FollowUp, type FormAction } from '../../src/index.js'
+import { createSite, definition, key, type Site } from './fixture.js'
+
+const seenByHook: { headers: Record<string, any>; body: string }[] = []
+let answerWith = 200
+let server: Server
+let site: Site
+let run = vi.fn<FormAction['run']>()
+const mail = vi.fn()
+const secret = `whsec_${Buffer.from('a-test-secret').toString('base64')}`
+
+beforeAll(async () => {
+  server = createServer((req, res) => {
+    let body = ''
+    req.on('data', (chunk) => { body += chunk }).on('end', () => { seenByHook.push({ headers: req.headers, body }); res.writeHead(answerWith, answerWith === 302 ? { location: 'http://127.0.0.1:1/' } : {}).end('x') })
+  })
+  await new Promise<void>((done) => server.listen(0, '127.0.0.1', done))
+  const { port } = server.address() as { port: number }
+  site = await createSite({
+    submissions: { rateLimit: false },
+    followUps: { from: 'forms@example.com', actions: [
+      webhook({ name: 'crm', label: 'Send to the CRM', url: `http://127.0.0.1:${port}/in`, secret }),
+      createRecord({ name: 'customer', label: 'Add a customer', collection: 'customers', fields: [{ name: 'email', label: 'Email', required: true }], data: (inputs) => ({ ...inputs, password: 'made-up-password' }) }),
+      { name: 'custom', label: 'Custom', inputs: [{ name: 'diet', label: 'Diet' }], run: (args) => run(args) },
+    ] },
+  })
+  site.payload.sendEmail = mail
+  return () => new Promise((done) => server.close(done))
+}, 30_000)
+afterEach(() => { mail.mockReset(); run = vi.fn(); seenByHook.length = 0; answerWith = 200; vi.useRealTimers() })
+
+const email = (more: Partial<Extract<FollowUp, { type: 'email' }>> = {}): FollowUp => ({ id: 'mail', type: 'email', to: { addresses: ['team@example.com'] }, subject: 'New: {{email}}', message: 'Hello **team**\n\n{{answers}}', ...more })
+const action = (name: string, more: Partial<FollowUp> = {}) => ({ id: name, type: 'action', action: name, ...more }) as FollowUp
+const deliveries = async (form: number | string) => (await site.payload.find({ collection: 'form-deliveries', where: { form: { equals: form } }, sort: 'id', depth: 0, overrideAccess: true } as never)).docs as any[]
+const send = async (followUps: FollowUp[], answers: Record<string, unknown> = { email: 'ada@example.com', diet: 'other', detail: 'Nuts' }, more = {}) => {
+  const { id } = await site.createForm({ followUps, ...more })
+  expect(await site.submit(id, { answers })).toMatchObject({ status: 200, body: { ok: true } })
+  return id
+}
+const later = (minutes: number) => vi.useFakeTimers({ toFake: ['Date'], now: Date.now() + minutes * 60_000 })
+
+describe('emails', () => {
+  it('sends the team every answer, as plain text whatever the visitor typed', async () => {
+    const id = await send([email({ replyTo: 'email' })], { email: 'ada@example.com', diet: 'other', detail: '<img src=x> [a](https://evil.example) **b** {{email}}' })
+    expect(mail).toHaveBeenCalledOnce()
+    const sent = mail.mock.calls[0]![0]
+    expect(sent).toMatchObject({ to: ['team@example.com'], replyTo: 'ada@example.com', from: 'forms@example.com', subject: 'New: ada@example.com' })
+    expect(sent.html).toContain('<strong>team</strong>')
+    expect(sent.html).toContain('&#60;img src=x&#62; [a](https://evil.example) **b** {{email}}')
+    expect(sent.html).not.toMatch(/<img|href="https:\/\/evil/)
+    expect(sent.text).toContain('Diet\nOther')
+    expect(await deliveries(id)).toMatchObject([{ status: 'sent', attempts: 1 }])
+  })
+
+  it('sends the visitor no link that a visitor typed, and leaves the site’s own link alone', async () => {
+    await send([email({ to: { question: 'email' }, subject: 'Thanks {{detail}}', message: 'You wrote {{detail}} to {{email}}. [Our site](https://example.com)' })], { email: 'victim@example.com', diet: 'other', detail: 'Win at www.evil.example' })
+    const sent = mail.mock.calls[0]![0]
+    expect(sent.to).toBe('victim@example.com')
+    expect(sent.subject).toBe('Thanks …')
+    expect(sent.html).toContain('You wrote … to victim@example.com. <a href="https://example.com">Our site</a>')
+  })
+
+  it('follows its rule', async () => {
+    const when = { match: 'all' as const, conditions: [{ question: 'diet', operator: 'is' as const, value: 'other' }] }
+    const id = await send([email({ when })], { email: 'ada@example.com', diet: 'none' })
+    expect(mail).not.toHaveBeenCalled()
+    expect(await deliveries(id)).toEqual([])
+  })
+})
+
+describe('actions', () => {
+  it('signs webhooks and names the visitor’s own words', async () => {
+    await send([action('crm')])
+    const [{ headers, body }] = seenByHook as [typeof seenByHook[0]]
+    const signature = createHmac('sha256', 'a-test-secret').update(`${headers['webhook-id']}.${headers['webhook-timestamp']}.${body}`).digest('base64')
+    expect(headers['webhook-signature']).toBe(`v1,${signature}`)
+    expect(JSON.parse(body).data.response.questions[1]).toMatchObject({ id: 'diet', question: 'Diet', answer: 'other', text: 'Other' })
+  })
+
+  it('makes a record from the connected answers and links it', async () => {
+    const id = await send([action('customer', { inputs: { email: 'email', role: 'detail' } } as never)], { email: 'new@example.com' })
+    const [delivery] = await deliveries(id)
+    expect(delivery).toMatchObject({ status: 'sent', record: { collection: 'customers' } })
+    expect(await site.payload.findByID({ collection: 'customers', id: delivery.record.id, overrideAccess: true } as never)).toMatchObject({ email: 'new@example.com' })
+  })
+
+  it('gives choices as text', async () => {
+    await send([action('custom', { inputs: { diet: 'diet' } } as never)])
+    expect(run.mock.calls[0]![0]).toMatchObject({ inputs: { diet: 'Other' }, delivery: { attempt: 1 }, response: { answers: { diet: 'other' } } })
+  })
+
+  it.each([500, 302])('tries again after status %i, with the same id, and in the end gives up', async (status) => {
+    answerWith = status
+    const id = await send([action('crm')])
+    expect(await deliveries(id)).toMatchObject([{ status: 'waiting', attempts: 1, error: expect.any(String) }])
+    // Not before it is due.
+    expect(await runFormTasks(site.payload)).toMatchObject({ sent: 0, failed: 0 })
+    for (const minutes of [2, 6, 31, 121]) { later(minutes); await runFormTasks(site.payload) }
+    expect(await deliveries(id)).toMatchObject([{ status: 'waiting', attempts: 5 }])
+    later(721)
+    await runFormTasks(site.payload)
+    expect(await deliveries(id)).toMatchObject([{ status: 'failed', attempts: 6, nextAttemptAt: null }])
+    expect(new Set(seenByHook.map(({ headers }) => headers['webhook-id'])).size).toBe(1)
+    vi.useRealTimers()
+
+    answerWith = 200
+    const response = (await deliveries(id))[0].response
+    const path = `/form-responses/${response}/follow-ups/${(await deliveries(id))[0].id}/retry`
+    expect((await site.request('POST', path)).status).toBe(404)
+    expect((await site.request('POST', path, undefined, { as: site.tokens.customer })).status).toBe(404)
+    expect((await site.request('POST', path.replace(String(response), 'nope'), undefined, { as: site.tokens.editor })).status).toBe(404)
+    expect(await site.request('POST', path, undefined, { as: site.tokens.editor })).toMatchObject({ status: 200, body: { status: 'sent' } })
+    // Pressing it twice sends nothing twice.
+    seenByHook.length = 0
+    expect(await site.request('POST', path, undefined, { as: site.tokens.editor })).toMatchObject({ body: { status: 'sent' } })
+    expect(seenByHook).toEqual([])
+  })
+
+  it('answers the visitor even when a follow-up hangs or breaks', async () => {
+    run = vi.fn(() => new Promise(() => {}))
+    const start = Date.now()
+    const id = await send([action('custom'), email()])
+    expect(Date.now() - start).toBeLessThan(7000)
+    expect((await deliveries(id)).map(({ status }) => status)).toEqual(['waiting', 'waiting'])
+    run = vi.fn(async () => {})
+    later(11)
+    await runFormTasks(site.payload)
+    expect((await deliveries(id)).map(({ status }) => status)).toEqual(['sent', 'sent'])
+  }, 15_000)
+})
+
+describe('publishing', () => {
+  it('refuses follow-ups that can’t work, and never shows them to visitors', async () => {
+    const { id } = await site.createForm()
+    const patch = (followUps: unknown, _status = 'published') => site.request('PATCH', `/forms/${id}${_status === 'draft' ? '?draft=true' : ''}`, { followUps, _status }, { as: site.tokens.editor })
+    for (const [bad, reason] of [
+      [[email({ to: { addresses: ['nope'] } })], 'is not an email address'], [[email({ to: { question: 'diet' } })], 'asks for the email address'],
+      [[email({ message: '{{gone}}' })], 'no longer in the form'], [[action('unknown')], 'no longer offers'], [[action('customer')], 'choose the question for “Email”'],
+      [[{ type: 'email' }], 'broken'], ['x', 'must be a list'], [[email({ when: { match: 'all', conditions: [{ question: 'gone', operator: 'is', value: 'x' }] } })], 'its rule'],
+      [[email(), email()], 'broken'], [[null, 3, { id: 'a', type: 'email', to: null, subject: 4, message: [] }], 'broken'],
+    ] as const) {
+      const result = await patch(bad)
+      expect([result.status, JSON.stringify(result.body)]).toEqual([400, expect.stringContaining(reason)])
+    }
+    expect((await patch([email({ subject: '' })], 'draft')).status).toBe(200)
+    expect((await patch([email()])).status).toBe(200)
+    expect(JSON.stringify((await site.request('GET', `/forms/${id}/live`)).body)).not.toContain('team@example.com')
+  })
+})
+
+describe('the inbox', () => {
+  const editor = { get as() { return site.tokens.editor } }
+  it('lets staff set the status and a note, and nothing else', async () => {
+    const form = await send([])
+    const { body } = await site.request('GET', `/form-responses?where[form][equals]=${form}&where[search][like]=NUTS`, undefined, editor)
+    expect(body.docs).toMatchObject([{ status: 'new', summary: 'ada@example.com, Other' }])
+    const { id } = body.docs[0]
+    const change = { status: 'done', note: 'Called', answers: { email: 'x@example.com' }, key: key(), locale: 'xx', summary: 'x' }
+    expect((await site.request('PATCH', `/form-responses/${id}`, change, editor)).body.doc).toMatchObject({ status: 'done', note: 'Called', summary: 'ada@example.com, Other', answers: { email: 'ada@example.com', diet: 'other', detail: 'Nuts' } })
+    for (const as of [undefined, site.tokens.customer]) expect((await site.request('PATCH', `/form-responses/${id}`, change, { as })).status).toBe(403)
+  })
+
+  it('exports every version’s questions, and no formulas', async () => {
+    const { id } = await site.createForm({ title: 'Sign-up: “spring”' })
+    await site.submit(id, { answers: { email: 'a@example.com', diet: 'other', detail: '=HYPERLINK("x"), then' } })
+    const next = structuredClone(definition)
+    next.pages[0]!.questions.splice(1, 2, { id: 'phone', type: 'phone', label: 'Phone' })
+    await site.payload.update({ collection: 'forms', id, data: { definition: next, _status: 'published' }, overrideAccess: true } as never)
+    await site.submit(id, { version: 2, answers: { email: 'b@example.com', phone: '+43 664 1234567' } })
+    for (const as of [undefined, site.tokens.customer]) expect((await site.text(`/forms/${id}/export`, as)).status).toBe(404)
+    const csv = await site.text(`/forms/${id}/export`, site.tokens.editor)
+    expect(csv.headers.get('content-disposition')).toBe('attachment; filename="Sign-up-spring-responses.csv"')
+    const lines = csv.body.split('\r\n')
+    expect(lines[0]!.replace('\uFEFF', '')).toBe('Response,Sent,Status,Email,Phone,Diet (removed),Which? (removed),Note,Language')
+    expect(lines[1]).toContain(`,New,a@example.com,,Other,"'=HYPERLINK(""x""), then",,`)
+    expect(lines[2]).toContain(',New,b@example.com,+43 664 1234567,,,,')
+    expect(lines).toHaveLength(4)
+  })
+
+  it('deletes responses its form no longer keeps, with what was done with them', async () => {
+    const [short, forever] = [await send([email()], undefined, { keepDays: 30 }), await send([email()])]
+    const count = async (form: number | string) => (await site.payload.count({ collection: 'form-responses', where: { form: { equals: form } }, overrideAccess: true } as never)).totalDocs
+    later(29 * 1440)
+    expect(await runFormTasks(site.payload)).toMatchObject({ deleted: 0 })
+    later(2 * 1440)
+    expect(await runFormTasks(site.payload)).toMatchObject({ deleted: 1 })
+    expect([await count(short), await count(forever), await deliveries(short)]).toEqual([0, 1, []])
+  })
+})
+
+describe('encrypted answers', () => {
+  it('are unreadable in the database and survive a change of status', async () => {
+    const safe = await createSite({ responses: { encrypt: 'a key of its own' }, submissions: { rateLimit: false }, followUps: { actions: [{ name: 'custom', label: 'x', run: (args) => run(args) }] } })
+    const { id } = await safe.createForm({ followUps: [action('custom')] })
+    await safe.submit(id, { answers: { email: 'secret@example.com' } })
+    expect(run.mock.calls[0]![0].response.answers).toEqual({ email: 'secret@example.com' })
+    const stored = async () => JSON.stringify(await safe.payload.db.findOne({ collection: 'form-responses', where: { form: { equals: id } } } as never))
+    expect(await stored()).toContain('v1.')
+    expect(await stored()).not.toContain('secret@')
+    const as = safe.tokens.editor
+    const { docs: [doc] } = (await safe.request('GET', '/form-responses', undefined, { as })).body
+    expect(doc.answers).toEqual({ email: 'secret@example.com' })
+    expect((await safe.request('PATCH', `/form-responses/${doc.id}`, { status: 'done' }, { as })).body.doc).toMatchObject({ status: 'done', answers: { email: 'secret@example.com' } })
+    expect((await safe.request('GET', `/form-responses/${doc.id}`, undefined, { as })).body.answers).toEqual({ email: 'secret@example.com' })
+    expect(await stored()).not.toContain('secret@')
+  })
+})

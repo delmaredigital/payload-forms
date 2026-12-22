@@ -3,7 +3,7 @@ import { fileURLToPath } from 'node:url'
 import { sqliteAdapter } from '@payloadcms/db-sqlite'
 import { buildConfig } from 'payload'
 import sharp from 'sharp'
-import { formsPlugin } from '@delmaredigital/payload-forms'
+import { createRecord, formsPlugin, webhook } from '@delmaredigital/payload-forms'
 
 const dir = path.dirname(fileURLToPath(import.meta.url))
 
@@ -17,8 +17,16 @@ export default buildConfig({
   collections: [
     { slug: 'users', auth: true, fields: [] },
     { slug: 'media', upload: { staticDir: path.join(dir, '.data/media') }, access: { read: () => true }, fields: [{ name: 'alt', type: 'text' }] },
+    { slug: 'people', admin: { useAsTitle: 'name' }, fields: [{ name: 'name', type: 'text' }, { name: 'email', type: 'email' }] },
   ],
-  plugins: [formsPlugin()],
+  plugins: [formsPlugin({
+    formURL: '/form/:id',
+    followUps: { actions: [
+      createRecord({ name: 'person', label: 'Add to people', description: 'Creates an entry under People.', collection: 'people', fields: [{ name: 'name', label: 'Name', required: true }, { name: 'email', label: 'Email' }] }),
+      // Nothing listens there, so this shows what a failure looks like.
+      webhook({ name: 'crm', label: 'Send to the CRM', url: 'http://127.0.0.1:9/forms' }),
+    ] },
+  })],
   onInit: async (payload) => {
     if ((await payload.count({ collection: 'users' })).totalDocs) return
     await payload.create({ collection: 'users', data: { email: 'dev@example.com', password: 'dev-password' } as never })

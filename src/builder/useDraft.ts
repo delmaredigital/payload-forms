@@ -1,5 +1,5 @@
 import { useCallback, useRef, useState } from 'react'
-import type { FormDefinition } from '../core/index.js'
+import type { FollowUp, FormDefinition } from '../core/index.js'
 
 /** Everything a person edits in the builder. All of it can be undone. */
 export interface Draft {
@@ -8,6 +8,10 @@ export interface Draft {
   acceptingResponses: boolean
   closesAt?: string | null
   template?: boolean
+  /** What happens after someone sends the form. Visitors never see this. */
+  followUps?: FollowUp[]
+  /** Days until responses are deleted. */
+  keepDays?: number | null
 }
 
 interface History { past: Draft[]; present: Draft; future: Draft[]; tag?: string; at: number }

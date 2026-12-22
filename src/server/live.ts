@@ -19,7 +19,7 @@ export async function latestVersion({ slugs }: FormsContext, payload: Payload, f
 }
 
 export type FormLookup =
-  | { form: { id: number | string; title: string }; latest: VersionDoc; closed: boolean }
+  | { form: { id: number | string; title: string }; followUps: unknown; keepDays?: number | null; latest: VersionDoc; closed: boolean }
   | undefined
 
 /**
@@ -32,13 +32,13 @@ export async function findLive(context: FormsContext, payload: Payload, rawId: u
   if (id === undefined) return
   const form = (await payload.findByID({
     collection: context.slugs.forms, id, depth: 0, draft: false, disableErrors: true, overrideAccess: true, req,
-  })) as unknown as { id: number | string; title: string; _status?: string; acceptingResponses?: boolean; closesAt?: string } | null
+  })) as unknown as { id: number | string; title: string; _status?: string; acceptingResponses?: boolean; closesAt?: string; followUps?: unknown; keepDays?: number | null } | null
   if (form?._status !== 'published') return
   const latest = await latestVersion(context, payload, form.id, req)
   if (!latest) return
   const closed = Boolean(context.options.disabled) || form.acceptingResponses === false
     || Boolean(form.closesAt && Date.parse(form.closesAt) <= Date.now())
-  return { form: { id: form.id, title: form.title }, latest, closed }
+  return { form: { id: form.id, title: form.title }, followUps: form.followUps, keepDays: form.keepDays, latest, closed }
 }
 
 /** An id from a URL, in the one form the database uses, or undefined when it can't be an id. */

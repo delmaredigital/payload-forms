@@ -1,0 +1,86 @@
+import { createHmac } from 'node:crypto'
+import type { CollectionSlug, Payload } from 'payload'
+import type { ActionInfo, AnsweredQuestion, Answers } from '../core/index.js'
+
+export interface ActionArgs {
+  payload: Payload
+  form: { id: number | string; title: string }
+  response: { id: number | string; createdAt: string; locale?: string; /** By question id. Choices are ids. */ answers: Answers; /** In the order of the form, with the wording the visitor saw. */ questions: AnsweredQuestion[] }
+  /**
+   * The answers an editor connected to the action's inputs. Choices arrive as
+   * their text, and a question without an answer is left out.
+   */
+  inputs: Record<string, unknown>
+  /** The id stays the same when a delivery is tried again, so a receiver can tell. */
+  delivery: { id: number | string; attempt: number }
+}
+
+/** Something a site lets editors do with responses. Throw to have it tried again later. */
+export interface FormAction extends ActionInfo {
+  run: (args: ActionArgs) => Promise<void | { /** Linked from the response. */ record: { collection: string; id: number | string } }>
+}
+
+export interface WebhookOptions {
+  /** Stays in stored forms, so don't change it later. */
+  name: string
+  label: string
+  description?: string
+  url: string
+  /** Signs each request as described at standardwebhooks.com. `whsec_` and base64, or any text. */
+  secret?: string
+  headers?: Record<string, string>
+  timeoutSeconds?: number
+}
+
+/** Sends each response as JSON to an address you set in code, so editors can't point your server elsewhere. */
+export function webhook({ name, label, description, url, secret, headers, timeoutSeconds = 10 }: WebhookOptions): FormAction {
+  if (!/^https?:\/\//.test(url)) throw new Error(`[payload-forms] The webhook "${name}" needs a full address, starting with https://.`)
+  const key = secret && (secret.startsWith('whsec_') ? Buffer.from(secret.slice(6), 'base64') : Buffer.from(secret))
+  return {
+    name, label, description,
+    run: async ({ form, response, delivery }) => {
+      const id = `delivery_${delivery.id}`
+      const timestamp = Math.floor(Date.now() / 1000)
+      const body = JSON.stringify({
+        type: 'form.response.created', timestamp: response.createdAt,
+        data: { form, response: { id: response.id, locale: response.locale, answers: response.answers, questions: response.questions } },
+      })
+      const reply = await fetch(url, {
+        method: 'POST', body, redirect: 'error', signal: AbortSignal.timeout(timeoutSeconds * 1000),
+        headers: {
+          ...headers, 'Content-Type': 'application/json', 'webhook-id': id, 'webhook-timestamp': String(timestamp),
+          ...(key && { 'webhook-signature': `v1,${createHmac('sha256', key).update(`${id}.${timestamp}.${body}`).digest('base64')}` }),
+        },
+      })
+      await reply.body?.cancel()
+      if (!reply.ok) throw new Error(`The other side answered with status ${reply.status}.`)
+    },
+  }
+}
+
+export interface CreateRecordOptions {
+  /** Stays in stored forms, so don't change it later. */
+  name: string
+  label: string
+  description?: string
+  collection: CollectionSlug
+  /** The fields editors may fill. Nothing else in the collection can be reached. */
+  fields: { name: string; label: string; required?: boolean }[]
+  /** Changes or adds to what is stored, such as a status or a relationship to the response. */
+  data?: (inputs: Record<string, unknown>, args: ActionArgs) => Record<string, unknown> | Promise<Record<string, unknown>>
+}
+
+/** Turns each response into a document in one of your collections. */
+export function createRecord({ name, label, description, collection, fields, data }: CreateRecordOptions): FormAction {
+  return {
+    name, label, description, inputs: fields,
+    run: async (args) => {
+      const doc = await args.payload.create({
+        collection, data: (data ? await data(args.inputs, args) : args.inputs) as never, depth: 0,
+        // There is no signed-in user behind a response. The site chose the collection and the fields in code.
+        overrideAccess: true,
+      })
+      return { record: { collection, id: (doc as { id: number | string }).id } }
+    },
+  }
+}

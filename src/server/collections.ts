@@ -1,7 +1,8 @@
 import { APIError, type Access, type CollectionConfig, type PayloadRequest } from 'payload'
-import { validateDefinition } from '../core/index.js'
+import { validateDefinition, validateFollowUps, type FormDefinition } from '../core/index.js'
 import { isRecord, stableStringify } from '../core/util.js'
-import { createEndpoints } from './endpoints.js'
+import { encryptionHooks } from './encrypt.js'
+import { createEndpoints, createResponseEndpoints } from './endpoints.js'
 import { latestVersion } from './live.js'
 import type { BuilderSettings, FormsContext } from './options.js'
 
@@ -14,7 +15,11 @@ export function createCollections(context: FormsContext): CollectionConfig[] {
   const manage = options.access?.manage ?? isAdminUser
   const group = 'Forms'
   const { builder } = options
+  const encrypt = options.responses?.encrypt
+  const actions = (options.followUps?.actions ?? []).map(({ name, label, description, inputs }) => ({ name, label, description, inputs }))
   const media = options.media === undefined ? undefined : [options.media].flat()
+
+  const custom = { payloadForms: { formURL: options.formURL, media, slugs, actions, encrypted: Boolean(encrypt) } satisfies BuilderSettings }
 
   const forms: CollectionConfig = {
     slug: slugs.forms,
@@ -24,10 +29,11 @@ export function createCollections(context: FormsContext): CollectionConfig[] {
       ...(builder !== false && {
         components: { views: { edit: {
           default: { Component: builder ?? '@delmaredigital/payload-forms/admin#FormBuilder' },
+          responses: { Component: '@delmaredigital/payload-forms/admin#FormResponses', path: '/responses', tab: { label: 'Responses', href: '/responses', order: 150 } },
           // Payload's own fields, for fields a site added and for looking at the JSON.
           details: { Component: '@delmaredigital/payload-forms/admin#FormDetails', path: '/details', tab: { label: 'Details', href: '/details', order: 50, condition: () => Boolean(options.overrides?.forms) } },
         } } },
-        custom: { payloadForms: { formURL: options.formURL, media, responses: slugs.responses } satisfies BuilderSettings },
+        custom,
       }),
     },
     access: { create: manage, read: manage, readVersions: manage, update: manage, delete: manage },
@@ -50,6 +56,17 @@ export function createCollections(context: FormsContext): CollectionConfig[] {
       },
       { name: 'closesAt', type: 'date', admin: { position: 'sidebar', date: { pickerAppearance: 'dayAndTime' } } },
       { name: 'template', type: 'checkbox', index: true, admin: { position: 'sidebar', description: 'Offer this form as a starting point for new ones.' } },
+      {
+        // Not part of the definition, because visitors can read that.
+        name: 'followUps', type: 'json', admin: { hidden: builder !== false },
+        validate: (value: unknown, { siblingData }: { siblingData: Partial<Record<string, unknown>> }) => {
+          const { definition } = siblingData
+          // The form's own problems come first. They can make a follow-up look broken.
+          if (validateDefinition(definition, types).length) return true
+          return validateFollowUps(value, definition as FormDefinition, types, actions).slice(0, 5).map(({ message }) => message).join(' ') || true
+        },
+      },
+      { name: 'keepDays', type: 'number', min: 1, max: 3650, admin: { position: 'sidebar', description: 'Delete responses after this many days. Leave empty to keep them.' } },
       // Marks versions the builder saved by itself, so that they can be thinned out.
       { name: 'autosaved', type: 'checkbox', hidden: true, admin: { disableBulkEdit: true, disableListColumn: true, disableListFilter: true } },
     ],
@@ -104,25 +121,71 @@ export function createCollections(context: FormsContext): CollectionConfig[] {
     indexes: [{ fields: ['form', 'number'], unique: true }],
   }
 
+  // What a visitor sent stays as it was sent.
+  const sent = { access: { update: () => false } }
   const responses: CollectionConfig = {
     slug: slugs.responses,
     labels: { singular: 'Response', plural: 'Responses' },
-    admin: { group, defaultColumns: ['id', 'form', 'createdAt'] },
-    // Created only by the submit endpoint, which checks the answers first.
-    access: { create: nobody, read: manage, update: nobody, delete: manage },
+    admin: {
+      group, defaultColumns: encrypt ? ['id', 'form', 'status', 'createdAt'] : ['summary', 'form', 'status', 'createdAt'], ...(!encrypt && { useAsTitle: 'summary', listSearchableFields: ['search'] }),
+      ...(builder !== false && { custom }),
+    },
+    // Created only by the submit endpoint, which checks the answers first. The team can change the status and the note.
+    access: { create: nobody, read: manage, update: manage, delete: manage },
+    versions: false,
+    fields: [
+      { name: 'form', type: 'relationship', relationTo: slugs.forms, required: true, index: true, ...sent, admin: { readOnly: true, position: 'sidebar' } },
+      { name: 'version', type: 'relationship', relationTo: slugs.versions, required: true, ...sent, admin: { hidden: true } },
+      {
+        name: 'answers', type: 'json', required: true, ...sent, ...(encrypt && { hooks: encryptionHooks(encrypt) }),
+        admin: { readOnly: true, disableListColumn: true, disableListFilter: true, ...(builder !== false && { components: { Field: '@delmaredigital/payload-forms/admin#AnswersField' } }) },
+      },
+      {
+        name: 'status', type: 'select', required: true, defaultValue: 'new', index: true, options: [{ value: 'new', label: 'New' }, { value: 'done', label: 'Done' }],
+        admin: { position: 'sidebar' },
+      },
+      { name: 'note', type: 'textarea', admin: { position: 'sidebar', description: 'For your team. The visitor never sees it.' } },
+      { name: 'locale', type: 'text', ...sent, admin: { readOnly: true, position: 'sidebar', condition: (data) => Boolean(data?.locale) } },
+      // The first answers and all of them as text, for lists and search. Left empty when answers are encrypted.
+      { name: 'summary', type: 'text', ...sent, admin: { hidden: true } },
+      { name: 'search', label: 'Answers', type: 'textarea', ...sent, admin: { hidden: true, disableListColumn: true, disableListFilter: true } },
+      // Chosen by the browser for each attempt, so sending twice stores one response.
+      { name: 'key', type: 'text', required: true, ...sent, admin: { hidden: true } },
+    ],
+    indexes: [{ fields: ['form', 'key'], unique: true }, { fields: ['form', 'createdAt'] }],
+    endpoints: createResponseEndpoints(context),
+    hooks: {
+      beforeDelete: [
+        async ({ id, req }) => {
+          // Payload has already checked that this user may delete the response. What was done with it goes too.
+          await req.payload.delete({ collection: slugs.deliveries, where: { response: { equals: id } }, req, overrideAccess: true })
+        },
+      ],
+    },
+  }
+
+  const deliveries: CollectionConfig = {
+    slug: slugs.deliveries,
+    labels: { singular: 'Follow-up', plural: 'Follow-ups' },
+    admin: { group, hidden: true },
+    // Written only by the plugin while it works through them.
+    access: { create: nobody, read: manage, update: nobody, delete: nobody },
     versions: false,
     fields: [
       { name: 'form', type: 'relationship', relationTo: slugs.forms, required: true, index: true },
-      { name: 'version', type: 'relationship', relationTo: slugs.versions, required: true },
-      { name: 'answers', type: 'json', required: true },
-      { name: 'locale', type: 'text' },
-      // Chosen by the browser for each attempt, so sending twice stores one response.
-      { name: 'key', type: 'text', required: true, admin: { hidden: true } },
+      { name: 'response', type: 'relationship', relationTo: slugs.responses, required: true, index: true },
+      { name: 'followUp', type: 'json', required: true },
+      { name: 'status', type: 'select', required: true, options: ['waiting', 'sent', 'failed'] },
+      { name: 'attempts', type: 'number', required: true, defaultValue: 0 },
+      { name: 'nextAttemptAt', type: 'date' },
+      { name: 'finishedAt', type: 'date' },
+      { name: 'error', type: 'text' },
+      { name: 'record', type: 'json' },
     ],
-    indexes: [{ fields: ['form', 'key'], unique: true }],
+    indexes: [{ fields: ['status', 'nextAttemptAt'] }],
   }
 
-  const all = { forms, versions, responses }
+  const all = { forms, versions, responses, deliveries }
   return (Object.keys(all) as (keyof typeof all)[]).map((name) => options.overrides?.[name]?.(all[name]) ?? all[name])
 }
 

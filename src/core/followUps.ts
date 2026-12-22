@@ -1,0 +1,156 @@
+import { conditionHolds, OPERATORS, type Evaluation } from './evaluate.js'
+import { defaultQuestionTypes, formatAnswer } from './questionTypes.js'
+import type { Answers, FormDefinition, LocalizedText, Question, QuestionTypes, Rule } from './types.js'
+import { isId, isRecord, own, resolveText } from './util.js'
+import { valueFits } from './validate.js'
+
+/*
+ * What happens after someone sends a form. This is kept apart from the
+ * definition, because visitors can read the definition and must not see
+ * who gets an email.
+ */
+
+export interface EmailFollowUp {
+  id: string
+  type: 'email'
+  /** Fixed addresses, or the question that asks for one. */
+  to: { addresses: string[] } | { question: string }
+  subject: LocalizedText
+  /** `{{question-id}}` becomes an answer, `{{answers}}` all of them. */
+  message: LocalizedText
+  /** The question whose answer the recipient replies to. */
+  replyTo?: string
+  when?: Rule
+}
+export interface ActionFollowUp {
+  id: string
+  type: 'action'
+  /** One of the actions the site offers. */
+  action: string
+  /** Which question fills which of its inputs. */
+  inputs?: Record<string, string>
+  when?: Rule
+}
+export type FollowUp = EmailFollowUp | ActionFollowUp
+
+/** An action as editors pick it. */
+export interface ActionInfo {
+  name: string
+  label: string
+  description?: string
+  inputs?: { name: string; label: string; required?: boolean }[]
+}
+export interface FollowUpIssue { id?: string; message: string }
+
+const PLACEHOLDER = /\{\{\s*([A-Za-z0-9_-]+)\s*\}\}/g
+export const isEmail = (value: unknown): value is string => {
+  const parsed = defaultQuestionTypes.get('email')!.parse(value, {})
+  return 'value' in parsed && parsed.value === value
+}
+const textsOf = (text: unknown): string[] => (typeof text === 'string' ? [text] : isRecord(text) ? Object.values(text).filter((value) => typeof value === 'string') : [])
+/** The question ids a text puts answers in for. */
+export const placeholdersIn = (text: unknown): string[] => textsOf(text).flatMap((value) => [...value.matchAll(PLACEHOLDER)].map((match) => match[1]!)).filter((id) => id !== 'answers')
+
+/** Everything that stops a form's follow-ups from working. Accepts anything, so stored data can't crash it. */
+export function validateFollowUps(input: unknown, definition: FormDefinition, types: QuestionTypes = defaultQuestionTypes, actions: readonly ActionInfo[] = []): FollowUpIssue[] {
+  if (input === undefined || input === null) return []
+  if (!Array.isArray(input)) return [{ message: 'Follow-ups must be a list.' }]
+  if (input.length > 20) return [{ message: 'A form can have at most 20 follow-ups.' }]
+  const issues: FollowUpIssue[] = []
+  const questions = new Map(definition.pages.flatMap((page) => page.questions.map((question) => [question.id, question] as const)))
+  const asked = (id: unknown) => { const question = typeof id === 'string' ? questions.get(id) : undefined; return question && types.get(question.type)?.kind !== 'none' ? question : undefined }
+  const ids = new Set<string>()
+  input.forEach((followUp, index) => {
+    const at = `Follow-up ${index + 1}`
+    if (!isRecord(followUp) || !isId(followUp.id) || ids.has(followUp.id)) return void issues.push({ message: `${at} is broken. Remove it and add it again.` })
+    const { id } = followUp
+    ids.add(id)
+    const add = (message: string) => issues.push({ id, message: `${at}: ${message}` })
+    if (followUp.type === 'email') {
+      const { to, subject, message, replyTo } = followUp
+      if (isRecord(to) && 'question' in to) { if (asked(to.question)?.type !== 'email') add('choose the question that asks for the email address.') }
+      else if (!isRecord(to) || !Array.isArray(to.addresses) || !to.addresses.length) add('add an email address to send it to.')
+      else if (to.addresses.length > 20) add('an email can go to at most 20 addresses.')
+      else for (const address of to.addresses) if (!isEmail(address)) add(`“${String(address).slice(0, 80)}” is not an email address.`)
+      if (!textsOf(subject).some((text) => text.trim())) add('write a subject.')
+      if (!textsOf(message).some((text) => text.trim())) add('write a message.')
+      if (replyTo !== undefined && asked(replyTo)?.type !== 'email') add('choose an email question for replies.')
+      if ([...placeholdersIn(subject), ...placeholdersIn(message)].some((id) => !asked(id))) add('the text uses an answer to a question that is no longer in the form.')
+    } else if (followUp.type === 'action') {
+      const action = actions.find(({ name }) => name === followUp.action)
+      if (!action) return void add('this site no longer offers this action.')
+      const inputs = isRecord(followUp.inputs) ? followUp.inputs : {}
+      for (const { name, label, required } of action.inputs ?? []) {
+        const source = own(inputs, name)
+        if (source === undefined ? required : !asked(source)) add(`choose the question for “${label}”.`)
+      }
+    } else add('this kind of follow-up is not known.')
+    if (followUp.when !== undefined) {
+      const { when } = followUp
+      const good = isRecord(when) && (when.match === 'all' || when.match === 'any') && Array.isArray(when.conditions) && when.conditions.length > 0 && when.conditions.every((condition) => {
+        const question = isRecord(condition) ? asked(condition.question) : undefined
+        const type = question && types.get(question.type)
+        return Boolean(type && OPERATORS[type.kind].includes(condition.operator as never) && valueFits(type, question.settings ?? {}, condition.operator as string, condition.value))
+      })
+      if (!good) add('its rule needs another look.')
+    }
+  })
+  return issues
+}
+
+export const ruleHolds = (rule: Rule | undefined, seen: Evaluation): boolean =>
+  !rule || (rule.match === 'any' ? rule.conditions.some((condition) => conditionHolds(seen, condition)) : rule.conditions.every((condition) => conditionHolds(seen, condition)))
+
+/** One answered question, ready to show or to pass on. */
+export interface AnsweredQuestion {
+  id: string
+  type: string
+  question: string
+  /** The stored answer: choices are ids here. */
+  answer: unknown
+  /** The answer as people read it. */
+  text: string
+}
+
+/** The answers in the order of the form, with the wording the visitor saw. */
+export function readAnswers(definition: FormDefinition, answers: Answers, types: QuestionTypes = defaultQuestionTypes, locale?: string, yesNo: readonly [string, string] = ['Yes', 'No']): AnsweredQuestion[] {
+  return definition.pages.flatMap((page) => page.questions).flatMap((question) => {
+    const answer = own(answers, question.id)
+    if (answer === undefined) return []
+    return [{ id: question.id, type: question.type, question: resolveText(question.label, locale), answer, text: answerText(question, answer, types, locale, yesNo) }]
+  })
+}
+export const answerText = (question: Question, answer: unknown, types: QuestionTypes, locale?: string, [yes, no]: readonly [string, string] = ['Yes', 'No']): string =>
+  (typeof answer === 'boolean' ? (answer ? yes : no) : formatAnswer(types.get(question.type), answer, question.settings, locale))
+
+const escapeHtml = (text: string) => text.replace(/[&<>"']/g, (char) => `&#${char.charCodeAt(0)};`)
+const LINK = /\[([^\]\n]+)\]\((https?:\/\/[^\s)]+|mailto:[^\s)]+)\)/g
+
+export interface EmailContent { subject: string; text: string; html: string }
+
+/**
+ * Writes the email. The editor's own formatting is applied first and answers are
+ * put in afterwards as plain text, so nothing a visitor types becomes markup.
+ *
+ * `toVisitor` leaves out typed answers that contain a link: anybody can enter
+ * someone else's address, and the site must not send that person a stranger's link.
+ */
+export function writeEmail(followUp: EmailFollowUp, answered: readonly AnsweredQuestion[], { locale, toVisitor }: { locale?: string; toVisitor?: boolean } = {}): EmailContent {
+  const safe = ({ type, text }: AnsweredQuestion) => (toVisitor && !['radio', 'dropdown', 'checkboxes'].includes(type) && /:\/\/|www\.|\b[\w-]+\.[a-z]{2,}(\/|\b)/i.test(type === 'email' ? '' : text) ? '…' : text)
+  const byId = new Map(answered.map((item) => [item.id, safe(item)]))
+  const fill = (text: string, all: string, wrap: (value: string) => string) => text.replace(PLACEHOLDER, (_, id: string) => (id === 'answers' ? all : wrap(byId.get(id) ?? '')))
+  const message = resolveText(followUp.message, locale)
+  const asLine = (value: string) => value.replace(/\s+/g, ' ').trim()
+  const list = answered.map((item) => `${item.question}\n${safe(item)}`).join('\n\n')
+  const table = `</p><table role="presentation" cellpadding="0" cellspacing="0" style="border-collapse:collapse;width:100%;margin:0 0 16px">${answered.map((item) =>
+    `<tr><td style="padding:10px 0;border-bottom:1px solid #ddd"><div style="color:#555;font-size:14px">${escapeHtml(item.question)}</div><div style="white-space:pre-wrap">${escapeHtml(safe(item))}</div></td></tr>`).join('')}</table><p style="margin:0 0 16px">`
+  const paragraphs = message.trim().split(/\n\s*\n/).map((paragraph) => escapeHtml(paragraph)
+    .replace(LINK, (_, label: string, url: string) => `<a href="${url}">${label}</a>`)
+    .replace(/\*\*([^*\n]+)\*\*/g, '<strong>$1</strong>').replace(/\*([^*\n]+)\*/g, '<em>$1</em>').replace(/\n/g, '<br>'))
+  const html = paragraphs.map((paragraph) => `<p style="margin:0 0 16px">${fill(paragraph, table, (value) => escapeHtml(value).replace(/\n/g, '<br>'))}</p>`).join('').replaceAll('<p style="margin:0 0 16px"></p>', '')
+  return {
+    subject: asLine(fill(resolveText(followUp.subject, locale), '', asLine)).slice(0, 200),
+    text: fill(message.replace(LINK, '$1 ($2)').replace(/\*\*([^*\n]+)\*\*/g, '$1').replace(/\*([^*\n]+)\*/g, '$1'), list, (value) => value),
+    html: `<!doctype html><html><body style="margin:0;padding:24px;font:16px/1.5 -apple-system,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;color:#1a1a1a"><div style="max-width:600px;margin:0 auto">${html}</div></body></html>`,
+  }
+}

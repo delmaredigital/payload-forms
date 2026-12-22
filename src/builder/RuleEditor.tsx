@@ -32,23 +32,22 @@ function ValueInput({ condition, source, onChange }: { condition: Condition; sou
   return <input className="pfb-input" aria-label="Value" type={kind === 'date' ? (source.type === 'time' ? 'time' : 'date') : 'text'} value={String(condition.value ?? '')} onChange={(event) => onChange({ ...condition, value: event.target.value || undefined })} />
 }
 
-/** Sets when a page or question is shown, in menus that read as a sentence. */
-export function RuleEditor({ id, rule, what }: { id: string; rule: Rule | undefined; what: 'question' | 'page' }) {
-  const { definition, types, words, edit, select } = useEditor()
-  const earlier = ops.earlierQuestions(definition, id, types)
-  const set = (showWhen: Rule | undefined) => edit((form) => (what === 'page' ? ops.updatePage(form, id, { showWhen }) : ops.updateQuestion(form, id, { showWhen })), `rule:${id}`)
-  const users = ops.dependents(definition, id)
+/** Menus that read as a sentence, for anything that depends on answers. */
+export function RuleFields({ rule, sources: earlier, onChange: set, label, sentence, none }: {
+  rule: Rule | undefined; sources: readonly Question[]; onChange: (rule: Rule | undefined) => void
+  label: string; sentence: string; /** Said when there is no question to base a rule on. */ none: string
+}) {
+  const { types, words } = useEditor()
   const latest = earlier.at(-1)
   const setCondition = (index: number, condition: Condition) => rule && set({ ...rule, conditions: rule.conditions.map((old, at) => (at === index ? condition : old)) })
 
   return (
-    <div>
-      <h3>When to show it</h3>
+    <>
       <Segments
-        wide label="When to show it" value={rule ? 'when' : 'always'} options={[{ value: 'always', label: 'Always' }, { value: 'when', label: 'Only when…' }]}
+        wide label={label} value={rule ? 'when' : 'always'} options={[{ value: 'always', label: 'Always' }, { value: 'when', label: 'Only when…' }]}
         onChange={(value) => { if (value === 'always') set(undefined); else if (latest && !rule) set({ match: 'all', conditions: [ops.startCondition(latest, types)] }) }}
       />
-      {!latest && !rule && <p className="pfb-hint">There’s nothing before this to base a rule on.</p>}
+      {!latest && !rule && <p className="pfb-hint">{none}</p>}
       {rule && rule.conditions.length > 1 && (
         <div style={{ marginTop: 12 }}>
           <Select aria-label="How conditions combine" value={rule.match} options={[{ value: 'all', label: 'When all of these are true' }, { value: 'any', label: 'When any of these is true' }]} onChange={(match) => set({ ...rule, match: match as Rule['match'] })} />
@@ -83,9 +82,24 @@ export function RuleEditor({ id, rule, what }: { id: string; rule: Rule | undefi
       {rule && latest && (
         <>
           <button type="button" className="pfb-link" style={{ marginTop: 8 }} onClick={() => set({ ...rule, conditions: [...rule.conditions, ops.startCondition(latest, types)] })}>Add a condition</button>
-          <p className="pfb-sentence">This {what} shows when {sayRule(rule, words)}.</p>
+          <p className="pfb-sentence">{sentence} {sayRule(rule, words)}.</p>
         </>
       )}
+    </>
+  )
+}
+
+/** Sets when a page or question is shown. */
+export function RuleEditor({ id, rule, what }: { id: string; rule: Rule | undefined; what: 'question' | 'page' }) {
+  const { definition, types, words, edit, select } = useEditor()
+  const users = ops.dependents(definition, id)
+  return (
+    <div>
+      <h3>When to show it</h3>
+      <RuleFields
+        rule={rule} sources={ops.earlierQuestions(definition, id, types)} label="When to show it" sentence={`This ${what} shows when`} none="There’s nothing before this to base a rule on."
+        onChange={(showWhen) => edit((form) => (what === 'page' ? ops.updatePage(form, id, { showWhen }) : ops.updateQuestion(form, id, { showWhen })), `rule:${id}`)}
+      />
       {users.length > 0 && (
         <p className="pfb-used">
           {users.length === 1 ? 'One rule looks' : `${users.length} rules look`} at this answer:{' '}
