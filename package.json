@@ -43,5 +43,9 @@
     "node": ">=22.23.5"
   },
   "packageManager": "pnpm@10.9.0",
-  "author": "Delmare Digital"
+  "author": "Delmare Digital",
+  "keywords": ["payload", "payloadcms", "payload-plugin", "forms", "form-builder"],
+  "repository": { "type": "git", "url": "git+https://github.com/delmaredigital/payload-forms.git" },
+  "bugs": { "url": "https://github.com/delmaredigital/payload-forms/issues" },
+  "homepage": "https://plugins.delmaredigital.com/docs/forms"
 }
