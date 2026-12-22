@@ -5,6 +5,7 @@ import {
   createQuestionTypes, evaluateForm, fileEnding, getSteps, resolveText,
   type AnswerError, type Answers, type Evaluation, type FormDefinition, type QuestionType,
 } from '../core/index.js'
+import { withVisitorExtensions, type VisitorExtension } from './extensions.js'
 import type { FieldProps, FormContext } from './fields.js'
 import type { UploadFile } from './FileField.js'
 import { DoneAction, Frame, Screen, StepView } from './stage.js'
@@ -27,6 +28,8 @@ export interface PayloadFormProps {
   fallbackLocale?: string
   /** Your own words or translations, by the keys of `defaultTexts`. */
   messages?: Record<string, string>
+  /** The visitor's part of the extensions you gave the plugin. Your own props below win over theirs. */
+  extensions?: readonly VisitorExtension[]
   /** The same question types you gave the plugin. */
   questionTypes?: readonly QuestionType[]
   /** How to show your own question types, or to replace a built-in one, by type name. */
@@ -80,13 +83,14 @@ async function sendFile(url: string, version: number, file: File, question: stri
 type Place = 'welcome' | 'closed' | 'done' | number
 
 /** A published form, ready to fill in. */
-export function PayloadForm(props: PayloadFormProps) {
-  const { form, serverURL = '', path = '/api/forms' } = props
+export function PayloadForm({ extensions, ...props }: PayloadFormProps) {
+  const { form, serverURL = '', path = '/api/forms', questionTypes, components, fonts, messages } = props
+  const added = useMemo(() => withVisitorExtensions(extensions, { questionTypes, components, fonts, messages }), [extensions, questionTypes, components, fonts, messages])
   // Another form starts from the beginning: answers, step and errors belong to one form.
-  return <LiveForm key={`${serverURL}${path}/${form.id}`} {...props} />
+  return <LiveForm key={`${serverURL}${path}/${form.id}`} {...props} {...added} />
 }
 
-function LiveForm(props: PayloadFormProps) {
+function LiveForm(props: Omit<PayloadFormProps, 'extensions'>) {
   const {
     form, locale, fallbackLocale, messages, questionTypes, components, fonts, serverURL = '', path = '/api/forms',
     getToken, onSent, fullPage, remember = true, styles, className, style, send, upload, onChange,

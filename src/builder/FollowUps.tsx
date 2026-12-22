@@ -112,7 +112,7 @@ export function FollowUps({ followUps, actions, me, title, onChange }: {
       <div className="pfb-buttons">
         <button type="button" className="pfb-button" onClick={() => add({ type: 'email', to: { addresses: me ? [me] : [] }, subject: `New response: ${title.trim() || 'your form'}`, message: 'Someone sent the form.\n\n{{answers}}', ...(emails[0] && { replyTo: emails[0].id }) })}>Email your team</button>
         <button type="button" className="pfb-button" disabled={!emails.length} title={emails.length ? undefined : 'Add an email question first'} onClick={() => add({ type: 'email', to: { question: emails[0]!.id }, subject: 'Thank you, we got your answers', message: 'Hello,\n\nThank you. This is what you sent us:\n\n{{answers}}' })}>Email the visitor</button>
-        {actions.map((action) => <button key={action.name} type="button" className="pfb-button" onClick={() => add({ type: 'action', action: action.name, inputs: guess(action, asked, name) })}>{action.label}</button>)}
+        {actions.filter(({ hidden }) => !hidden).map((action) => <button key={action.name} type="button" className="pfb-button" onClick={() => add({ type: 'action', action: action.name, inputs: guess(action, asked, name) })}>{action.label}</button>)}
       </div>
     </div>
   )

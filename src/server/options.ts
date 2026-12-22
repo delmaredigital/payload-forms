@@ -1,6 +1,7 @@
 import type { Access, CollectionConfig, CollectionSlug, PayloadRequest } from 'payload'
 import type { ActionInfo, Answers, FormDefinition, QuestionType, QuestionTypes } from '../core/index.js'
 import type { FormAction } from './actions.js'
+import type { ServerExtension } from './extensions.js'
 import type { RateLimitStore } from './rateLimit.js'
 
 export interface VerifyArgs {
@@ -27,6 +28,8 @@ export interface FormsPluginOptions {
   formURL?: string
   /** The upload collection pictures are chosen from. Default: every upload collection. */
   media?: string | string[]
+  /** Packages of question types, actions, settings and panels. Your own options below win over theirs. */
+  extensions?: readonly ServerExtension[]
   /** Question types to add, or to replace built-in ones. */
   questionTypes?: readonly QuestionType[]
   slugs?: Partial<Slugs>
@@ -134,4 +137,6 @@ export interface BuilderSettings {
   actions: ActionInfo[]
   encrypted: boolean
   uploads: boolean
+  /** The names of the extensions that have a part in the admin panel. */
+  extensions?: string[]
 }

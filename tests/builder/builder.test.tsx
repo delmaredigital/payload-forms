@@ -215,7 +215,7 @@ describe('TemplatePicker', () => {
     await user.clear(screen.getByRole('searchbox'))
     await user.type(screen.getByRole('searchbox'), 'intake')
     await user.click(button(/Our intake/))
-    expect(onPick).toHaveBeenCalledWith('Our intake', definition)
+    expect(onPick).toHaveBeenCalledWith('Our intake', definition, undefined)
   })
 })
 

@@ -10,7 +10,8 @@
     "jsx": "react-jsx",
     "isolatedModules": true,
     "noEmit": true,
-    "types": ["node"]
+    "types": ["node"],
+    "paths": { "@delmaredigital/payload-forms": ["./src/index.js"], "@delmaredigital/payload-forms/*": ["./src/*/index.js"] }
   },
   "include": ["src/**/*", "tests/**/*", "vitest.config.ts"]
 }

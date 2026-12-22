@@ -1,6 +1,7 @@
 import { createContext, useContext, type ComponentType } from 'react'
 import type { FormDefinition, FormImage, LocalizedText, QuestionTypes } from '../core/index.js'
 import type { FormContext } from '../react/fields.js'
+import type { AdminExtension } from '../extend/types.js'
 import type { Words } from './meta.js'
 import type { Moved } from './ops.js'
 
@@ -35,6 +36,8 @@ export interface Editor {
   write: (text: LocalizedText | undefined, value: string) => LocalizedText
   /** Opens the site's media library. Missing when the site has none. */
   openLibrary?: (onPick: (image: FormImage) => void) => void
+  extensions: readonly AdminExtension[]
+  readOnly: boolean
   /** Pictures that come with the plugin. */
   art: readonly { name: string; url: string }[]
 }

@@ -9,6 +9,7 @@ export interface VersionDoc {
   /** What was published together with it. Visitors must never get these. */
   followUps?: unknown
   keepDays?: number | null
+  extensions?: unknown
   createdAt: string
 }
 

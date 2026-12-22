@@ -19,6 +19,8 @@ export interface ActionArgs {
   inputs: Record<string, unknown>
   /** The question behind each of the `inputs`. Everything else in `response.questions` is what the editor added to the form. */
   sources: Record<string, AnsweredQuestion>
+  /** What the extension this action belongs to keeps on the form. Undefined for actions of the site itself. */
+  settings?: any
   /** The id stays the same when a delivery is tried again, so a receiver can tell. */
   delivery: { id: number | string; /** 1 for the first try. Counts every try, also those someone asked for. */ attempt: number }
 }

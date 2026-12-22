@@ -3,6 +3,7 @@ export { conditionHolds, evaluateForm, OPERATORS, type Evaluation } from './eval
 export { validateDefinition, type DefinitionIssue } from './validate.js'
 export { builtInTypes, createQuestionTypes, defaultQuestionTypes, formatAnswer, LIMITS, type Address } from './questionTypes.js'
 export { defaultMessages, errorMessage } from './messages.js'
+export { checkExtensions, extensionData, isExtensionName, type ExtensionCheck, type ExtensionCheckArgs, type ExtensionIssue } from './extensions.js'
 export { isRecord, resolveText } from './util.js'
 export {
   contrast, CORNERS, DEFAULT_SHADE, defaultDesign, FONTS, isColor, isSafeUrl, LAYOUTS, mix, readableOn, textContrast, videoSource,

@@ -1,10 +1,11 @@
 import { commitTransaction, headersWithCors, initTransaction, killTransaction, type Endpoint, type Payload, type PayloadRequest, type Where } from 'payload'
-import { checkFile, evaluateForm, fileType, readAnswers, type AnswerError, type FileSettings } from '../core/index.js'
+import { checkFile, evaluateForm, extensionData, fileType, readAnswers, type AnswerError, type FileSettings } from '../core/index.js'
 import { isRecord } from '../core/util.js'
 import { findLive, toId, type FormLookup, type VersionDoc } from './live.js'
 import type { FormsContext, LiveForm, VerifyArgs } from './options.js'
 import { art } from './art.js'
 import { columns, heading, responseRow, row } from './csv.js'
+import { automaticFollowUps } from './extensions.js'
 import { deleteExpired, deliver, deliverDue, planFollowUps } from './followUps.js'
 import { contentFits, deleteAbandonedFiles, findFiles, maxFileBytes, storeFile, tooManyWaiting } from './files.js'
 import { safeMessage } from './log.js'
@@ -118,12 +119,12 @@ export function createEndpoints(context: FormsContext): Endpoint[] {
       if (errors) return await repeated() ?? refuse(req, 'invalidAnswers', errors)
 
       // Last, because most services accept a token only once.
-      const refused = await check({ req, form, answers, token: typeof body.token === 'string' ? body.token : undefined, sending: 'response' })
+      const refused = await check({ req, form, answers, token: typeof body.token === 'string' ? body.token : undefined, sending: 'response' }, version.extensions)
       if (refused) return refuse(req, refused)
 
       const locale = toLocale(body.locale)
       const fileQuestions = new Set(version.definition.pages.flatMap(({ questions }) => questions).filter(({ type }) => type === 'file').map(({ id }) => id))
-      const todo: Todo = { files, followUps: planFollowUps(version.followUps, seen) }
+      const todo: Todo = { files, followUps: planFollowUps([...(Array.isArray(version.followUps) ? version.followUps : []), ...automaticFollowUps(context, payload, version)], seen) }
       const created: StartedResponse = { id: newId(), form: form.id, todo, state: files.length || todo.followUps.length ? 'open' : null }
       let ready: (number | string)[] | undefined
       // The response and what has to happen next are stored together, where the database has transactions.
@@ -180,9 +181,12 @@ export function createEndpoints(context: FormsContext): Endpoint[] {
     else await Promise.race([quietly(), new Promise((done) => setTimeout(done, 5000).unref())])
   }
 
-  /** Asks the site's own spam check. */
-  async function check(args: VerifyArgs): Promise<SubmitErrorCode | undefined> {
+  /** Asks the extensions and the site's own spam check. */
+  async function check(args: VerifyArgs, data: unknown): Promise<SubmitErrorCode | undefined> {
     try {
+      for (const extension of options.extensions ?? []) {
+        if (extension.verify && !(await extension.verify({ ...args, settings: extensionData(data, extension.name) }))) return 'verificationFailed'
+      }
       if (verify && !(await verify(args))) return 'verificationFailed'
     } catch (error) {
       args.req.payload.logger.error({ msg: `[payload-forms] the spam check for form ${args.form.id} failed: ${safeMessage(error)}` })
@@ -219,7 +223,7 @@ export function createEndpoints(context: FormsContext): Endpoint[] {
         return refuse(req, 'unavailable')
       }
       // Before the file is read, so that programs can't make the server do the work.
-      const refused = await check({ req, form: live.form, answers: {}, token: req.headers.get('x-form-token') ?? undefined, sending: 'file' })
+      const refused = await check({ req, form: live.form, answers: {}, token: req.headers.get('x-form-token') ?? undefined, sending: 'file' }, version.extensions)
       if (refused) return refuse(req, refused)
 
       const bad = (problem: AnswerError) => reply(req, { ok: false, error: 'badFile', problem } satisfies UploadResult, STATUS.badFile)

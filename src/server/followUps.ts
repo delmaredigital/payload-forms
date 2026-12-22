@@ -3,6 +3,7 @@ import { isRecord, readAnswers, ruleHolds, writeEmail, type AnsweredQuestion, ty
 import { own } from '../core/util.js'
 import type { FormAction } from './actions.js'
 import { isEncrypted } from './encrypt.js'
+import { settingsForAction } from './extensions.js'
 import { newId } from './ids.js'
 import { latestVersion, type VersionDoc } from './live.js'
 import { PlainError, withoutAnswers } from './log.js'
@@ -125,7 +126,7 @@ async function run(context: FormsContext, payload: Payload, { id, form: formId, 
   const full = { depth: 0, overrideAccess: true, req } as const
   const response = (await payload.findByID({ collection: slugs.responses, id: responseId, ...full })) as unknown as { id: Id; createdAt: string; version: Id; answers: Answers; locale?: string | null }
   const [version, form] = await Promise.all([
-    payload.findByID({ collection: slugs.versions, id: response.version, ...full }) as unknown as Promise<{ definition: FormDefinition }>,
+    payload.findByID({ collection: slugs.versions, id: response.version, ...full }) as unknown as Promise<{ definition: FormDefinition; extensions?: unknown }>,
     payload.findByID({ collection: slugs.forms, id: formId, draft: false, ...full }) as unknown as Promise<{ id: Id; title: string }>,
   ])
   const locale = response.locale ?? undefined
@@ -152,7 +153,7 @@ async function run(context: FormsContext, payload: Payload, { id, form: formId, 
   }))
   const inputs = Object.fromEntries(Object.entries(sources).map(([name, source]) => [name, plainValue(source, version.definition, locale)]))
   return action.run({
-    payload, req, form: { id: form.id, title: form.title }, inputs, sources, delivery: { id, attempt },
+    payload, req, form: { id: form.id, title: form.title }, inputs, sources, settings: settingsForAction(context, action.name, version.extensions), delivery: { id, attempt },
     response: { id: response.id, createdAt: response.createdAt, locale, answers, questions },
   })
 

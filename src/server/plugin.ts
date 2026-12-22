@@ -1,6 +1,7 @@
 import type { Payload, Plugin, PayloadRequest } from 'payload'
 import { createQuestionTypes } from '../core/index.js'
 import { createCollections } from './collections.js'
+import { applyExtensions } from './extensions.js'
 import { deleteAbandonedFiles, maxFileBytes } from './files.js'
 import { deleteExpired, deliverDue } from './followUps.js'
 import { findLive } from './live.js'
@@ -20,7 +21,8 @@ const shared = globalThis as { [CONTEXTS]?: WeakMap<object, FormsContext> }
 const contexts = (shared[CONTEXTS] ??= new WeakMap())
 const MARK = '@delmaredigital/payload-forms'
 
-export const formsPlugin = (options: FormsPluginOptions = {}): Plugin => (config) => {
+export const formsPlugin = (given: FormsPluginOptions = {}): Plugin => (config) => {
+  const options = applyExtensions(given)
   const slugs = { forms: 'forms', versions: 'form-versions', responses: 'form-responses', deliveries: 'form-deliveries', locks: 'form-locks', files: 'form-files', ...options.slugs } as FormsContext['slugs']
   for (const [name, slug] of Object.entries(slugs)) {
     if (name === 'files' && !options.uploads) continue
@@ -28,16 +30,22 @@ export const formsPlugin = (options: FormsPluginOptions = {}): Plugin => (config
       throw new Error(`[payload-forms] There is already a collection called "${slug}". Choose another name with the \`slugs\` option.`)
     }
   }
-  const actions = options.followUps?.actions ?? []
-  if (new Set(actions.map(({ name }) => name)).size !== actions.length) throw new Error('[payload-forms] Two follow-up actions have the same name.')
   const context: FormsContext = { options, slugs, types: questionTypes(options) }
   const mark = {}
   contexts.set(mark, context)
-  return {
+  const extensions = options.extensions ?? []
+  // Their panels reach the builder and the inbox through a provider each, so Payload finds them like any other component.
+  const providers = options.builder === false ? [] : extensions.flatMap(({ admin }) => admin ?? [])
+  let next: typeof config = {
     ...config,
     collections: [...(config.collections ?? []), ...createCollections(context)],
-    custom: { ...config.custom, [MARK]: mark },
+    ...(providers.length > 0 && { admin: { ...config.admin, components: { ...config.admin?.components, providers: [...(config.admin?.components?.providers ?? []), ...providers] } } }),
   }
+  for (const extension of extensions) {
+    if (extension.config) next = extension.config(next)
+    if (!next || !Array.isArray(next.collections)) throw new Error(`[payload-forms] \`config\` of the extension "${extension.name}" has to return the config.`)
+  }
+  return { ...next, custom: { ...next.custom, [MARK]: mark } }
 }
 
 /**

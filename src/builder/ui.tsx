@@ -1,5 +1,5 @@
 import { useEffect, useId, useRef, useState, type InputHTMLAttributes, type KeyboardEvent, type ReactNode, type Ref } from 'react'
-import { icons, type IconName } from './meta.js'
+import { icons, type IconName } from './icons.js'
 
 export const Icon = ({ name, size = 16 }: { name: IconName; size?: number }) => (
   <svg aria-hidden="true" className="pfb-icon" width={size} height={size} viewBox="0 0 16 16"><path d={icons[name]} /></svg>

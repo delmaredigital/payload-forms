@@ -46,6 +46,8 @@ export interface Question {
   showWhen?: Rule
   /** Options that belong to the question type, such as `choices` or `max`. */
   settings?: Record<string, unknown>
+  /** What extensions keep on this question, by the name of the extension. Visitors can read it. */
+  extensions?: Record<string, unknown>
 }
 
 export interface Page extends PageLook {

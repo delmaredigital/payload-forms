@@ -39,6 +39,8 @@ export interface ActionInfo {
   label: string
   description?: string
   inputs?: ActionInput[]
+  /** Not offered to editors. For actions an extension uses by itself. */
+  hidden?: boolean
 }
 export interface ActionInput {
   name: string

@@ -191,7 +191,7 @@ textarea.pfb-input{resize:vertical;field-sizing:content;max-height:320px}
 .pfb-detail{padding:20px 24px 40px;border-inline-start:1px solid var(--line)}
 .pfb-detail h2:focus{outline:none}
 .pfb-detail h2{font-size:16px;line-height:1.4;font-weight:600}
-:is(.pfb-detail,.pfb-follow) h3{margin:0 0 8px;font-size:15px;line-height:1.4;font-weight:600}
+:is(.pfb-detail,.pfb-follow,.pfb-section) h3{margin:0 0 8px;font-size:15px;line-height:1.4;font-weight:600}
 a.pfb-button{display:inline-flex;align-items:center;text-decoration:none;color:inherit}
 .pfb-table .pfb-link{min-height:0}
 .pfb-answers{margin:0}

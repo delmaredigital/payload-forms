@@ -3,13 +3,14 @@
 import { SetStepNav, useConfig, useDocumentInfo, useField, useFormFields } from '@payloadcms/ui'
 import type { ClientCollectionConfig } from 'payload'
 import { formatAdminURL } from 'payload/shared'
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react'
 import { createRequest, type Request } from './request.js'
 import { plain } from '../builder/meta.js'
 import * as ops from '../builder/ops.js'
 import { builderStyles } from '../builder/styles.js'
 import { Check, Confirm, IconButton, Segments, TextRow } from '../builder/ui.js'
-import { answerText, isRecord, type Answers, type FileAnswer, type FollowUp, type FormDefinition, type Question } from '../core/index.js'
+import { answerText, createQuestionTypes, isRecord, type QuestionTypes, type Answers, type FileAnswer, type FollowUp, type FormDefinition, type Question } from '../core/index.js'
+import { AdminExtensions, PanelBoundary } from '../extend/context.js'
 import type { BuilderSettings } from '../server/options.js'
 
 type Id = number | string
@@ -22,18 +23,24 @@ const when = (date: string) => new Date(date).toLocaleString(undefined, { dateSt
 const answersOf = ({ answers }: Pick<Response_, 'answers'>): Answers => (isRecord(answers) && !('encrypted' in answers && Object.keys(answers).length === 1) ? answers : {})
 const labelOf = (question: Question) => plain(question.label) || 'Untitled'
 
+/** The built-in question types and those of the extensions, so the inbox can show every answer the way it is meant. */
+function useTypes(): QuestionTypes {
+  const extensions = useContext(AdminExtensions)
+  return useMemo(() => createQuestionTypes(extensions.flatMap(({ visitor }) => visitor?.questionTypes ?? [])), [extensions])
+}
+
 /** The questions to show: the newest version's first, then those that were removed. */
-function questionsOf(versions: readonly Version[]) {
+function questionsOf(versions: readonly Version[], types: QuestionTypes) {
   const found = new Map<string, { question: Question; removed: boolean }>()
   versions.forEach(({ definition }, age) => ops.listQuestions(definition).forEach(({ question }) => {
-    if (!found.has(question.id) && ops.typesFor(definition).get(question.type)?.kind !== 'none') found.set(question.id, { question, removed: age > 0 })
+    if (!found.has(question.id) && ops.typesFor(definition, types).get(question.type)?.kind !== 'none') found.set(question.id, { question, removed: age > 0 })
   }))
   return [...found.values()]
 }
 
 /** One response, with the wording of the version that was answered. */
 function AnswerList({ definition, answers, files }: { definition: FormDefinition; answers: Answers; /** Where the files of visitors are. */ files: string }) {
-  const types = ops.typesFor(definition)
+  const types = ops.typesFor(definition, useTypes())
   const answered = ops.listQuestions(definition).filter(({ question }) => question.id in answers)
   if (!answered.length) return <p style={{ color: 'var(--mut)' }}>No answers.</p>
   return (
@@ -79,6 +86,7 @@ export function Inbox({ form, settings: { slugs, actions, encrypted }, request, 
   const [deleting, setDeleting] = useState<readonly Id[]>()
   const [problem, setProblem] = useState('')
   const latest = useRef(0)
+  const types = useTypes()
 
   const load = useCallback(async () => {
     const turn = ++latest.current
@@ -103,7 +111,7 @@ export function Inbox({ form, settings: { slugs, actions, encrypted }, request, 
     void request<{ docs: Version[] }>(`/${slugs.versions}?${where}`).then((result) => { if (result.ok) setVersions(result.data.docs) })
   }, [request, slugs.versions, form])
 
-  const columns = useMemo(() => questionsOf(versions), [versions])
+  const columns = useMemo(() => questionsOf(versions, types), [versions, types])
   const change = async (ids: readonly Id[], changes: Partial<Response_>) => {
     const before = new Map(list?.docs.map((doc) => [doc.id, doc]))
     setList((list) => list && { ...list, docs: list.docs.map((doc) => (ids.includes(doc.id) ? { ...doc, ...changes } : doc)) })
@@ -173,7 +181,7 @@ export function Inbox({ form, settings: { slugs, actions, encrypted }, request, 
                       <td><input type="checkbox" aria-label={`Select the response of ${when(doc.createdAt)}`} checked={picked.has(doc.id)} onChange={() => setPicked((old) => { const next = new Set(old); if (!next.delete(doc.id)) next.add(doc.id); return next })} /></td>
                       <td><button type="button" className="pfb-link" onClick={() => setOpen(doc.id)}>{when(doc.createdAt)}</button></td>
                       <td>{doc.status === 'done' ? 'Done' : 'New'}</td>
-                      {columns.map(({ question }) => <td key={question.id}>{question.id in answers ? answerText(asked.get(question.id) ?? question, answers[question.id], ops.typesFor(definition ?? versions[0]!.definition)) : ''}</td>)}
+                      {columns.map(({ question }) => <td key={question.id}>{question.id in answers ? answerText(asked.get(question.id) ?? question, answers[question.id], ops.typesFor(definition ?? versions[0]!.definition, types)) : ''}</td>)}
                     </tr>
                   )
                 })}
@@ -186,7 +194,7 @@ export function Inbox({ form, settings: { slugs, actions, encrypted }, request, 
         {current && (
           <aside className="pfb-detail" aria-label="Response">
             <Detail
-              key={current.id} response={current} definition={versions.find(({ id }) => id === current.version)?.definition} request={request} slugs={slugs} actions={actions} adminPage={adminPage}
+              key={current.id} form={form} response={current} definition={versions.find(({ id }) => id === current.version)?.definition} request={request} slugs={slugs} actions={actions} adminPage={adminPage}
               onChange={(changes) => change([current.id], changes)} onDelete={() => setDeleting([current.id])} onClose={() => setOpen(undefined)}
               onPrevious={at > 0 ? () => setOpen(docs[at - 1]!.id) : undefined} onNext={at < docs.length - 1 ? () => setOpen(docs[at + 1]!.id) : undefined}
             />
@@ -205,10 +213,11 @@ export function Inbox({ form, settings: { slugs, actions, encrypted }, request, 
   )
 }
 
-function Detail({ response, definition, request, slugs, actions, adminPage, onChange, onDelete, onClose, onPrevious, onNext }: {
-  response: Response_; definition: FormDefinition | undefined; request: Request; slugs: BuilderSettings['slugs']; actions: BuilderSettings['actions']; adminPage: (path: string) => string
+function Detail({ form, response, definition, request, slugs, actions, adminPage, onChange, onDelete, onClose, onPrevious, onNext }: {
+  form: Id; response: Response_; definition: FormDefinition | undefined; request: Request; slugs: BuilderSettings['slugs']; actions: BuilderSettings['actions']; adminPage: (path: string) => string
   onChange: (changes: Partial<Response_>) => Promise<boolean>; onDelete: () => void; onClose: () => void; onPrevious?: () => void; onNext?: () => void
 }) {
+  const extensions = useContext(AdminExtensions)
   const [note, setNote] = useState(response.note ?? '')
   const [deliveries, setDeliveries] = useState<Delivery[]>([])
   const [trying, setTrying] = useState<Id>()
@@ -259,6 +268,11 @@ function Detail({ response, definition, request, slugs, actions, adminPage, onCh
           ))}
         </div>
       )}
+      {definition && extensions.map(({ name, label, panels }) => panels?.response && (
+        <PanelBoundary key={name} label={label}>
+          <panels.response form={form} response={{ id: response.id, status: response.status, createdAt: response.createdAt, locale: response.locale, answers: answersOf(response) }} definition={definition} request={request} adminURL={adminPage} />
+        </PanelBoundary>
+      ))}
       <div onBlur={() => unsaved.current()}><TextRow label="Note" lines={3} value={note} placeholder="Only your team sees this" onChange={setNote} /></div>
     </div>
   )

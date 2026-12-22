@@ -22,6 +22,10 @@
       "types": "./dist/admin/index.d.ts",
       "default": "./dist/admin/index.js"
     },
+    "./extend": {
+      "types": "./dist/extend/index.d.ts",
+      "default": "./dist/extend/index.js"
+    },
     "./puck": {
       "types": "./dist/puck/index.d.ts",
       "default": "./dist/puck/index.js"

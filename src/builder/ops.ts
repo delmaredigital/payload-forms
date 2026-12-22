@@ -47,6 +47,14 @@ const insert = <T>(list: readonly T[], item: T, index = list.length): T[] => [..
 /* Rules */
 
 /** The questions a rule on this page or question may use: only those before it. */
+/** Replaces what an extension keeps on a question. `undefined` removes it. */
+export function setExtension(definition: FormDefinition, id: string, name: string, value: unknown): FormDefinition {
+  const question = findQuestion(definition, id)?.question
+  if (!question) return definition
+  const extensions = patch(question.extensions ?? {}, { [name]: value })
+  return updateQuestion(definition, id, { extensions: Object.keys(extensions).length ? extensions : undefined })
+}
+
 export function earlierQuestions(definition: FormDefinition, targetId: string, types: QuestionTypes): Question[] {
   const found: Question[] = []
   for (const page of definition.pages) {

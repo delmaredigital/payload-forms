@@ -1,5 +1,6 @@
 import { checkDesign, checkLook, isSafeUrl } from './design.js'
 import { OPERATORS } from './evaluate.js'
+import { isExtensionName } from './extensions.js'
 import { checkText, defaultQuestionTypes, LIMITS } from './questionTypes.js'
 import type { Choice, Question, QuestionType, QuestionTypes } from './types.js'
 import { isId, isRecord, RESERVED_IDS } from './util.js'
@@ -110,13 +111,16 @@ export function validateDefinition(input: unknown, types: QuestionTypes = defaul
       count++
       if (!isRecord(question)) return report(at, 'The question is not valid.')
       const { id } = question
-      known(question, ['id', 'type', 'label', 'help', 'required', 'width', 'showWhen', 'settings'] satisfies (keyof Question)[], at, id)
+      known(question, ['id', 'type', 'label', 'help', 'required', 'width', 'showWhen', 'settings', 'extensions'] satisfies (keyof Question)[], at, id)
       claim(id, at, 'A question')
       text(question.label, LIMITS.label, [...at, 'label'], 'The label', false, id)
       text(question.help, LIMITS.help, [...at, 'help'], 'The help text', true, id)
       if (question.required !== undefined && typeof question.required !== 'boolean') report([...at, 'required'], 'Required must be on or off.', id)
       if (question.width !== undefined && question.width !== 'full' && question.width !== 'half') report([...at, 'width'], 'The width must be full or half.', id)
       rule(question.showWhen, [...at, 'showWhen'], id)
+      // What is in it is for each extension to check. An extension may also be gone, and that must not stop anyone.
+      if (question.extensions !== undefined && (!isRecord(question.extensions) || !Object.keys(question.extensions).every(isExtensionName))) report([...at, 'extensions'], 'What extensions keep on this question is not valid.', id)
+      else if (JSON.stringify(question.extensions ?? {}).length > LIMITS.longText) report([...at, 'extensions'], 'Extensions keep too much on this question.', id)
 
       const type = typeof question.type === 'string' ? types.get(question.type) : undefined
       if (!type) return report([...at, 'type'], `There is no question type "${String(question.type)}".`, id)

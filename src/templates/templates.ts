@@ -1,12 +1,14 @@
-import type { FormDefinition, FormDesign, FormImage, Question, Rule } from '../core/index.js'
+import type { FollowUp, FormDefinition, FormDesign, FormImage, Question, Rule } from '../core/index.js'
 import { themes } from './themes.js'
 
 export interface Template {
   id: string
   name: string
   description: string
-  category: 'Events' | 'People' | 'Feedback' | 'Requests' | 'Start'
+  category: 'Events' | 'People' | 'Feedback' | 'Requests' | 'Start' | (string & {})
   definition: FormDefinition
+  /** What happens after someone sends it. Editors can change it like their own. */
+  followUps?: readonly FollowUp[]
 }
 
 /** Pictures that come with the plugin. The server fills in the address of its own API. */

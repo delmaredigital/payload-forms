@@ -1,0 +1,118 @@
+import { beforeAll, describe, expect, it, vi } from 'vitest'
+import { people } from '../../dev/extensions/people/index.js'
+import { formsPlugin, type FormAction, type FormDefinition, type QuestionType, type ServerExtension } from '../../src/index.js'
+import { createSite, definition, type Site } from './fixture.js'
+
+const action = (name: string, run: FormAction['run'] = async () => {}): FormAction => ({ name, label: name, run })
+const word: QuestionType<string> = { name: 'word', kind: 'text', parse: (value) => (typeof value === 'string' && !value.includes(' ') ? { value } : { error: { code: 'oneWord' } }) }
+const asking = (extensions?: Record<string, unknown>): FormDefinition => {
+  const copy = structuredClone(definition)
+  copy.pages[0]!.questions[0]!.extensions = extensions
+  return copy
+}
+const start = (...extensions: ServerExtension[]) => formsPlugin({ extensions })({ collections: [] } as never) as any
+
+describe('setting up extensions', () => {
+  it.each<[string, ServerExtension[], RegExp]>([
+    ['a name that can’t be a key', [{ name: 'My Extension' }], /can't be the name of an extension/],
+    ['a name every object has', [{ name: '__proto__' }], /can't be the name of an extension/],
+    ['the same one twice', [{ name: 'a' }, { name: 'a' }], /"a" is there twice/],
+    ['one question type from two', [{ name: 'a', questionTypes: [word] }, { name: 'b', questionTypes: [word] }], /"a" and "b" both add the question type "word"/],
+    ['one action from two', [{ name: 'a', actions: [action('x')] }, { name: 'b', actions: [action('x')] }], /"a" and "b" both add the action "x"/],
+    ['a config that gets lost', [{ name: 'a', config: () => undefined as never }], /`config` of the extension "a" has to return the config/],
+  ])('refuses %s', (_, extensions, message) => { expect(() => start(...extensions)).toThrow(message) })
+
+  it('refuses an action the site has too', () => {
+    expect(() => formsPlugin({ extensions: [{ name: 'a', actions: [action('x')] }], followUps: { actions: [action('x')] } })({} as never)).toThrow(/in your own options and in the extension "a"/)
+  })
+
+  it('puts the admin parts around the panel, after what is there', () => {
+    const config = { admin: { user: 'users', components: { providers: ['/mine#Mine'] } }, collections: [] } as never
+    const extensions = [{ name: 'a', admin: '/a#A' }, { name: 'b' }]
+    expect((formsPlugin({ extensions })(config) as any).admin).toEqual({ user: 'users', components: { providers: ['/mine#Mine', '/a#A'] } })
+    expect((formsPlugin({ extensions, builder: false })(config) as any).admin.components.providers).toEqual(['/mine#Mine'])
+  })
+
+  it('lets extensions change collections in turn, and the site last', () => {
+    const label = (text: string) => (collection: any) => ({ ...collection, labels: { singular: `${collection.labels.singular} ${text}` } })
+    const config = formsPlugin({ extensions: [{ name: 'a', collections: { forms: label('a') } }, { name: 'b', collections: { forms: label('b') } }], overrides: { forms: label('site') } })({} as never) as any
+    expect(config.collections[0].labels.singular).toBe('Form a b site')
+  })
+})
+
+describe('an extension at work', () => {
+  let site: Site
+  const seen = vi.fn()
+  const verify = vi.fn<NonNullable<ServerExtension['verify']>>(() => true)
+  beforeAll(async () => {
+    site = await createSite({
+      extensions: [
+        { name: 'crm', verify, actions: [action('note', async ({ settings, inputs }) => { seen(settings, inputs) })], check: ({ settings }) => (settings?.list === 'broken' ? [{ message: 'Choose another list.' }] : []) },
+        { name: 'words', questionTypes: [word], followUps: ({ settings }) => { if (settings === 'fail') throw new Error('Oh no'); return settings === 'odd' ? [{ id: 'x', type: 'action', action: 'gone' }] : [] } },
+        people(),
+      ],
+    })
+  })
+  const versions = async (form: number | string) => (await site.payload.find({ collection: 'form-versions' as never, where: { form: { equals: form } }, overrideAccess: true })).docs as any[]
+  const inbox = async (form: number | string) => (await site.payload.find({ collection: 'form-deliveries' as never, where: { form: { equals: form } }, overrideAccess: true })).docs as any[]
+
+  it('gets what it keeps on the form, and visitors don’t', async () => {
+    const form = await site.createForm({ extensions: { crm: { list: 'secret-list' } }, followUps: [{ id: 'f', type: 'action', action: 'note' }] })
+    const live = await site.request('GET', `/forms/${form.id}/live`)
+    expect(live.status).toBe(200)
+    expect(JSON.stringify(live.body)).not.toContain('secret-list')
+    expect((await site.request('GET', `/forms/${form.id}`)).status).toBe(403)
+    expect((await site.submit(form.id, { answers: { email: 'a@example.com' }, token: 't' })).body).toEqual({ ok: true })
+    expect(verify).toHaveBeenLastCalledWith(expect.objectContaining({ settings: { list: 'secret-list' }, token: 't', sending: 'response' }))
+    expect(seen).toHaveBeenLastCalledWith({ list: 'secret-list' }, {})
+  })
+
+  it('can refuse a response', async () => {
+    const form = await site.createForm()
+    verify.mockReturnValueOnce(false)
+    expect(await site.submit(form.id, { answers: { email: 'a@example.com' } })).toMatchObject({ status: 403, body: { error: 'verificationFailed' } })
+  })
+
+  it('keeps settings with the published version, without making a new one', async () => {
+    const form = await site.createForm({ extensions: { crm: { list: 'one' } } })
+    await site.payload.update({ collection: 'forms' as never, id: form.id, data: { extensions: { crm: { list: 'two' } }, _status: 'published' } as never, overrideAccess: true })
+    expect((await versions(form.id)).map(({ number, extensions }) => [number, extensions])).toEqual([[1, { crm: { list: 'two' } }]])
+    await site.payload.update({ collection: 'forms' as never, id: form.id, draft: true, data: { extensions: { crm: { list: 'three' } }, _status: 'draft' } as never, overrideAccess: true })
+    expect((await versions(form.id))[0].extensions).toEqual({ crm: { list: 'two' } })
+  })
+
+  it('stops a form from being published, but not from being saved', async () => {
+    await expect(site.createForm({ extensions: { crm: { list: 'broken' } } })).rejects.toMatchObject({ data: { errors: [{ path: 'extensions', message: 'Choose another list.' }] } })
+    await expect(site.createForm({ extensions: { words: 'odd' } })).rejects.toMatchObject({ data: { errors: [{ message: 'The extension "words" can’t do its part: this site no longer offers this action.' }] } })
+    await expect(site.createForm({ extensions: { words: 'fail' } })).rejects.toMatchObject({ data: { errors: [{ message: expect.stringContaining('Oh no') }] } })
+    await expect(site.createForm({ extensions: ['x'] })).rejects.toMatchObject({ data: { errors: [{ path: 'extensions' }] } })
+    await expect(site.payload.create({ collection: 'forms' as never, draft: true, data: { title: 'Draft', definition, extensions: { crm: { list: 'broken' } }, _status: 'draft' } as never, overrideAccess: true })).resolves.toBeTruthy()
+  })
+
+  it('leaves forms alone that still have settings of an extension that is gone', async () => {
+    await expect(site.createForm({ definition: asking({ gone: { any: 'thing' } }), extensions: { gone: true } })).resolves.toBeTruthy()
+    await expect(site.createForm({ definition: asking({ 'Not a name': 1 }) })).rejects.toThrow()
+    await expect(site.createForm({ definition: asking({ gone: 'x'.repeat(20_000) }) })).rejects.toThrow()
+  })
+
+  it('adds its question types', async () => {
+    const form = await site.createForm({ definition: { pages: [{ id: 'p', questions: [{ id: 'w', type: 'word', label: 'One word' }] }] } })
+    expect((await site.submit(form.id, { answers: { w: 'two words' } })).body.answers).toEqual({ w: { code: 'oneWord' } })
+    expect((await site.submit(form.id, { answers: { w: 'word' } })).body).toEqual({ ok: true })
+  })
+
+  it('does its own part after every response (the example in dev/)', async () => {
+    const withPerson = asking({ people: 'email' })
+    withPerson.pages[0]!.questions.push({ id: 'who', type: 'shortText', label: 'Name', extensions: { people: 'name' } })
+    await expect(site.createForm({ extensions: { people: { save: true } } })).rejects.toThrow()
+    const form = await site.createForm({ definition: withPerson, extensions: { people: { save: true } } })
+    await site.submit(form.id, { answers: { email: 'Ada@example.com', who: 'Ada' } })
+    await site.submit(form.id, { answers: { email: 'ada@example.com', who: 'Ada L.' } })
+    const { docs } = await site.payload.find({ collection: 'people' as never, overrideAccess: true })
+    expect(docs).toMatchObject([{ email: 'ada@example.com', name: 'Ada L.' }])
+    expect(await inbox(form.id)).toMatchObject([{ status: 'sent', record: { collection: 'people' } }, { status: 'sent' }])
+    const quiet = await site.createForm({ definition: withPerson })
+    await site.submit(quiet.id, { answers: { email: 'b@example.com' } })
+    expect(await inbox(quiet.id)).toEqual([])
+  })
+})

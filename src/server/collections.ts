@@ -1,9 +1,10 @@
 import { APIError, type Access, type CollectionAfterDeleteHook, type CollectionBeforeDeleteHook, type CollectionConfig, type CollectionSlug, type PayloadRequest } from 'payload'
-import { validateDefinition, validateFollowUps, type FormDefinition } from '../core/index.js'
+import { checkExtensions, validateDefinition, validateFollowUps, type FormDefinition } from '../core/index.js'
 import { isRecord, stableStringify } from '../core/util.js'
 import { encryptionHooks } from './encrypt.js'
 import { idField } from './ids.js'
 import { createEndpoints, createResponseEndpoints } from './endpoints.js'
+import { checkAutomaticFollowUps } from './extensions.js'
 import { fileCollection } from './files.js'
 import { latestVersion } from './live.js'
 import { claim, lockCollection, release } from './locks.js'
@@ -23,12 +24,12 @@ export function createCollections(context: FormsContext): CollectionConfig[] {
     return { and: [...(typeof allowed === 'object' ? [allowed] : []), { or: [{ state: { exists: false } }, { state: { equals: 'accepted' } }] }] }
   }
   const group = 'Forms'
-  const { builder } = options
+  const { builder, extensions = [] } = options
   const encrypt = options.responses?.encrypt
-  const actions = (options.followUps?.actions ?? []).map(({ name, label, description, inputs }) => ({ name, label, description, inputs }))
+  const actions = (options.followUps?.actions ?? []).map(({ name, label, description, inputs, hidden }) => ({ name, label, description, inputs, ...(hidden && { hidden }) }))
   const media = options.media === undefined ? undefined : [options.media].flat()
 
-  const custom = { payloadForms: { formURL: options.formURL, media, slugs, actions, encrypted: Boolean(encrypt), uploads: Boolean(options.uploads) } satisfies BuilderSettings }
+  const custom = { payloadForms: { formURL: options.formURL, media, slugs, actions, encrypted: Boolean(encrypt), uploads: Boolean(options.uploads), extensions: extensions.filter(({ admin }) => admin).map(({ name }) => name) } satisfies BuilderSettings }
 
   const forms: CollectionConfig = {
     slug: slugs.forms,
@@ -74,6 +75,18 @@ export function createCollections(context: FormsContext): CollectionConfig[] {
           // The form's own problems come first. They can make a follow-up look broken.
           if (validateDefinition(definition, types).length) return true
           return validateFollowUps(value, definition as FormDefinition, types, actions).slice(0, 5).map(({ message }) => message).join(' ') || true
+        },
+      },
+      {
+        // What extensions keep on the form, by their names. As private as the follow-ups.
+        name: 'extensions', type: 'json', admin: { hidden: builder !== false },
+        validate: (value: unknown, { siblingData }: { siblingData: Partial<Record<string, unknown>> }) => {
+          const definition = siblingData.definition as FormDefinition
+          if (value !== undefined && value !== null && !isRecord(value)) return 'The settings of the extensions are not valid.'
+          if (validateDefinition(definition, types).length) return true
+          const problems = checkExtensions(extensions, value, definition, types).map(({ message }) => message)
+          if (!problems.length) problems.push(...checkAutomaticFollowUps(options, { definition, extensions: value }, types, actions))
+          return problems.slice(0, 5).join(' ') || true
         },
       },
       { name: 'keepDays', type: 'number', min: 1, max: 3650, admin: { position: 'sidebar', description: 'Delete responses after this many days. Leave empty to keep them.' } },
@@ -145,6 +158,7 @@ export function createCollections(context: FormsContext): CollectionConfig[] {
       { name: 'definition', type: 'json', required: true },
       // Published with the form, and private. Later drafts don't change what happens to responses.
       { name: 'followUps', type: 'json' },
+      { name: 'extensions', type: 'json' },
       { name: 'keepDays', type: 'number', index: true },
     ],
     indexes: [{ fields: ['form', 'number'], unique: true }],
@@ -233,12 +247,13 @@ export function createCollections(context: FormsContext): CollectionConfig[] {
 async function saveVersion(context: FormsContext, req: PayloadRequest, id: number | string) {
   const { slugs } = context
   // Read again, because the caller may have asked for only some fields. The user was just allowed to save it.
-  const form = await req.payload.findByID({ collection: slugs.forms, id, draft: false, depth: 0, disableErrors: true, req, overrideAccess: true }) as unknown as { id: number | string; _status?: string; definition: unknown; followUps?: unknown; keepDays?: number | null } | null
+  const form = await req.payload.findByID({ collection: slugs.forms, id, draft: false, depth: 0, disableErrors: true, req, overrideAccess: true }) as unknown as { id: number | string; _status?: string; definition: unknown; followUps?: unknown; extensions?: unknown; keepDays?: number | null } | null
   if (form?._status !== 'published' || !isRecord(form.definition)) return
-  const settings = { followUps: form.followUps ?? null, keepDays: form.keepDays ?? null }
+  const settingsOf = ({ followUps, extensions, keepDays }: Pick<typeof form & object, 'followUps' | 'extensions' | 'keepDays'>) => ({ followUps: followUps ?? null, extensions: extensions ?? null, keepDays: keepDays ?? null })
+  const settings = settingsOf(form)
   const latest = await latestVersion(context, req.payload, form.id, req)
   if (latest && stableStringify(latest.definition) === stableStringify(form.definition)) {
-    if (stableStringify({ followUps: latest.followUps ?? null, keepDays: latest.keepDays ?? null }) !== stableStringify(settings)) {
+    if (stableStringify(settingsOf(latest)) !== stableStringify(settings)) {
       await req.payload.update({ collection: slugs.versions, id: latest.id, data: settings as never, depth: 0, req, overrideAccess: true })
     }
     return

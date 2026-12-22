@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, type ClipboardEvent, type KeyboardEvent } from 'react'
-import { isSafeUrl, MAX_FILES, videoSource, type Choice, type Confirmation, type FileKind, type FormImage, type Question } from '../core/index.js'
+import { extensionData, isSafeUrl, MAX_FILES, videoSource, type Choice, type Confirmation, type FileKind, type FormImage, type Question } from '../core/index.js'
+import { PanelBoundary } from '../extend/context.js'
 import { useEditor } from './editor.js'
 import { infoFor, startChoices, typeInfo } from './meta.js'
 import * as ops from './ops.js'
@@ -209,11 +210,25 @@ function QuestionPanel({ place }: { place: ops.Place }) {
       {kind !== 'none' && <Check label="Visitors must answer this" checked={question.required === true} onChange={(on) => set({ required: on || undefined })} />}
       <TypeSettings question={question} />
       <Check label="Half the width" checked={question.width === 'half'} onChange={(on) => set({ width: on ? 'half' : undefined })} hint="Two in a row sit side by side where there’s room." />
+      <QuestionPanels question={question} />
       {known && <SelectRow label="Kind of question" value={question.type} options={[...types.keys()].map((name) => ({ value: name, label: infoFor(name, typeOptions).label }))} onChange={(type) => edit((form) => ops.changeType(form, id, type, types, startChoices, typeOptions[type]?.settings))} />}
       <hr />
       <RuleEditor id={id} rule={question.showWhen} what="question" />
     </div>
   )
+}
+
+/** What extensions add to the settings of a question. */
+function QuestionPanels({ question }: { question: Question }) {
+  const { extensions, definition, edit, readOnly, words } = useEditor()
+  return extensions.map(({ name, label, panels }) => panels?.question && (
+    <PanelBoundary key={name} label={label}>
+      <panels.question
+        question={question} value={extensionData(question.extensions, name)} definition={definition} locale={words.locale} readOnly={readOnly}
+        onChange={(value) => edit((form) => ops.setExtension(form, question.id, name, value), `extension:${name}:${question.id}`)}
+      />
+    </PanelBoundary>
+  ))
 }
 
 function PagePanel({ id }: { id: string }) {

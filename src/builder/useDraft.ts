@@ -10,6 +10,8 @@ export interface Draft {
   template?: boolean
   /** What happens after someone sends the form. Visitors never see this. */
   followUps?: FollowUp[]
+  /** What extensions keep on the form, by name. Visitors never see this. */
+  extensions?: Record<string, unknown>
   /** Days until responses are deleted. */
   keepDays?: number | null
 }
