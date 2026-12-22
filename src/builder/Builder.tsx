@@ -172,12 +172,16 @@ export function Builder(props: BuilderProps) {
     setPublishing(true)
     setNotice('')
     try {
-      let sent = draft
-      const result = await autosave.exclusive(() => publish(sent = known.current))
+      // Exactly what was checked above, also when someone goes on typing.
+      const result = await autosave.exclusive(async () => {
+        const result = await publish(draft)
+        // Newer changes may have been saved before, but what was just published replaced them.
+        if (result.ok && known.current !== draft) schedule(known.current)
+        return result
+      })
       if (!result) return
       if (result.ok) {
-        // Someone may have gone on typing.
-        setStatus({ published: true, changed: known.current !== sent })
+        setStatus({ published: true, changed: known.current !== draft })
         setNotice(status.published ? 'Your changes are live.' : 'Your form is live.')
       } else setProblems([{ message: result.message ?? 'The form couldn’t be published. Try again.' }])
     } finally { setPublishing(false) }

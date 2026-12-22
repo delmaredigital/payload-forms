@@ -2,6 +2,7 @@ import { randomBytes } from 'node:crypto'
 import type { CollectionConfig, Payload, PayloadRequest } from 'payload'
 import { fileEndings, fileType, type AnswerError, type Answers, type FileAnswer, type FileSettings, type FormDefinition } from '../core/index.js'
 import type { FormsContext } from './options.js'
+import { updateIf } from './updateIf.js'
 
 type Id = number | string
 interface FileDoc { id: Id; token: string; question: string; filename: string; filesize: number; mimeType: string }
@@ -95,7 +96,9 @@ export async function findFiles({ slugs }: FormsContext, req: PayloadRequest, fo
   const tokens = asked.flatMap(({ id }) => (answers[id] as FileAnswer[]).map((file) => String(file.id)))
   const { docs } = await req.payload.find({
     collection: slugs.files, depth: 0, pagination: false, limit: tokens.length, showHiddenFields: true,
-    where: { and: [{ token: { in: tokens } }, { form: { equals: form } }, { response: { exists: false } }] },
+    where: { and: [{ token: { in: tokens } }, { form: { equals: form } }, { response: { exists: false } },
+      // Not one that could be deleted as abandoned in the same moment.
+      { createdAt: { greater_than: new Date(Date.now() - (ABANDONED_HOURS - 1) * 3_600_000).toISOString() } }] },
     // Visitors cannot read files. Only those whose token they know are used.
     overrideAccess: true, req,
   })
@@ -120,14 +123,16 @@ export async function findFiles({ slugs }: FormsContext, req: PayloadRequest, fo
   return { answers: next, files, ...(Object.keys(errors).length && { errors }) }
 }
 
-/** Makes the files part of a response. Call it in the transaction that stores the response. */
-export async function attachFiles({ slugs }: FormsContext, req: PayloadRequest, response: Id, files: Id[]): Promise<void> {
-  if (!files.length) return
-  const { docs } = await req.payload.update({
-    collection: slugs.files, depth: 0, data: { response } as never, overrideAccess: true, req,
-    where: { and: [{ id: { in: files } }, { response: { exists: false } }] },
-  })
-  if (docs.length !== files.length) throw new Error('a file was used by another response')
+/** Makes the files part of a response, and may be repeated. False when one of them already belongs to another. */
+export async function attachFiles({ slugs }: FormsContext, payload: Payload, response: Id, files: Id[], req?: PayloadRequest): Promise<boolean> {
+  // In one order for everyone, so two transactions can't wait for each other.
+  for (const id of [...files].sort()) {
+    if (await updateIf(payload, slugs.files, { and: [{ id: { equals: id } }, { response: { exists: false } }] }, { response }, req)) continue
+    // Nobody may read files directly. Only whether this one is already where it belongs is used.
+    const { totalDocs } = await payload.count({ collection: slugs.files, where: { and: [{ id: { equals: id } }, { response: { equals: response } }] }, overrideAccess: true, req })
+    if (!totalDocs) return false
+  }
+  return true
 }
 
 export async function deleteAbandonedFiles({ slugs, options }: FormsContext, payload: Payload): Promise<void> {

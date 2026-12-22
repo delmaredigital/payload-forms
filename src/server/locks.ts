@@ -1,14 +1,13 @@
 import type { CollectionConfig, CollectionSlug, Payload, PayloadRequest } from 'payload'
 
-/** How long someone may work on something before others may take over. */
-export const CLAIM_MINUTES = 10
+/** After this, whoever claimed something has stopped halfway. */
+const CLAIM_MINUTES = 10
 
 /**
  * Makes sure something happens once, also with several servers: the database
  * lets only one of them store the same key.
  */
 export async function claim(payload: Payload, collection: CollectionSlug, key: string, req?: PayloadRequest): Promise<boolean> {
-  // Whoever claimed it this long ago has stopped halfway.
   await payload.db.deleteMany({ collection, where: { and: [{ key: { equals: key } }, { createdAt: { less_than: new Date(Date.now() - CLAIM_MINUTES * 60_000).toISOString() } }] }, ...(req && { req }) })
   try {
     // Nobody may use this collection directly.

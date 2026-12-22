@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, render, screen, waitFor } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { userEvent } from '@testing-library/user-event'
 import axe from 'axe-core'
 import { useState } from 'react'
@@ -92,6 +92,32 @@ describe('PayloadForm', () => {
     await screen.findByText('Thank you')
     expect(sent[1]!.key).not.toBe(sent[0]!.key)
     expect(sent[2]!.key).toBe(sent[1]!.key)
+  })
+
+  it('takes no changes while it sends, and gives the focus back after a failure', async () => {
+    let finish = (_: SendResult) => {}
+    render(<PayloadForm form={form} send={() => new Promise((done) => { finish = done })} />)
+    await fill()
+    const age = box(/Age/) as HTMLInputElement
+    age.focus()
+    fireEvent.submit(age.form!)
+    await screen.findByRole('button', { name: 'Sending…' })
+    expect(age.closest('[inert]')).toBeTruthy()
+    await user.click(screen.getByRole('checkbox'))
+    expect((screen.getByRole('checkbox') as HTMLInputElement).checked).toBe(true)
+    finish({ ok: false, error: 'unavailable' })
+    await screen.findByRole('alert')
+    expect(age.closest('[inert]')).toBeNull()
+    expect(age.value).toBe('41.5')
+  })
+
+  it('keeps answers of the same form number on another path apart', async () => {
+    const { rerender } = render(<PayloadForm form={form} path="/a" />)
+    await user.click(button('Begin'))
+    await user.type(box(/Name/), 'Ana')
+    rerender(<PayloadForm form={form} path="/b" />)
+    await user.click(button('Begin'))
+    expect((box(/Name/) as HTMLInputElement).value).toBe('')
   })
 
   it('starts again when it gets another form', async () => {

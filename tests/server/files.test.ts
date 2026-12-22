@@ -100,12 +100,27 @@ describe('files', () => {
     expect((await site.submit(form, { answers: { cv: [answer(mine, 'evil\u202efdp.exe')] } })).body).toMatchObject({ answers: { cv: { code: 'invalid' } } })
   })
 
+  it('gives a file to one of two responses that ask for it at the same moment', async () => {
+    const shared = await token(pdf)
+    const extra = [await token(pdf), await token(pdf)]
+    const before = (await responses()).length
+    const replies = await Promise.all(extra.map((own) => site.submit(form, { answers: { cv: [answer(own), answer(shared)] } })))
+    expect(replies.map(({ status }) => status).sort()).toEqual([200, 422])
+    const all = await responses()
+    expect(all).toHaveLength(before + 1)
+    for (const { id } of all[0].answers.cv) {
+      expect(await site.payload.findByID({ collection: 'form-files', id, depth: 0, overrideAccess: true } as never)).toMatchObject({ response: all[0].id })
+    }
+    // The other visitor's own file is free again.
+    const loser = extra[replies.findIndex(({ status }) => status === 422)]!
+    expect((await site.submit(form, { answers: { cv: [answer(loser)] } })).body).toEqual({ ok: true })
+  })
+
   it('stores a response once when it is sent twice', async () => {
     const body = { key: 'the-same-key-twice', answers: { cv: [answer(await token(pdf))] } }
     const before = (await responses()).length
     const replies = await Promise.all([site.submit(form, body), site.submit(form, body)])
-    // One may arrive after the file was used, but it is the same response.
-    expect(replies.some(({ body: { ok } }) => ok)).toBe(true)
+    expect(replies.map(({ body: { ok } }) => ok)).toEqual([true, true])
     expect((await site.submit(form, body)).body).toEqual({ ok: true })
     expect(await responses()).toHaveLength(before + 1)
   })
@@ -149,12 +164,12 @@ describe('files', () => {
     const { body } = await site.request('POST', `/forms/${form}/files?question=photo&ending=png&version=1${edits}`, undefined, { raw: png as never, headers: { 'content-type': 'application/octet-stream' } })
     expect(body.ok).toBe(true)
     expect((create.mock.lastCall![0] as { req: { query: object } }).req.query).not.toHaveProperty('uploadEdits')
-    const update = vi.spyOn(site.payload, 'update')
     expect((await site.request('POST', `/forms/${form}/submit?${edits.slice(1)}`, { version: 1, key: 'a-key-of-its-own-1', answers: { photo: [answer(body.file, 'me.png')] } })).body).toEqual({ ok: true })
-    expect((update.mock.calls[0]![0] as { req: { query: object } }).req.query).not.toHaveProperty('uploadEdits')
+    // Neither the response nor anything else was made with them.
+    for (const [args] of create.mock.calls) expect((args as { req?: { query?: object } }).req?.query ?? {}).not.toHaveProperty('uploadEdits')
     const [response] = await responses()
     expect(response.answers.photo[0].size).toBe(png.byteLength)
-    create.mockRestore(); update.mockRestore()
+    create.mockRestore()
   })
 
   it('has no file questions and no route without the option', async () => {

@@ -173,6 +173,11 @@ export function createCollections(context: FormsContext): CollectionConfig[] {
       { name: 'search', label: 'Answers', type: 'textarea', ...sent, admin: { hidden: true, disableListColumn: true, disableListFilter: true } },
       // Chosen by the browser for each attempt, so sending twice stores one response.
       { name: 'key', type: 'text', required: true, ...sent, admin: { hidden: true } },
+      // Tells a repeated request from another one with the same key. Made with Payload's secret, so it gives nothing away.
+      { name: 'digest', type: 'text', hidden: true, ...sent },
+      // What is left to do before the response is complete. Empty at once where the database has transactions.
+      { name: 'pending', type: 'checkbox', hidden: true, index: true, ...sent },
+      { name: 'todo', type: 'json', hidden: true, ...sent },
     ],
     indexes: [{ fields: ['form', 'key'], unique: true }, { fields: ['form', 'createdAt'] }],
     endpoints: createResponseEndpoints(context),
@@ -192,10 +197,12 @@ export function createCollections(context: FormsContext): CollectionConfig[] {
     fields: [
       { name: 'form', type: 'relationship', relationTo: slugs.forms, index: true },
       { name: 'response', type: 'relationship', relationTo: slugs.responses, index: true },
+      // Unlike an id, never used again, so others can tell a repeated delivery from a new one.
+      { name: 'key', type: 'text', required: true, unique: true },
       { name: 'followUp', type: 'json', required: true },
       { name: 'status', type: 'select', required: true, options: ['waiting', 'sending', 'sent', 'failed'] },
       { name: 'attempts', type: 'number', required: true, defaultValue: 0 },
-      // Counts every try, also after someone pressed "Try again". Each number can be claimed once.
+      // Counts every try, also after someone pressed "Try again". A server that lost its turn sees it here.
       { name: 'tries', type: 'number', required: true, defaultValue: 0 },
       { name: 'nextAttemptAt', type: 'date' },
       { name: 'finishedAt', type: 'date' },
@@ -246,18 +253,23 @@ const changedMeanwhile = () => new APIError('Someone else changed this form in t
  * document open, and without transactions nothing would bring the rest back.
  * The database clears the relationships, so the ids are looked up before.
  */
-const remember = (collection: CollectionSlug, field: string): CollectionBeforeDeleteHook => async ({ id, req }) => {
+type Parts = Map<string, Map<CollectionSlug, (number | string)[]>>
+const partsOf = (req: PayloadRequest) => (req.context.payloadFormsParts ??= new Map()) as Parts
+const remember = (part: CollectionSlug, field: string): CollectionBeforeDeleteHook => async ({ id, req, collection }) => {
   // Payload has already checked that this user may delete the document.
-  const { docs } = await req.payload.find({ collection, where: { [field]: { equals: id } }, depth: 0, pagination: false, select: {}, req, overrideAccess: true })
-  const all = (req.context.payloadFormsParts ??= {}) as Record<string, { collection: CollectionSlug; ids: (number | string)[] }[]>
-  ;(all[`${id}`] ??= []).push({ collection, ids: docs.map((doc) => (doc as { id: number | string }).id) })
+  const { docs } = await req.payload.find({ collection: part, where: { [field]: { equals: id } }, depth: 0, pagination: false, select: {}, req, overrideAccess: true })
+  const parts = partsOf(req)
+  const owner = `${collection.slug}:${id}`
+  // Replaces what an earlier, refused deletion left here.
+  parts.set(owner, new Map(parts.get(owner)).set(part, docs.map((doc) => (doc as { id: number | string }).id)))
 }
-const forget: CollectionAfterDeleteHook = async ({ id, req }) => {
-  const all = (req.context.payloadFormsParts ?? {}) as Record<string, { collection: CollectionSlug; ids: (number | string)[] }[]>
-  for (const { collection, ids } of all[`${id}`] ?? []) {
-    if (ids.length) await req.payload.delete({ collection, where: { id: { in: ids } }, depth: 0, req, overrideAccess: true })
+const forget: CollectionAfterDeleteHook = async ({ id, req, collection }) => {
+  const parts = partsOf(req)
+  const owner = `${collection.slug}:${id}`
+  for (const [part, ids] of parts.get(owner) ?? []) {
+    if (ids.length) await req.payload.delete({ collection: part, where: { id: { in: ids } }, depth: 0, req, overrideAccess: true })
   }
-  delete all[`${id}`]
+  parts.delete(owner)
 }
 
 const savedByBuilder = (req: PayloadRequest) => req.query?.builder === 'true'

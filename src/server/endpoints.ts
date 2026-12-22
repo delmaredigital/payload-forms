@@ -1,18 +1,19 @@
 import { commitTransaction, headersWithCors, initTransaction, killTransaction, type Endpoint, type Payload, type PayloadRequest, type Where } from 'payload'
 import { checkFile, evaluateForm, fileType, readAnswers, type AnswerError, type FileSettings } from '../core/index.js'
 import { isRecord } from '../core/util.js'
-import { findLive, toId, type VersionDoc } from './live.js'
+import { findLive, toId, type FormLookup, type VersionDoc } from './live.js'
 import type { FormsContext, LiveForm, VerifyArgs } from './options.js'
 import { art } from './art.js'
 import { columns, heading, responseRow, row } from './csv.js'
 import { deleteExpired, deliver, deliverDue, planFollowUps } from './followUps.js'
-import { attachFiles, contentFits, deleteAbandonedFiles, findFiles, maxFileBytes, storeFile, tooManyWaiting } from './files.js'
+import { contentFits, deleteAbandonedFiles, findFiles, maxFileBytes, storeFile, tooManyWaiting } from './files.js'
 import { safeMessage } from './log.js'
+import { complete, completeStarted, digestOf, findStarted, takeBack, type Todo } from './responses.js'
 import { createMemoryStore } from './rateLimit.js'
 
 export type SubmitErrorCode =
   | 'badRequest' | 'tooLarge' | 'tooManyRequests' | 'notFound' | 'notAllowed'
-  | 'closed' | 'formChanged' | 'badFile' | 'invalidAnswers' | 'verificationFailed' | 'unavailable'
+  | 'closed' | 'formChanged' | 'keyUsed' | 'badFile' | 'invalidAnswers' | 'verificationFailed' | 'unavailable'
 
 /** The reply to a file. `file` stands for it when the form is sent. */
 export type UploadResult = { ok: true; file: string } | { ok: false; error: SubmitErrorCode; /** For `badFile`. */ problem?: AnswerError }
@@ -23,7 +24,7 @@ export type SubmitResult =
 
 const STATUS: Record<SubmitErrorCode, number> = {
   badRequest: 400, tooLarge: 413, tooManyRequests: 429, notFound: 404, notAllowed: 403,
-  closed: 410, formChanged: 409, invalidAnswers: 422, badFile: 422, verificationFailed: 403, unavailable: 503,
+  closed: 410, formChanged: 409, keyUsed: 409, invalidAnswers: 422, badFile: 422, verificationFailed: 403, unavailable: 503,
 }
 
 export function createEndpoints(context: FormsContext): Endpoint[] {
@@ -81,13 +82,25 @@ export function createEndpoints(context: FormsContext): Endpoint[] {
       // A field people never see. Say it worked, so a bot learns nothing.
       if (body.trap) return accept(req)
 
-      // Sent before, for example when the connection dropped during the reply.
-      const alreadySaved = async () => (await payload.count({
-        collection: slugs.responses, where: { and: [{ form: { equals: form.id } }, { key: { equals: key } }] },
-        // Visitors cannot read responses. Only whether their own key exists is used.
-        overrideAccess: true, req,
-      })).totalDocs > 0
-      if (await alreadySaved()) return accept(req)
+      const digest = digestOf(payload, body.answers)
+      /** The reply when this was sent before, for example when the connection dropped during the first reply. */
+      const repeated = async () => {
+        const started = await findStarted(context, payload, form.id, key)
+        if (!started) return
+        if (started.digest && started.digest !== digest) return refuse(req, 'keyUsed')
+        try {
+          // The first request may have stopped halfway, or still be at it.
+          const ready = await complete(context, payload, started)
+          if (!ready) return refuse(req, 'unavailable')
+          if (ready.length) await followUp(payload, live, ready)
+          return accept(req)
+        } catch (error) {
+          payload.logger.error({ msg: `[payload-forms] could not complete response ${started.id}: ${safeMessage(error)}` })
+          return refuse(req, 'unavailable')
+        }
+      }
+      const before = await repeated()
+      if (before) return before
       if (live.closed) return refuse(req, 'closed')
 
       const version = await usableVersion(req, form.id, latest, body.version as number)
@@ -97,56 +110,66 @@ export function createEndpoints(context: FormsContext): Endpoint[] {
       if (Object.keys(seen.errors).length) return refuse(req, 'invalidAnswers', seen.errors)
       const { answers, files, errors } = options.uploads ? await findFiles(context, req, form.id, version.definition, seen.answers) : { answers: seen.answers, files: [], errors: undefined }
       // The other copy of the same request may have used the files a moment ago.
-      if (errors) return (await alreadySaved()) ? accept(req) : refuse(req, 'invalidAnswers', errors)
+      if (errors) return await repeated() ?? refuse(req, 'invalidAnswers', errors)
 
       // Last, because most services accept a token only once.
       const refused = await check({ req, form, answers, token: typeof body.token === 'string' ? body.token : undefined, sending: 'response' })
       if (refused) return refuse(req, refused)
 
       const locale = toLocale(body.locale)
-      let planned: (number | string)[]
+      const fileQuestions = new Set(version.definition.pages.flatMap(({ questions }) => questions).filter(({ type }) => type === 'file').map(({ id }) => id))
+      const todo: Todo = { files, followUps: planFollowUps(version.followUps, seen) }
+      let ready: (number | string)[] | undefined
       let created: number | string | undefined
       // The response and what has to happen next are stored together, where the database has transactions.
       const own = await initTransaction(req)
       try {
         const texts = options.responses?.encrypt ? [] : readAnswers(version.definition, answers, types, locale).filter(({ answer }) => typeof answer !== 'boolean').map(({ text }) => text)
+        const pending = todo.files.length + todo.followUps.length > 0
         const response = await payload.create({
           collection: slugs.responses, depth: 0,
           data: {
-            form: form.id, version: version.id, answers, key, locale, status: 'new',
+            form: form.id, version: version.id, answers, key, digest, locale, status: 'new', ...(pending && { pending, todo }),
             ...(texts.length > 0 && { summary: texts.slice(0, 2).join(', ').replace(/\s+/g, ' ').slice(0, 120), search: texts.join('\n').slice(0, 20_000) }),
           } as never,
           // Nobody may create responses directly. This is the checked way in.
           overrideAccess: true, req,
         })
         created = (response as { id: number | string }).id
-        await attachFiles(context, req, created, files)
-        planned = await planFollowUps(context, req, { form: form.id, response: created, followUps: version.followUps, seen })
+        ready = await complete(context, payload, { id: created, form: form.id, pending, todo }, own ? req : undefined)
+        if (!ready) {
+          // Someone sent the same file with other answers a moment ago.
+          if (own) await killTransaction(req)
+          else await takeBack(context, payload, created)
+          return refuse(req, 'invalidAnswers', Object.fromEntries(Object.keys(answers).filter((id) => fileQuestions.has(id)).map((id) => [id, { code: 'fileMissing' }])))
+        }
         if (own) await commitTransaction(req)
       } catch (error) {
         if (own) await killTransaction(req)
-        // Without transactions, a response whose follow-ups are missing would look complete. The visitor can send it again.
-        else if (created !== undefined) await undo(req, created, files)
-        // Two copies arrived together: the unique index let one through.
-        if (await alreadySaved()) return accept(req)
         payload.logger.error({ msg: `[payload-forms] could not save a response to form ${form.id}: ${safeMessage(error)}` })
-        return refuse(req, 'unavailable')
+        // Two copies arrived together, and the unique index let one through. A response of this request that is
+        // incomplete stays: sending it again completes it, and so does `runFormTasks`.
+        return (created === undefined && await repeated().catch(() => undefined)) || refuse(req, 'unavailable')
       }
-
-      const work = async () => {
-        for (const id of planned) await deliver(context, payload, id)
-        // Sites without a cron job still get their retries and deletions this way.
-        await deliverDue(context, payload, 5)
-        if (live.latest.keepDays) await deleteExpired(context, payload, form.id)
-        await deleteAbandonedFiles(context, payload)
-      }
-      const quietly = () => work().catch((error: unknown) => payload.logger.error({ msg: `[payload-forms] follow-ups stopped: ${safeMessage(error)}` }))
-      if (planned.length || live.latest.keepDays || options.uploads) {
-        if (options.followUps?.background) options.followUps.background(quietly)
-        else await Promise.race([quietly(), new Promise((done) => setTimeout(done, 5000).unref())])
-      }
+      await followUp(payload, live, ready)
       return accept(req)
     },
+  }
+
+  /** Everything after a response is stored. The visitor waits for it only briefly. */
+  async function followUp(payload: Payload, { form, latest: { keepDays } }: NonNullable<FormLookup>, ready: (number | string)[]) {
+    if (!ready.length && !keepDays && !options.uploads) return
+    const work = async () => {
+      for (const id of ready) await deliver(context, payload, id)
+      // Sites without a cron job still get their retries and deletions this way.
+      await completeStarted(context, payload)
+      await deliverDue(context, payload, 5)
+      if (keepDays) await deleteExpired(context, payload, form.id)
+      await deleteAbandonedFiles(context, payload)
+    }
+    const quietly = () => work().catch((error: unknown) => payload.logger.error({ msg: `[payload-forms] follow-ups stopped: ${safeMessage(error)}` }))
+    if (options.followUps?.background) options.followUps.background(quietly)
+    else await Promise.race([quietly(), new Promise((done) => setTimeout(done, 5000).unref())])
   }
 
   /** Asks the site's own spam check. */

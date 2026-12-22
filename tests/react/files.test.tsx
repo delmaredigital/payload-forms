@@ -52,10 +52,10 @@ it('waits for a file that is still on its way, and drops one that was cut off', 
   const second = render(<PayloadForm form={form()} send={send} upload={async () => ({ file: 'kept' })} />)
   await user.upload(input(), pdf('Kept.pdf'))
   await screen.findByText('Kept.pdf')
-  await waitFor(() => expect(sessionStorage.getItem('payload-forms:7')).toContain('kept'))
+  await waitFor(() => expect(sessionStorage.getItem('payload-forms:/api/forms/7')).toContain('kept'))
   second.unmount()
-  const stored = sessionStorage.getItem('payload-forms:7')!
-  sessionStorage.setItem('payload-forms:7', stored.replace('"id":"kept"', '"pending":"gone"'))
+  const stored = sessionStorage.getItem('payload-forms:/api/forms/7')!
+  sessionStorage.setItem('payload-forms:/api/forms/7', stored.replace('"id":"kept"', '"pending":"gone"'))
   render(<PayloadForm form={form()} send={send} />)
   await waitFor(() => expect(input()).toBeTruthy())
   expect(screen.queryByText('Kept.pdf')).toBeNull()
@@ -80,4 +80,31 @@ it('has no accessibility problems', async () => {
   await screen.findByText('One.pdf')
   const { violations } = await axe.run(document.body, { rules: { 'color-contrast': { enabled: false }, region: { enabled: false } } })
   expect(violations.map(({ id, nodes }) => `${id}: ${nodes[0]!.html}`)).toEqual([])
+})
+
+it('takes over a newer form when a file is refused, so the visitor can go on', async () => {
+  const calls: string[] = []
+  vi.stubGlobal('fetch', async (url: string) => {
+    calls.push(url)
+    if (url.endsWith('/live')) return Response.json({ ...form(), version: 4 })
+    return url.includes('version=3') ? Response.json({ ok: false, error: 'formChanged' }, { status: 409 }) : Response.json({ ok: true, file: 'new' })
+  })
+  const send = vi.fn(async (_: SendBody): Promise<SendResult> => ({ ok: true }))
+  render(<PayloadForm form={form()} send={send} />)
+  await user.upload(input(), pdf('One.pdf'))
+  await waitFor(() => expect(screen.getByRole('status', { name: '' }).textContent).toBe('One.pdf: Ready'))
+  expect(calls).toHaveLength(3)
+  await user.click(button('Send'))
+  await screen.findByText('Thank you')
+  expect(send.mock.calls[0]![0]).toMatchObject({ version: 4, answers: { cv: [{ id: 'new' }] } })
+})
+
+it('stops asking to wait once the file has arrived', async () => {
+  let finish = (_: { file: string }) => {}
+  render(<PayloadForm form={form()} upload={() => new Promise((done) => { finish = done })} />)
+  await user.upload(input(), pdf('Slow.pdf'))
+  await user.click(button('Send'))
+  expect(await screen.findByText(/Wait until/)).toBeTruthy()
+  finish({ file: 'late' })
+  await waitFor(() => expect(screen.queryByText(/Wait until/)).toBeNull())
 })

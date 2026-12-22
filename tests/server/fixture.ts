@@ -20,7 +20,7 @@ export const relabeled = (label: string): FormDefinition => {
 }
 
 /** SQLite, or Postgres when `POSTGRES_URL` is set (see scripts/test-postgres.sh). Always a new, empty database. */
-async function database() {
+async function database(connections?: number) {
   const server = process.env.POSTGRES_URL
   // A file, not memory: parallel requests then behave as they would on a real site.
   if (!server) return sqliteAdapter({ client: { url: `file:${join(mkdtempSync(join(tmpdir(), 'payload-forms-')), 'test.db')}` } })
@@ -30,7 +30,7 @@ async function database() {
   await client.connect()
   await client.query(`create database ${name}`)
   await client.end()
-  return postgresAdapter({ pool: { connectionString: `${server}/${name}` } })
+  return postgresAdapter({ pool: { connectionString: `${server}/${name}`, ...(connections && { max: connections }) } })
 }
 
 // Payload creates tables once per schema and process. Each site here has its own database.
@@ -53,13 +53,13 @@ export interface Site {
 
 export const key = () => `key-${String(++count).padStart(16, '0')}`
 
-export async function createSite(options: FormsPluginOptions = {}): Promise<Site> {
+export async function createSite(options: FormsPluginOptions = {}, { connections }: { connections?: number } = {}): Promise<Site> {
   const config = await buildConfig({
     secret: 'forms-test-secret',
     telemetry: false,
     typescript: { autoGenerate: false },
     logger: { options: { level: 'silent' } },
-    db: await database(),
+    db: await database(connections),
     admin: { user: 'users' },
     collections: [
       { slug: 'users', auth: true, fields: [] },

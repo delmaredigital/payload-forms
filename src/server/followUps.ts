@@ -1,16 +1,19 @@
+import { randomUUID } from 'node:crypto'
 import { commitTransaction, initTransaction, killTransaction, type Payload, type PayloadRequest } from 'payload'
 import { isRecord, readAnswers, ruleHolds, writeEmail, type AnsweredQuestion, type Answers, type Evaluation, type FileAnswer, type FollowUp, type FormDefinition } from '../core/index.js'
 import { own } from '../core/util.js'
 import type { FormAction } from './actions.js'
 import { isEncrypted } from './encrypt.js'
 import { latestVersion, type VersionDoc } from './live.js'
-import { claim, CLAIM_MINUTES } from './locks.js'
 import { PlainError, withoutAnswers } from './log.js'
 import type { FormsContext } from './options.js'
+import { updateIf } from './updateIf.js'
 
 type Id = number | string
 export interface DeliveryDoc {
   id: Id
+  /** Stays the same for every try, and is never used for another delivery. */
+  key: string
   form: Id
   response: Id
   /** What to do, copied when the response came in, so a later change to the form can't alter it. */
@@ -24,24 +27,37 @@ export interface DeliveryDoc {
 
 /** Minutes until the next try. After the last one, someone has to press "Try again". */
 const WAIT = [1, 5, 30, 120, 720]
+/** While a delivery is being worked on, no other server picks it up. */
+const CLAIM_MINUTES = 10
 const inMinutes = (minutes: number) => new Date(Date.now() + minutes * 60_000).toISOString()
 
-/** Writes down what has to happen for a response. Call it in the transaction that stores the response. */
-export async function planFollowUps({ slugs }: FormsContext, req: PayloadRequest, args: { form: Id; response: Id; followUps: unknown; seen: Evaluation }): Promise<Id[]> {
-  const followUps = (Array.isArray(args.followUps) ? args.followUps : []) as FollowUp[]
-  const ids: Id[] = []
-  for (const followUp of followUps) {
-    if (!isRecord(followUp) || !ruleHolds(followUp.when, args.seen)) continue
+export interface PlannedFollowUp { key: string; followUp: FollowUp }
+/** What has to happen for a response. */
+export function planFollowUps(input: unknown, seen: Evaluation): PlannedFollowUp[] {
+  return ((Array.isArray(input) ? input : []) as FollowUp[]).filter((followUp) => {
+    if (!isRecord(followUp) || !ruleHolds(followUp.when, seen)) return false
     // Someone who left their address empty can't get an email.
-    if (followUp.type === 'email' && 'question' in followUp.to && args.seen.answers[followUp.to.question] === undefined) continue
-    const doc = await req.payload.create({
-      collection: slugs.deliveries, depth: 0, req,
-      data: { form: args.form, response: args.response, followUp, status: 'waiting', attempts: 0, tries: 0, nextAttemptAt: inMinutes(2) } as never,
+    return !(followUp.type === 'email' && 'question' in followUp.to && seen.answers[followUp.to.question] === undefined)
+  }).map((followUp) => ({ key: randomUUID(), followUp }))
+}
+
+/** Writes the plan down, and may be repeated. Returns the ids of the deliveries. */
+export async function writeFollowUps({ slugs }: FormsContext, payload: Payload, { form, response, planned }: { form: Id; response: Id; planned: PlannedFollowUp[] }, req?: PayloadRequest): Promise<Id[]> {
+  // Nobody may write deliveries directly.
+  const full = { collection: slugs.deliveries, depth: 0, overrideAccess: true, req } as const
+  const ids: Id[] = []
+  for (const { key, followUp } of planned) {
+    const existing = async () => ((await payload.find({ ...full, where: { key: { equals: key } }, limit: 1, pagination: false })).docs[0] as { id: Id } | undefined)?.id
+    ids.push(await existing() ?? await payload.create({
+      ...full,
       // Tried right after the reply. Only if that never happens do others pick it up.
-      // Nobody may create deliveries directly.
-      overrideAccess: true,
-    })
-    ids.push((doc as { id: Id }).id)
+      data: { key, form, response, followUp, status: 'waiting', attempts: 0, tries: 0, nextAttemptAt: inMinutes(2) } as never,
+    }).then((doc) => (doc as { id: Id }).id, async (error: unknown) => {
+      // Two requests can write the same plan. The key lets one through.
+      const id = req ? undefined : await existing()
+      if (id === undefined) throw error
+      return id
+    }))
   }
   return ids
 }
@@ -49,29 +65,29 @@ export async function planFollowUps({ slugs }: FormsContext, req: PayloadRequest
 /** Does what a delivery says, and writes down how it went. Never throws. */
 export async function deliver(context: FormsContext, payload: Payload, id: Id, { again = false }: { /** Someone asked for it, also after it had failed for good. */ again?: boolean } = {}): Promise<DeliveryDoc['status'] | undefined> {
   const { slugs } = context
-  // Deliveries run without a signed-in user. Everything here is limited to this one delivery.
-  const full = { depth: 0, overrideAccess: true } as const
-  const update = (data: Partial<DeliveryDoc> & Record<string, unknown>, req?: PayloadRequest) => payload.update({ collection: slugs.deliveries, id, data: data as never, ...full, ...(req && { req }) })
   let attempt = 0
   let turn: number | undefined
   const typed: string[] = []
-  const read = async () => (await payload.findByID({ collection: slugs.deliveries, id, disableErrors: true, ...full })) as unknown as DeliveryDoc | null
-  const mine = async () => (await read())?.tries === turn
+  /** Writes only as long as nobody else took over, which can happen when this try is stuck for very long. */
+  const write = (data: Partial<DeliveryDoc> & Record<string, unknown>, req?: PayloadRequest) =>
+    updateIf(payload, slugs.deliveries, { and: [{ id: { equals: id } }, { tries: { equals: turn } }] }, data, req)
   try {
-    const delivery = await read()
+    // Deliveries run without a signed-in user. Everything here is limited to this one delivery.
+    const delivery = (await payload.findByID({ collection: slugs.deliveries, id, disableErrors: true, depth: 0, overrideAccess: true })) as unknown as DeliveryDoc | null
     if (!delivery || delivery.status === 'sent' || (delivery.status === 'failed' && !again)) return delivery?.status
     if (delivery.status === 'sending' && Date.parse(delivery.nextAttemptAt ?? '') > Date.now()) return 'sending'
-    if (!again && delivery.attempts > WAIT.length) {
-      // It never got as far as failing, for example because the server ran out of memory each time.
-      await update({ status: 'failed', error: 'It stopped halfway every time.', nextAttemptAt: null })
-      return 'failed'
-    }
-    const next = (delivery.tries ?? 0) + 1
-    // Another server may have read the same state. Each try can be claimed once.
-    if (!(await claim(payload, slugs.locks, `delivery:${id}:${next}`))) return 'sending'
+    // Whether it never got as far as failing, for example because the server ran out of memory each time.
+    const hopeless = !again && delivery.attempts > WAIT.length
+    const next = delivery.tries + 1
+    const now = again ? 1 : delivery.attempts + 1
+    // Another server may have read the same state. Only one gets this turn.
+    const claimed = await updateIf(payload, slugs.deliveries, { and: [{ id: { equals: id } }, { tries: { equals: delivery.tries } }, { status: { equals: delivery.status } }] }, hopeless
+      ? { status: 'failed', error: 'It stopped halfway every time.', nextAttemptAt: null, tries: next }
+      : { status: 'sending', attempts: now, tries: next, nextAttemptAt: inMinutes(CLAIM_MINUTES) })
+    if (!claimed) return 'sending'
+    if (hopeless) return 'failed'
     turn = next
-    attempt = again ? 1 : delivery.attempts + 1
-    await update({ status: 'sending', attempts: attempt, tries: turn, nextAttemptAt: inMinutes(CLAIM_MINUTES) })
+    attempt = now
 
     const { followUp } = delivery
     const action = followUp.type === 'action' ? context.options.followUps?.actions?.find(({ name }) => name === followUp.action) : undefined
@@ -79,29 +95,35 @@ export async function deliver(context: FormsContext, payload: Payload, id: Id, {
     const req = { payload, context: {}, headers: new Headers(), query: {}, user: null } as unknown as PayloadRequest
     const transaction = Boolean(action?.transaction) && await initTransaction(req)
     try {
+      // Also reserves the delivery: whoever wants to take over has to wait for the end of this transaction, and then sees that it's done.
+      if (transaction && !(await write({ nextAttemptAt: inMinutes(CLAIM_MINUTES) }, req))) {
+        await killTransaction(req)
+        return
+      }
       const result = await run(context, payload, delivery, { attempt, typed, action, req })
-      if (transaction || await mine()) await update({ status: 'sent', error: null, nextAttemptAt: null, finishedAt: new Date().toISOString(), record: result?.record ?? null }, transaction ? req : undefined)
+      const mine = await write({ status: 'sent', error: null, nextAttemptAt: null, finishedAt: new Date().toISOString(), record: result?.record ?? null }, transaction ? req : undefined)
       if (transaction) await commitTransaction(req)
+      return mine ? 'sent' : undefined
     } catch (error) {
       if (transaction) await killTransaction(req)
       throw error
     }
-    return 'sent'
   } catch (error) {
-    // Nothing was tried, or someone else took over after this try ran too long.
-    if (turn === undefined || !(await mine().catch(() => false))) return
+    if (turn === undefined) return
     const wait = WAIT[attempt - 1]
     const message = withoutAnswers(error, typed, Boolean(context.options.responses?.encrypt))
     payload.logger.error({ msg: `[payload-forms] follow-up ${id} did not work (try ${attempt}): ${message}` })
     const status = wait === undefined ? 'failed' : 'waiting'
-    await update({ status, error: message.slice(0, 500), nextAttemptAt: wait === undefined ? null : inMinutes(wait) }).catch(() => { /* The claim runs out by itself. */ })
-    return status
+    // If even this fails, the turn runs out by itself.
+    const mine = await write({ status, error: message.slice(0, 500), nextAttemptAt: wait === undefined ? null : inMinutes(wait) }).catch(() => false)
+    return mine ? status : undefined
   }
 }
 
-async function run(context: FormsContext, payload: Payload, { id, form: formId, response: responseId, followUp }: DeliveryDoc, { attempt, typed, action, req }: { attempt: number; typed: string[]; action: FormAction | undefined; req: PayloadRequest }) {
+async function run(context: FormsContext, payload: Payload, { key, form: formId, response: responseId, followUp }: DeliveryDoc, { attempt, typed, action, req }: { attempt: number; typed: string[]; action: FormAction | undefined; req: PayloadRequest }) {
   const { slugs, types, options } = context
-  const full = { depth: 0, overrideAccess: true } as const
+  // In the transaction, if there is one: another connection may not be free.
+  const full = { depth: 0, overrideAccess: true, req } as const
   const response = (await payload.findByID({ collection: slugs.responses, id: responseId, ...full })) as unknown as { id: Id; createdAt: string; version: Id; answers: Answers; locale?: string | null }
   const [version, form] = await Promise.all([
     payload.findByID({ collection: slugs.versions, id: response.version, ...full }) as unknown as Promise<{ definition: FormDefinition }>,
@@ -130,7 +152,7 @@ async function run(context: FormsContext, payload: Payload, { id, form: formId, 
     return source ? [[name, plainValue(source, version.definition, locale)]] : []
   }))
   return action.run({
-    payload, req, form: { id: form.id, title: form.title }, inputs, delivery: { id, attempt },
+    payload, req, form: { id: form.id, title: form.title }, inputs, delivery: { id: key, attempt },
     response: { id: response.id, createdAt: response.createdAt, locale, answers, questions },
   })
 
@@ -165,13 +187,21 @@ export async function deleteExpired(context: FormsContext, payload: Payload, onl
     where: { and: [{ keepDays: { greater_than: 0 } }, { form: { exists: true } }, ...(only === undefined ? [] : [{ form: { equals: only } }])] },
   })
   let deleted = 0
-  for (const { id: version, form: id, keepDays } of docs as unknown as (VersionDoc & { form: Id; keepDays: number })[]) {
-    if ((await latestVersion(context, payload, id))?.id !== version) continue
-    const result = await payload.delete({
-      collection: slugs.responses, depth: 0, overrideAccess: true,
-      where: { and: [{ form: { equals: id } }, { createdAt: { less_than: new Date(Date.now() - keepDays * 86_400_000).toISOString() } }] },
-    })
-    deleted += result.docs.length
+  for (const { id: version, form: id } of docs as unknown as (VersionDoc & { form: Id })[]) {
+    for (;;) {
+      // Asked again for each batch: someone may just have published that responses are kept.
+      const latest = await latestVersion(context, payload, id)
+      if (latest?.id !== version || !latest.keepDays) break
+      const old = await payload.find({
+        collection: slugs.responses, depth: 0, limit: 50, pagination: false, select: {}, overrideAccess: true,
+        where: { and: [{ form: { equals: id } }, { createdAt: { less_than: new Date(Date.now() - latest.keepDays * 86_400_000).toISOString() } }] },
+      })
+      if (!old.docs.length) break
+      const result = await payload.delete({ collection: slugs.responses, depth: 0, overrideAccess: true, where: { id: { in: old.docs.map((doc) => (doc as { id: Id }).id) } } })
+      deleted += result.docs.length
+      // What can't be deleted now would come back forever.
+      if (result.errors.length) break
+    }
   }
   return deleted
 }

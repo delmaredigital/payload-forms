@@ -61,7 +61,7 @@ const SEND_ERRORS: Record<string, string> = {
   tooManyRequests: 'sendTooMany', verificationFailed: 'sendRefused', notAllowed: 'sendNotAllowed', tooLarge: 'sendTooLarge', formChanged: 'formUpdated',
 }
 /** Codes a visitor can do something about. Everything else is "try again". */
-const FILE_ERRORS: Record<string, string> = { tooManyRequests: 'fileTooOften' }
+const FILE_ERRORS: Record<string, string> = { tooManyRequests: 'fileTooOften', formChanged: 'formChanged' }
 async function sendFile(url: string, version: number, file: File, question: string, token?: string): ReturnType<UploadFile> {
   const query = new URLSearchParams({ version: String(version), question, ending: fileEnding(file.name) })
   const response = await fetch(`${url}?${query}`, { method: 'POST', headers: { 'Content-Type': 'application/octet-stream', ...(token && { 'X-Form-Token': token }) }, body: file })
@@ -96,10 +96,26 @@ function LiveForm(props: PayloadFormProps) {
     upload: upload ?? (async (file, question) => {
       const token = fileTokens.current.catch(() => {}).then(() => tokenFor.current?.('file'))
       fileTokens.current = token
-      return sendFile(`${serverURL}${path}/${live.id}/files`, live.version, file, question.id, await token)
+      const sendTo = async (version: number) => sendFile(`${serverURL}${path}/${live.id}/files`, version, file, question.id, await token)
+      const result = await sendTo(live.version)
+      if (!('error' in result) || result.error.code !== 'formChanged') return result
+      // The form is too old to be sent at all. Take over the new one, or the visitor could never go on.
+      const next = await load.current()
+      if (!next) { go('closed'); return { error: { code: 'fileFailed' } } }
+      const again = await sendTo(next.version)
+      return 'error' in again && again.error.code === 'formChanged' ? { error: { code: 'fileFailed' } } : again
     }),
   }), [locale, fallbackLocale, messages, types, components, serverURL, path, live, upload])
   const { texts } = context
+  /** Loads the form as it is now. */
+  const load = useRef<() => Promise<FormToShow | undefined>>(async () => undefined)
+  load.current = async () => {
+    const response = await fetch(`${serverURL}${path}/${form.id}/live`, { cache: 'no-store' })
+    if (!response.ok) return
+    const next = (await response.json()) as FormToShow
+    setUpdated(next)
+    return next
+  }
 
   const [values, setValues] = useState<Answers>({})
   /** Newer than `values` while several changes arrive before the next render. */
@@ -109,6 +125,7 @@ function LiveForm(props: PayloadFormProps) {
   const [errors, setErrors] = useState<Record<string, AnswerError>>({})
   const [notice, setNotice] = useState('')
   const [sending, setSending] = useState(false)
+  const busy = useRef(false)
   const key = useRef('')
   /** The answers the key was used for. */
   const sentAs = useRef('')
@@ -123,7 +140,7 @@ function LiveForm(props: PayloadFormProps) {
   const step = steps[index]
   const isLast = index >= steps.length - 1
 
-  const storageKey = `payload-forms:${form.id}`
+  const storageKey = `payload-forms:${serverURL}${path}/${form.id}`
   const store = useCallback((next?: Answers) => {
     if (!remember) return
     // Private windows and full storage throw. The form works without it.
@@ -172,12 +189,15 @@ function LiveForm(props: PayloadFormProps) {
     focusNext.current = 'step'
   }
   const answer = (id: string, value: unknown) => {
+    // What is on its way can't be changed anymore, and a change would be lost when it arrives.
+    if (busy.current) return
     const now = typeof value === 'function' ? (value as (current: unknown) => unknown)(newest.current[id]) : value
     const next = { ...newest.current, [id]: now }
     if (now === undefined || now === '') delete next[id]
     change(next)
     store(next)
-    if (errors[id]) setErrors(({ [id]: _, ...rest }) => rest)
+    // Not from this render: a file can arrive long after the error came up.
+    setErrors((all) => { if (!all[id]) return all; const { [id]: _, ...rest } = all; return rest })
   }
   const showErrors = (found: Record<string, AnswerError>, form = steps) => {
     setErrors(found)
@@ -193,11 +213,9 @@ function LiveForm(props: PayloadFormProps) {
   }
   /** Takes over a change that was published in the meantime. Answers stay, by question id. */
   const refresh = async (): Promise<boolean> => {
-    const response = await fetch(`${serverURL}${path}/${form.id}/live`, { cache: 'no-store' })
-    if (!response.ok) return false
-    const next = (await response.json()) as FormToShow
-    setUpdated(next)
-    const evaluation = evaluateForm(next.definition, values, types)
+    const next = await load.current()
+    if (!next) return false
+    const evaluation = evaluateForm(next.definition, newest.current, types)
     showErrors(evaluation.errors, getSteps(next.definition, evaluation))
     return true
   }
@@ -205,6 +223,8 @@ function LiveForm(props: PayloadFormProps) {
   const submit = async () => {
     if (Object.keys(seen.errors).length && showErrors(seen.errors)) return
     setSending(true)
+    busy.current = true
+    const focused = document.activeElement as HTMLElement | null
     setNotice('')
     // As typed: the server reads them itself, and a question type may turn what it reads into something else.
     const answers = Object.fromEntries(Object.keys(seen.answers).map((id) => [id, values[id]]))
@@ -237,12 +257,15 @@ function LiveForm(props: PayloadFormProps) {
       setNotice(texts(navigator.onLine === false ? 'sendOffline' : 'sendFailed'))
     } finally {
       setSending(false)
+      busy.current = false
+      // The questions can't be used while sending, which takes the focus away.
+      if (!focusNext.current) requestAnimationFrame(() => { if (document.activeElement === document.body && focused?.isConnected) focused.focus() })
     }
   }
 
   const advance = (event: FormEvent) => {
     event.preventDefault()
-    if (sending || !step) return
+    if (busy.current || !step) return
     const found = Object.fromEntries(step.questions.flatMap(({ id }) => (seen.errors[id] ? [[id, seen.errors[id]]] : [])))
     if (Object.keys(found).length) return void showErrors(found)
     setErrors({})
@@ -274,14 +297,14 @@ function LiveForm(props: PayloadFormProps) {
   return (
     <Frame {...frame} look={step.page} progress={{ step: index + 1, total: steps.length }}>
       <form noValidate onSubmit={advance}>
-        <div key={`${step.page.id}:${index}`} className="pf__step" ref={stepRef} tabIndex={-1}>
+        <div key={`${step.page.id}:${index}`} className="pf__step" ref={stepRef} tabIndex={-1} inert={sending}>
           <StepView step={step} opensPage={steps[index - 1]?.page !== step.page} display={definition.design?.display} values={values} errors={errors} onAnswer={answer} context={context} />
         </div>
         {/* People never see or reach this. Bots that fill in every field give themselves away. */}
         <div className="pf__trap" aria-hidden="true"><label>Leave this empty<input ref={trapRef} type="text" name="pf-extra" tabIndex={-1} autoComplete="off" /></label></div>
         {notice && <div className="pf__notice" role="alert">{notice}</div>}
         <div className="pf__actions">
-          {(index > 0 || welcome) && <button type="button" className="pf__button pf__button--quiet" onClick={() => go(index > 0 ? index - 1 : 'welcome')}>{texts('back')}</button>}
+          {(index > 0 || welcome) && <button type="button" className="pf__button pf__button--quiet" aria-disabled={sending || undefined} onClick={() => sending || go(index > 0 ? index - 1 : 'welcome')}>{texts('back')}</button>}
           <button type="submit" className="pf__button" aria-disabled={sending || undefined}>{sending ? texts('sending') : isLast ? read(definition.submitLabel, texts('submit')) : texts('next')}</button>
         </div>
       </form>

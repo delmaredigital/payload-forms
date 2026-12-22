@@ -62,10 +62,7 @@ export function useAutosave(save: (draft: Draft) => Promise<'ok' | 'failed' | 'c
   const latest = useRef(save)
   latest.current = save
 
-  /** Saves what is waiting right now. Resolves to false when it could not. */
-  const flush = useCallback((): Promise<boolean> => {
-    clearTimeout(timer.current)
-    if (held.current) return held.current.then(() => flush())
+  const drain = useCallback((): Promise<boolean> => {
     // Otherwise the work below would be over before it is remembered as running, and stay remembered.
     if (!running.current && !pending.current) return Promise.resolve(true)
     running.current ??= (async () => {
@@ -89,18 +86,25 @@ export function useAutosave(save: (draft: Draft) => Promise<'ok' | 'failed' | 'c
     })()
     return running.current
   }, [])
+  /** Saves what is waiting right now. Resolves to false when it could not. */
+  const flush = useCallback((): Promise<boolean> => {
+    clearTimeout(timer.current)
+    return held.current ? held.current.then(() => flush()) : drain()
+  }, [drain])
   const schedule = useCallback((draft: Draft) => {
     pending.current = draft
     setState((state) => (state === 'conflict' ? state : 'waiting'))
     clearTimeout(timer.current)
     timer.current = setTimeout(() => void flush(), delay)
   }, [flush, delay])
-  /** Saves what is waiting and then does something else, such as publishing. Changes made meanwhile are saved after it. */
-  const exclusive = useCallback(async <T,>(task: () => Promise<T>): Promise<T | undefined> => {
-    if (!(await flush())) return
-    const work = task()
+  /** Saves what is waiting and then does something else, such as publishing. One at a time; changes made meanwhile are saved after it. */
+  const exclusive = useCallback(<T,>(task: () => Promise<T>): Promise<T | undefined> => {
+    const work = (held.current ?? Promise.resolve()).then(async () => {
+      clearTimeout(timer.current)
+      return (await drain()) ? task() : undefined
+    })
     const over = held.current = work.then(() => {}, () => {}).then(() => { if (held.current === over) held.current = undefined })
     return work.finally(() => over)
-  }, [flush])
+  }, [drain])
   return { state, schedule, flush, exclusive, isWaiting: () => pending.current !== undefined || running.current !== undefined || held.current !== undefined }
 }

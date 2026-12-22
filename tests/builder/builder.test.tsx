@@ -129,6 +129,29 @@ describe('Builder', () => {
     expect((button('Publish changes') as HTMLButtonElement).disabled).toBe(false)
   })
 
+  it('publishes what it checked, not what is typed while it saves, and one thing after the other', async () => {
+    const calls: string[] = []
+    let finish = () => {}
+    open({
+      published: true,
+      save: async ({ title }) => { calls.push(`save ${title}`); if (calls.length === 1) await new Promise<void>((done) => { finish = done }); return { ok: true } },
+      publish: async ({ title }) => { calls.push(`publish ${title}`); await new Promise((done) => setTimeout(done, 20)); calls.push('live'); return { ok: true } },
+      unpublish: async () => { calls.push('offline'); return { ok: true } },
+    })
+    const title = screen.getByRole('textbox', { name: 'Name of the form' })
+    await user.type(title, 'B')
+    await user.click(button('Publish changes'))
+    await waitFor(() => expect(calls).toEqual(['save PetsB']))
+    await user.type(title, 'C')
+    await user.click(within(document.querySelector<HTMLElement>('.pfb-bar')!).getByRole('button', { name: 'More' }))
+    await user.click(screen.getByRole('menuitem', { name: 'Take it offline' }))
+    await user.click(within(document.querySelector('dialog')!).getByRole('button', { name: 'Take it offline', hidden: true }))
+    finish()
+    await waitFor(() => expect(calls.at(-1)).toBe('offline'))
+    // What was typed later is saved again, because publishing replaced it.
+    expect(calls).toEqual(['save PetsB', 'save PetsBC', 'publish PetsB', 'live', 'save PetsBC', 'offline'])
+  })
+
   it('goes on saving after it published without anything to save', async () => {
     const { save } = open()
     await user.click(button('Publish'))

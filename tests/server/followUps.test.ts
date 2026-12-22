@@ -156,26 +156,34 @@ describe('several servers', () => {
     expect(await deliveries(id)).toMatchObject([{ status: 'sent' }])
   })
 
-  it('take over what another one stopped halfway, but only later', async () => {
-    run = vi.fn(async () => { throw new Error('busy') })
-    const id = await send([action('custom')])
-    const [{ id: delivery, tries }] = await deliveries(id)
-    // Claimed, and then the server went away.
-    await site.payload.create({ collection: 'form-locks', data: { key: `delivery:${delivery}:${tries + 1}` }, overrideAccess: true } as never)
-    run = vi.fn(async () => {})
+  it.each(['custom', 'inside'])('take over what another one does not finish, and keep their result (%s)', async (name) => {
+    let resume = () => {}
+    run = vi.fn(async ({ delivery }) => {
+      if (delivery.attempt === 1) await new Promise<void>((done) => { resume = done })
+      return { record: { collection: 'customers', id: delivery.attempt } }
+    })
+    const { id } = await site.createForm({ followUps: [action('custom')] })
+    const first = site.submit(id, { answers: { email: 'ada@example.com' } })
+    await vi.waitFor(() => expect(run).toHaveBeenCalledOnce())
     later(5)
     await runFormTasks(site.payload)
-    expect(run).not.toHaveBeenCalled()
+    expect(run).toHaveBeenCalledOnce()
     vi.useRealTimers()
     later(11)
     await runFormTasks(site.payload)
-    expect(run).toHaveBeenCalledOnce()
-  })
+    expect(run).toHaveBeenCalledTimes(2)
+    expect(run.mock.calls[0]![0].delivery.id).toBe(run.mock.calls[1]![0].delivery.id)
+    vi.useRealTimers()
+    if (name === 'inside') run.mockRejectedValue(new Error('too late'))
+    resume()
+    await first
+    expect(await deliveries(id)).toMatchObject([{ status: 'sent', attempts: 2, record: { id: 2 } }])
+  }, 15_000)
 
   it('give up on what never gets to its end', async () => {
     const id = await send([])
     const response = (await site.payload.find({ collection: 'form-responses', where: { form: { equals: id } }, overrideAccess: true } as never)).docs[0]!.id
-    await site.payload.create({ collection: 'form-deliveries', data: { form: id, response, followUp: action('custom'), status: 'sending', attempts: 6, tries: 6, nextAttemptAt: new Date(0).toISOString() }, overrideAccess: true } as never)
+    await site.payload.create({ collection: 'form-deliveries', data: { key: 'one-that-crashes', form: id, response, followUp: action('custom'), status: 'sending', attempts: 6, tries: 6, nextAttemptAt: new Date(0).toISOString() }, overrideAccess: true } as never)
     await runFormTasks(site.payload)
     expect(run).not.toHaveBeenCalled()
     expect(await deliveries(id)).toMatchObject([{ status: 'failed', error: 'It stopped halfway every time.' }])
@@ -184,11 +192,11 @@ describe('several servers', () => {
 
 describe('when the database fails halfway', () => {
   it('does not make the same record twice', async () => {
-    const real = site.payload.update
+    const real = site.payload.db.updateOne
     let failed = false
-    const spy = vi.spyOn(site.payload, 'update').mockImplementation(((args: any) => {
+    const spy = vi.spyOn(site.payload.db, 'updateOne').mockImplementation(((args: any) => {
       if (!failed && args.data?.status === 'sent') { failed = true; throw new Error('connection lost') }
-      return real.call(site.payload, args)
+      return real.call(site.payload.db, args)
     }) as never)
     const id = await send([action('customer', { inputs: { email: 'email' } } as never)], { email: 'once@example.com' })
     spy.mockRestore()
@@ -200,7 +208,8 @@ describe('when the database fails halfway', () => {
     expect((await site.payload.count({ collection: 'customers', where: { email: { equals: 'once@example.com' } }, overrideAccess: true } as never)).totalDocs).toBe(1)
   })
 
-  it('stores no response without its follow-ups, and takes the same one again', async () => {
+  /** The first follow-up can't be written down. */
+  async function interrupted() {
     const real = site.payload.create
     let failed = false
     const spy = vi.spyOn(site.payload, 'create').mockImplementation(((args: any) => {
@@ -211,11 +220,54 @@ describe('when the database fails halfway', () => {
     const body = { key: key(), answers: { email: 'ada@example.com' } }
     expect((await site.submit(id, body)).status).toBe(503)
     spy.mockRestore()
-    expect(await site.payload.count({ collection: 'form-responses', where: { form: { equals: id } }, overrideAccess: true } as never)).toEqual({ totalDocs: 0 })
-    expect((await site.submit(id, body)).body).toEqual({ ok: true })
+    return { id, body }
+  }
+  const stored = async (id: unknown) => (await site.payload.count({ collection: 'form-responses', where: { form: { equals: id } }, overrideAccess: true } as never)).totalDocs
+
+  it('completes the response when it is sent again, even twice at once', async () => {
+    const { id, body } = await interrupted()
+    const replies = await Promise.all([site.submit(id, body), site.submit(id, body)])
+    expect(replies.map(({ body }) => body)).toEqual([{ ok: true }, { ok: true }])
+    expect(await stored(id)).toBe(1)
     expect(await deliveries(id)).toMatchObject([{ status: 'sent' }])
     expect(mail).toHaveBeenCalledOnce()
   })
+
+  it('never confirms what is then gone, and completes what nobody sends again', async () => {
+    const { id } = await interrupted()
+    // With transactions, nothing was stored.
+    const left = process.env.POSTGRES_URL ? 0 : 1
+    expect(await stored(id)).toBe(left)
+    later(3)
+    await runFormTasks(site.payload)
+    expect(await stored(id)).toBe(left)
+    expect(mail).toHaveBeenCalledTimes(left)
+  })
+
+  it('refuses other answers with a key that was already used', async () => {
+    const { id } = await site.createForm()
+    const same = key()
+    expect((await site.submit(id, { key: same, answers: { email: 'a@example.com' } })).body).toEqual({ ok: true })
+    expect(await site.submit(id, { key: same, answers: { email: 'b@example.com' } })).toMatchObject({ status: 409, body: { error: 'keyUsed' } })
+  })
+
+  it('makes a new record for a new response, also when the database uses an id again', async () => {
+    const customers = async () => (await site.payload.count({ collection: 'customers', overrideAccess: true } as never)).totalDocs
+    const before = await customers()
+    for (const name of ['first', 'second']) {
+      const id = await send([action('customer', { inputs: { email: 'email' } } as never)], { email: `${name}-${before}@example.com` })
+      const [{ response }] = await deliveries(id)
+      await site.payload.delete({ collection: 'form-responses', id: response, overrideAccess: true } as never)
+    }
+    expect(await customers()).toBe(before + 2)
+  })
+
+  it.runIf(process.env.POSTGRES_URL)('needs only one connection', async () => {
+    const small = await createSite({ submissions: { rateLimit: false }, followUps: { actions: [createRecord({ name: 'customer', label: 'x', collection: 'customers', fields: [{ name: 'email', label: 'Email' }], data: (inputs) => ({ ...inputs, password: 'made-up-password' }) })] } }, { connections: 1 })
+    const { id } = await small.createForm({ followUps: [action('customer', { inputs: { email: 'email' } } as never)] })
+    expect((await small.submit(id, { answers: { email: 'new@example.com' } })).body).toEqual({ ok: true })
+    expect((await small.payload.find({ collection: 'form-deliveries', overrideAccess: true } as never)).docs).toMatchObject([{ status: 'sent' }])
+  }, 20_000)
 })
 
 describe('publishing', () => {
@@ -299,6 +351,35 @@ describe('the inbox', () => {
 })
 
 describe('deleting', () => {
+  it('stops when someone publishes in between that responses are kept', async () => {
+    const id = await send([], undefined, { keepDays: 1 })
+    later(3 * 1440)
+    const real = site.payload.find
+    let changed = false
+    const spy = vi.spyOn(site.payload, 'find').mockImplementation((async (args: any) => {
+      const found = await real.call(site.payload, args)
+      if (!changed && args.collection === 'form-versions') { changed = true; await site.payload.update({ collection: 'forms', id, data: { keepDays: null, _status: 'published' }, overrideAccess: true } as never) }
+      return found
+    }) as never)
+    expect(await runFormTasks(site.payload)).toMatchObject({ deleted: 0 })
+    spy.mockRestore()
+    expect(changed).toBe(true)
+  })
+
+  it('removes only what belongs to it, also after another deletion was refused', async () => {
+    const own = await createSite({ submissions: { rateLimit: false } })
+    const [first, second] = [await own.createForm(), await own.createForm()]
+    expect((await own.submit(second.id, { answers: { email: 'ada@example.com' } })).body).toEqual({ ok: true })
+    const response = (await own.payload.find({ collection: 'form-responses', overrideAccess: true } as never)).docs[0]!
+    expect(response.id).toBe(first.id)
+    const user = (await own.payload.find({ collection: 'users', overrideAccess: true } as never)).docs[0]!
+    await own.payload.create({ collection: 'payload-locked-documents', data: { document: { relationTo: 'forms', value: first.id }, user: { relationTo: 'users', value: user.id } }, overrideAccess: true } as never)
+    const req = { payload: own.payload, context: {}, headers: new Headers() }
+    await expect(own.payload.delete({ collection: 'forms', id: first.id, overrideAccess: true, overrideLock: false, req } as never)).rejects.toThrow(/locked/)
+    await own.payload.delete({ collection: 'form-responses', id: response.id, overrideAccess: true, req } as never)
+    expect((await own.request('GET', `/forms/${first.id}/live`)).status).toBe(200)
+  }, 20_000)
+
   it('goes by what was published, never by a draft', async () => {
     const id = await send([email()])
     await site.payload.update({ collection: 'forms', id, draft: true, data: { keepDays: 1, _status: 'draft' }, overrideAccess: true } as never)

@@ -105,7 +105,7 @@ export interface Slugs {
   versions: string
   responses: string
   deliveries: string
-  /** Internal: lets several servers share work without doing it twice. */
+  /** Internal: keeps two people from saving the same form at the same moment. */
   locks: string
   /** Only with `uploads`. */
   files: string
