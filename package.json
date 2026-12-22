@@ -22,6 +22,10 @@
       "types": "./dist/admin/index.d.ts",
       "default": "./dist/admin/index.js"
     },
+    "./puck": {
+      "types": "./dist/puck/index.d.ts",
+      "default": "./dist/puck/index.js"
+    },
     "./templates": {
       "types": "./dist/templates/index.d.ts",
       "default": "./dist/templates/index.js"
@@ -52,6 +56,7 @@
     "@payloadcms/db-sqlite": "3.97.0",
     "@payloadcms/next": "3.97.0",
     "@payloadcms/ui": "3.97.0",
+    "@puckeditor/core": "0.24.3",
     "@testing-library/react": "^16.3.3",
     "@testing-library/user-event": "^14.6.15",
     "@types/node": "^26.6.11",

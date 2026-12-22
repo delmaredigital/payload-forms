@@ -105,7 +105,8 @@ const ADDRESS_PARTS = ['line1', 'line2', 'city', 'region', 'postalCode', 'countr
 export const builtInTypes: readonly QuestionType[] = [
   textType('shortText', LIMITS.shortText),
   textType('longText', LIMITS.longText),
-  patternType('email', 'email', 254, (value) => /^[^\s@<>(),;:"[\]\\]+@[^\s@.]+(\.[^\s@.]+)+$/.test(value) && value.indexOf('@') <= 64),
+  // The part after the @ has to be a host name and nothing more: no path, port or second address.
+  patternType('email', 'email', 254, (value) => /^[\p{L}\p{M}\p{N}.!#$%&'*+=?^_`{|}~-]{1,64}@([\p{L}\p{N}]([\p{L}\p{M}\p{N}-]{0,61}[\p{L}\p{M}\p{N}])?\.)+[\p{L}\p{N}][\p{L}\p{M}\p{N}-]{0,61}[\p{L}\p{M}\p{N}]$/u.test(value)),
   patternType('phone', 'phone', 40, (value) => /^\+?[\d(). /-]+( ?(x|ext\.?) ?\d+)?$/i.test(value) && /^\d{5,20}$/.test(value.replace(/\D/g, ''))),
   patternType('url', 'url', 2_000, (value) => /^https?:\/\/[^\s]+$/i.test(value) && URL.canParse(value)),
   {

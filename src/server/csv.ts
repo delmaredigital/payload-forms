@@ -2,11 +2,13 @@ import { answerText, isRecord, resolveText, type Answers, type FormDefinition, t
 
 /**
  * One cell. Spreadsheets run a cell that starts with = + - or @ as a formula,
- * so such text gets an apostrophe in front. Numbers and phone numbers are safe.
+ * so such text gets an apostrophe in front. In many countries they also split
+ * cells at semicolons and ignore our quotes, so the same goes for whatever
+ * follows a semicolon, tab or line break. Numbers and phone numbers are safe.
  */
 export function cell(value: string): string {
-  const safe = /^[=+\-@\t\r]/.test(value) && !/^[+-]?[\d\s().-]+$/.test(value) ? `'${value}` : value
-  return /[",\n\r;]/.test(safe) ? `"${safe.replaceAll('"', '""')}"` : safe
+  const safe = /^[+-]?[\d ().-]+$/.test(value) ? value : value.replace(/(^|[;\t\r\n])( *)(?=[=+\-@＝＋－＠])/g, "$1$2'")
+  return /[",\n\r\t;]/.test(safe) ? `"${safe.replaceAll('"', '""')}"` : safe
 }
 export const row = (cells: string[]) => `${cells.map(cell).join(',')}\r\n`
 

@@ -16,6 +16,7 @@ export const defaultTexts: Record<string, string> = {
   thanksMessage: 'We’ve got your answers.',
   closedTitle: 'This form is closed',
   closedMessage: 'It isn’t taking answers anymore.',
+  loadFailed: 'This form isn’t available right now.',
   addressLine1: 'Street address',
   addressLine2: 'Apartment, suite, etc. (optional)',
   addressCity: 'City',

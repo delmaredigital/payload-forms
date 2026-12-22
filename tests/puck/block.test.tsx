@@ -1,0 +1,46 @@
+// @vitest-environment jsdom
+import { Render, type Config } from '@puckeditor/core'
+import { cleanup, render, screen } from '@testing-library/react'
+import { renderToString } from 'react-dom/server'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { createFormBlock, FormsProvider } from '../../src/puck/index.js'
+import type { FormDefinition } from '../../src/core/index.js'
+
+// Puck looks for this as soon as it is loaded.
+vi.hoisted(() => { globalThis.ResizeObserver ??= class { observe() {} unobserve() {} disconnect() {} } })
+
+const definition: FormDefinition = { pages: [{ id: 'p', questions: [{ id: 'n', type: 'shortText', label: 'Name' }] }] }
+const live = { id: 7, version: 1, definition }
+const config: Config = { components: { Form: createFormBlock() } }
+const page = (form: unknown) => ({ root: {}, content: [{ type: 'Form', props: { id: 'x', form } }] })
+beforeEach(() => { vi.stubGlobal('fetch', vi.fn(async (url: string) => (url === '/api/forms/7/live' ? Response.json(live) : Response.json({ ok: false, error: url.includes('/8/') ? 'closed' : 'notFound' }, { status: 404 })))) })
+afterEach(() => { cleanup(); vi.unstubAllGlobals() })
+
+describe('the Puck block', () => {
+  it('fits a real Puck config and loads its form', async () => {
+    render(<Render config={config} data={page({ id: 7, title: 'x' })} />)
+    expect(await screen.findByRole('textbox', { name: 'Name' })).toBeTruthy()
+  })
+  it('shows a form from the server at once, without a request', () => {
+    const html = renderToString(<FormsProvider forms={{ 7: live }}><Render config={config} data={page({ id: 7 })} /></FormsProvider>)
+    expect(html).toContain('Name')
+    expect(fetch).not.toHaveBeenCalled()
+  })
+  it('explains itself when a form is closed or gone, and survives broken page data', async () => {
+    render(<Render config={config} data={page({ id: 8 })} />)
+    expect(await screen.findByText('This form is closed')).toBeTruthy()
+    cleanup()
+    render(<Render config={config} data={page({ id: 'a/b?c' })} />)
+    expect(await screen.findByText('This form isn’t available right now.')).toBeTruthy()
+    expect(fetch).toHaveBeenLastCalledWith('/api/forms/a%2Fb%3Fc/live', expect.anything())
+    cleanup()
+    for (const broken of [null, undefined, 'x', 4, [], { id: {} }]) { render(<Render config={config} data={page(broken)} />); cleanup() }
+  })
+  it('keeps only which form it is', async () => {
+    const { form } = createFormBlock().fields
+    vi.mocked(fetch).mockResolvedValue(Response.json({ docs: [{ id: 7, title: 'Sign up', definition, followUps: ['secret'] }] }))
+    const [doc] = await form.fetchList({ query: 'sign' })
+    expect(form.mapProp(doc!)).toEqual({ id: 7, title: 'Sign up' })
+    expect(new URL(vi.mocked(fetch).mock.lastCall![0] as string, 'http://x').searchParams.get('where[and][1][title][like]')).toBe('sign')
+  })
+})

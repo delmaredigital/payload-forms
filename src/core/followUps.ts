@@ -126,17 +126,31 @@ export const answerText = (question: Question, answer: unknown, types: QuestionT
 const escapeHtml = (text: string) => text.replace(/[&<>"']/g, (char) => `&#${char.charCodeAt(0)};`)
 const LINK = /\[([^\]\n]+)\]\((https?:\/\/[^\s)]+|mailto:[^\s)]+)\)/g
 
+/**
+ * Anything a mail program might turn into a link: addresses with or without
+ * "https", in any script, numeric ones, and look-alike dots.
+ */
+export const mayBecomeLink = (text: string): boolean => {
+  const plain = text.normalize('NFKC').replace(/[\u3002\uFF61]/g, '.').replace(/\p{Cf}/gu, '')
+  return /:\/\/|www\.|[\p{L}\p{M}\p{N}-]\.\p{L}[\p{L}\p{M}\p{N}-]|\d{1,3}(\.\d{1,3}){3}|\[[\da-f.]*:[\da-f:.]*\]/iu.test(plain)
+}
+
 export interface EmailContent { subject: string; text: string; html: string }
 
 /**
  * Writes the email. The editor's own formatting is applied first and answers are
  * put in afterwards as plain text, so nothing a visitor types becomes markup.
  *
- * `toVisitor` leaves out typed answers that contain a link: anybody can enter
- * someone else's address, and the site must not send that person a stranger's link.
+ * `toVisitor` leaves out typed answers that contain a link or another email
+ * address: anybody can enter someone else's address, and the site must not send
+ * that person a stranger's link.
  */
 export function writeEmail(followUp: EmailFollowUp, answered: readonly AnsweredQuestion[], { locale, toVisitor }: { locale?: string; toVisitor?: boolean } = {}): EmailContent {
-  const safe = ({ type, text }: AnsweredQuestion) => (toVisitor && !['radio', 'dropdown', 'checkboxes'].includes(type) && /:\/\/|www\.|\b[\w-]+\.[a-z]{2,}(\/|\b)/i.test(type === 'email' ? '' : text) ? '…' : text)
+  const recipient = 'question' in followUp.to ? followUp.to.question : undefined
+  const safe = ({ id, type, text }: AnsweredQuestion) => {
+    const known = ['radio', 'dropdown', 'checkboxes'].includes(type) || (id === recipient && isEmail(text))
+    return toVisitor && !known && mayBecomeLink(text) ? '…' : text
+  }
   const byId = new Map(answered.map((item) => [item.id, safe(item)]))
   const fill = (text: string, all: string, wrap: (value: string) => string) => text.replace(PLACEHOLDER, (_, id: string) => (id === 'answers' ? all : wrap(byId.get(id) ?? '')))
   const message = resolveText(followUp.message, locale)

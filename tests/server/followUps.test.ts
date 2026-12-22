@@ -63,6 +63,15 @@ describe('emails', () => {
     expect(sent.html).toContain('You wrote … to victim@example.com. <a href="https://example.com">Our site</a>')
   })
 
+  it('writes no answers into the log or the error it keeps', async () => {
+    const log = vi.spyOn(site.payload.logger, 'error').mockImplementation(() => {})
+    mail.mockRejectedValueOnce(new Error('550 mailbox <victim@example.com> unavailable, said "A private matter"'))
+    const id = await send([email()], { email: 'victim@example.com', diet: 'other', detail: 'A private matter' })
+    expect((await deliveries(id))[0].error).toBe('Error: 550 mailbox <…> unavailable, said "…"')
+    expect(JSON.stringify(log.mock.calls)).not.toMatch(/victim|private matter/)
+    log.mockRestore()
+  })
+
   it('follows its rule', async () => {
     const when = { match: 'all' as const, conditions: [{ question: 'diet', operator: 'is' as const, value: 'other' }] }
     const id = await send([email({ when })], { email: 'ada@example.com', diet: 'none' })

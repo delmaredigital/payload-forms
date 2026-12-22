@@ -1,6 +1,8 @@
 export { formsPlugin, getLiveForm, runFormTasks } from './server/plugin.js'
 export { createRecord, webhook, type ActionArgs, type CreateRecordOptions, type FormAction, type WebhookOptions } from './server/actions.js'
 export { createMemoryStore, type RateLimitStore } from './server/rateLimit.js'
+export { getFormsInPage } from './server/puck.js'
+export { fromFormBuilder, richTextToText, type ImportedForm } from './server/importForm.js'
 export type { FormsPluginOptions, LiveForm, VerifyArgs } from './server/options.js'
 export type { SubmitErrorCode, SubmitResult } from './server/endpoints.js'
 export * from './core/index.js'

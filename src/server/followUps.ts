@@ -1,7 +1,7 @@
 import type { Payload, PayloadRequest } from 'payload'
 import { isRecord, readAnswers, ruleHolds, writeEmail, type AnsweredQuestion, type Answers, type Evaluation, type FollowUp, type FormDefinition } from '../core/index.js'
 import { own } from '../core/util.js'
-import { safeMessage } from './log.js'
+import { PlainError, withoutAnswers } from './log.js'
 import type { FormsContext } from './options.js'
 
 type Id = number | string
@@ -49,17 +49,18 @@ export async function deliver(context: FormsContext, payload: Payload, id: Id): 
   const full = { depth: 0, overrideAccess: true } as const
   const update = (data: Partial<DeliveryDoc> & Record<string, unknown>) => payload.update({ collection: slugs.deliveries, id, data: data as never, ...full })
   let attempt = 0
+  const typed: string[] = []
   try {
     const delivery = (await payload.findByID({ collection: slugs.deliveries, id, disableErrors: true, ...full })) as unknown as DeliveryDoc | null
     if (delivery?.status !== 'waiting') return delivery?.status
     attempt = delivery.attempts + 1
     await update({ attempts: attempt, nextAttemptAt: inMinutes(CLAIM_MINUTES) })
-    const result = await run(context, payload, delivery, attempt)
+    const result = await run(context, payload, delivery, attempt, typed)
     await update({ status: 'sent', error: null, nextAttemptAt: null, finishedAt: new Date().toISOString(), record: result?.record ?? null })
     return 'sent'
   } catch (error) {
     const wait = WAIT[attempt - 1]
-    const message = safeMessage(error)
+    const message = withoutAnswers(error, typed, Boolean(context.options.responses?.encrypt))
     payload.logger.error({ msg: `[payload-forms] follow-up ${id} did not work (try ${attempt}): ${message}` })
     const status = wait === undefined ? 'failed' : 'waiting'
     await update({ status, error: message.slice(0, 500), nextAttemptAt: wait === undefined ? null : inMinutes(wait) }).catch(() => { /* The claim runs out by itself. */ })
@@ -67,7 +68,7 @@ export async function deliver(context: FormsContext, payload: Payload, id: Id): 
   }
 }
 
-async function run(context: FormsContext, payload: Payload, { id, form: formId, response: responseId, followUp }: DeliveryDoc, attempt: number) {
+async function run(context: FormsContext, payload: Payload, { id, form: formId, response: responseId, followUp }: DeliveryDoc, attempt: number, typed: string[]) {
   const { slugs, types, options } = context
   const full = { depth: 0, overrideAccess: true } as const
   const response = (await payload.findByID({ collection: slugs.responses, id: responseId, ...full })) as unknown as { id: Id; createdAt: string; version: Id; answers: Answers; locale?: string | null }
@@ -78,18 +79,21 @@ async function run(context: FormsContext, payload: Payload, { id, form: formId, 
   const locale = response.locale ?? undefined
   const answers = isRecord(response.answers) ? response.answers : {}
   const questions = readAnswers(version.definition, answers, types, locale)
+  // Kept for the caller, which must not write any of it into an error message.
+  const remember = (value: unknown): void => { if (typeof value === 'string') typed.push(value); else if (typeof value === 'object' && value) Object.values(value).forEach(remember) }
+  questions.forEach(({ answer, text }) => { remember(answer); remember(text) })
 
   if (followUp.type === 'email') {
     const toVisitor = 'question' in followUp.to
     const to = 'question' in followUp.to ? own(answers, followUp.to.question) : followUp.to.addresses
-    if (typeof to !== 'string' && !Array.isArray(to)) throw new Error('There is no address to send this to.')
+    if (typeof to !== 'string' && !Array.isArray(to)) throw new PlainError('There is no address to send this to.')
     const replyTo = followUp.replyTo && own(answers, followUp.replyTo)
     const content = writeEmail(followUp, questions, { locale: toVisitor ? locale : undefined, toVisitor })
     await payload.sendEmail({ to, ...content, ...(typeof replyTo === 'string' && { replyTo }), ...(options.followUps?.from && { from: options.followUps.from }) })
     return
   }
   const action = options.followUps?.actions?.find(({ name }) => name === followUp.action)
-  if (!action) throw new Error('This site no longer offers this action.')
+  if (!action) throw new PlainError('This site no longer offers this action.')
   const inputs = Object.fromEntries((action.inputs ?? []).flatMap(({ name }) => {
     const source = questions.find((question) => question.id === own(followUp.inputs ?? {}, name))
     return source ? [[name, plainValue(source, version.definition, locale)]] : []

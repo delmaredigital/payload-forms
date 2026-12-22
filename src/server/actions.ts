@@ -1,3 +1,4 @@
+import { PlainError } from './log.js'
 import { createHmac } from 'node:crypto'
 import type { CollectionSlug, Payload } from 'payload'
 import type { ActionInfo, AnsweredQuestion, Answers } from '../core/index.js'
@@ -53,7 +54,7 @@ export function webhook({ name, label, description, url, secret, headers, timeou
         },
       })
       await reply.body?.cancel()
-      if (!reply.ok) throw new Error(`The other side answered with status ${reply.status}.`)
+      if (!reply.ok) throw new PlainError(`The other side answered with status ${reply.status}.`)
     },
   }
 }
