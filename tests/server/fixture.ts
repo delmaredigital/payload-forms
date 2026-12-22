@@ -19,6 +19,20 @@ export const relabeled = (label: string): FormDefinition => {
   return copy
 }
 
+/** SQLite, or Postgres when `POSTGRES_URL` is set (see scripts/test-postgres.sh). Always a new, empty database. */
+async function database() {
+  const server = process.env.POSTGRES_URL
+  // A file, not memory: parallel requests then behave as they would on a real site.
+  if (!server) return sqliteAdapter({ client: { url: `file:${join(mkdtempSync(join(tmpdir(), 'payload-forms-')), 'test.db')}` } })
+  const [{ postgresAdapter }, { default: pg }] = await Promise.all([import('@payloadcms/db-postgres'), import('pg')])
+  const name = `forms_${process.pid}_${++count}`
+  const client = new pg.Client({ connectionString: `${server}/postgres` })
+  await client.connect()
+  await client.query(`create database ${name}`)
+  await client.end()
+  return postgresAdapter({ pool: { connectionString: `${server}/${name}` } })
+}
+
 let count = 0
 export interface Site {
   payload: Payload
@@ -38,8 +52,7 @@ export async function createSite(options: FormsPluginOptions = {}): Promise<Site
     telemetry: false,
     typescript: { autoGenerate: false },
     logger: { options: { level: 'silent' } },
-    // A file, not memory: parallel requests then behave as they would on a real site.
-    db: sqliteAdapter({ client: { url: `file:${join(mkdtempSync(join(tmpdir(), 'payload-forms-')), 'test.db')}` } }),
+    db: await database(),
     admin: { user: 'users' },
     collections: [
       { slug: 'users', auth: true, fields: [] },

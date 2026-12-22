@@ -1,3 +1,4 @@
+import * as payloadModule from 'payload'
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 import { getLiveForm, type FormsPluginOptions } from '../../src/index.js'
 import { createSite, definition, key, relabeled, type Site } from './fixture.js'
@@ -207,6 +208,12 @@ describe('who may do what', () => {
     expect((await site.request('DELETE', `/forms/${id}`, undefined, { as })).status).toBe(200)
     expect((await all('form-versions', id)).docs).toEqual([])
   })
+})
+
+it('runs on the Payload version and database this run asked for', async () => {
+  // Only Payload 4 exports this helper.
+  expect('hasDraftsEnabled' in payloadModule).toBe(process.env.PAYLOAD_MAJOR === '4')
+  expect(site.payload.db.name).toBe(process.env.POSTGRES_URL ? 'postgres' : 'sqlite')
 })
 
 it('refuses a collection name that is taken, and can use others', async () => {
