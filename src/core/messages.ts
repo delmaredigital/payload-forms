@@ -1,0 +1,28 @@
+import type { AnswerError } from './types.js'
+
+/** English texts for answer errors. A site can pass its own for other languages. */
+export const defaultMessages: Record<string, string> = {
+  required: 'Answer this question.',
+  mustBeChecked: 'Check this box to continue.',
+  invalid: 'This answer can’t be used.',
+  tooLong: 'Use {limit} characters or fewer.',
+  tooShort: 'Use at least {limit} characters.',
+  email: 'Enter an email address, such as name@example.com.',
+  phone: 'Enter a phone number.',
+  url: 'Enter a web address that starts with https://.',
+  number: 'Enter a number.',
+  notWhole: 'Enter a whole number.',
+  tooSmall: 'Enter {limit} or more.',
+  tooLarge: 'Enter {limit} or less.',
+  date: 'Enter a date.',
+  tooEarly: 'Enter {limit} or a later date.',
+  tooLate: 'Enter {limit} or an earlier date.',
+  time: 'Enter a time.',
+  notAChoice: 'Pick one of the choices.',
+  tooFew: 'Pick at least {limit}.',
+  tooMany: 'Pick {limit} or fewer.',
+  addressIncomplete: 'Enter the street, city and country.',
+}
+
+export const errorMessage = ({ code, limit }: AnswerError, messages: Record<string, string> = {}): string =>
+  (messages[code] ?? defaultMessages[code] ?? defaultMessages.invalid!).replace('{limit}', () => String(limit ?? ''))

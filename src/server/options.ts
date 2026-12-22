@@ -1,0 +1,63 @@
+import type { Access, CollectionConfig, CollectionSlug, PayloadRequest } from 'payload'
+import type { Answers, FormDefinition, QuestionType, QuestionTypes } from '../core/index.js'
+import type { RateLimitStore } from './rateLimit.js'
+
+export interface VerifyArgs {
+  req: PayloadRequest
+  form: { id: number | string; title: string }
+  answers: Answers
+  /** What the browser sent as `token`, such as a Turnstile token. */
+  token: string | undefined
+}
+
+export interface FormsPluginOptions {
+  /** Keeps the collections, so the database schema stays the same, but accepts no responses. */
+  disabled?: boolean
+  /** Question types to add, or to replace built-in ones. */
+  questionTypes?: readonly QuestionType[]
+  slugs?: Partial<Slugs>
+  access?: {
+    /** Who builds forms and reads responses. Default: users of the admin panel. */
+    manage?: Access
+    /** Who may open and answer a published form. Default: everyone. */
+    respond?: (args: { req: PayloadRequest; form: { id: number | string; title: string } }) => boolean | Promise<boolean>
+  }
+  /** Last say over the collections, for extra fields, hooks or admin settings. */
+  overrides?: Partial<Record<keyof Slugs, (collection: CollectionConfig) => CollectionConfig>>
+  submissions?: {
+    /** Return false to refuse a response. Use it for Turnstile, BotID or similar checks. */
+    verify?: (args: VerifyArgs) => boolean | Promise<boolean>
+    /** Per form and visitor. Default: 30 in 10 minutes. `false` turns it off. */
+    rateLimit?: false | {
+      max?: number
+      windowSeconds?: number
+      /** Default: memory, counted separately by each server process. */
+      store?: RateLimitStore
+      /** Who to count. Default: the first address in `x-forwarded-for`, then `x-real-ip`. */
+      visitor?: (req: PayloadRequest) => string | undefined
+    }
+    /** How long a form that was open before a change was published can still be sent. Default: 60. */
+    graceMinutes?: number
+    /** Largest request, in bytes. Default: 262144. */
+    maxBodyBytes?: number
+  }
+}
+
+export interface Slugs {
+  forms: string
+  versions: string
+  responses: string
+}
+
+export interface FormsContext {
+  options: FormsPluginOptions
+  slugs: Record<keyof Slugs, CollectionSlug>
+  types: QuestionTypes
+}
+
+/** The live form as visitors get it. */
+export interface LiveForm {
+  id: number | string
+  version: number
+  definition: FormDefinition
+}

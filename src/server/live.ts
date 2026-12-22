@@ -1,0 +1,52 @@
+import type { Payload, PayloadRequest } from 'payload'
+import type { FormDefinition } from '../core/index.js'
+import type { FormsContext } from './options.js'
+
+export interface VersionDoc {
+  id: number | string
+  number: number
+  definition: FormDefinition
+  createdAt: string
+}
+
+export async function latestVersion({ slugs }: FormsContext, payload: Payload, form: number | string, req?: PayloadRequest): Promise<VersionDoc | undefined> {
+  const { docs } = await payload.find({
+    collection: slugs.versions, where: { form: { equals: form } }, sort: '-number', limit: 1, depth: 0, pagination: false,
+    // Callers decide who may see the result; visitors cannot read this collection.
+    overrideAccess: true, req,
+  })
+  return docs[0] as unknown as VersionDoc | undefined
+}
+
+export type FormLookup =
+  | { form: { id: number | string; title: string }; latest: VersionDoc; closed: boolean }
+  | undefined
+
+/**
+ * The published form and its live version, or undefined when there is none.
+ * Reads with full access, because visitors cannot read forms: return only
+ * `latest.definition` and `latest.number` to them.
+ */
+export async function findLive(context: FormsContext, payload: Payload, rawId: unknown, req?: PayloadRequest): Promise<FormLookup> {
+  const id = toId(context, payload, rawId)
+  if (id === undefined) return
+  const form = (await payload.findByID({
+    collection: context.slugs.forms, id, depth: 0, draft: false, disableErrors: true, overrideAccess: true, req,
+  })) as unknown as { id: number | string; title: string; _status?: string; acceptingResponses?: boolean; closesAt?: string } | null
+  if (form?._status !== 'published') return
+  const latest = await latestVersion(context, payload, form.id, req)
+  if (!latest) return
+  const closed = Boolean(context.options.disabled) || form.acceptingResponses === false
+    || Boolean(form.closesAt && Date.parse(form.closesAt) <= Date.now())
+  return { form: { id: form.id, title: form.title }, latest, closed }
+}
+
+/** An id from a URL, in the form the database expects. */
+function toId({ slugs }: FormsContext, payload: Payload, raw: unknown): number | string | undefined {
+  const type = payload.collections[slugs.forms]?.customIDType ?? payload.db.defaultIDType
+  if (type === 'number') {
+    const id = typeof raw === 'number' ? raw : typeof raw === 'string' && /^\d{1,10}$/.test(raw) ? Number(raw) : NaN
+    return Number.isSafeInteger(id) && id > 0 && id <= 2_147_483_647 ? id : undefined
+  }
+  return typeof raw === 'string' && /^[\w-]{1,64}$/.test(raw) ? raw : undefined
+}

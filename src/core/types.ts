@@ -1,0 +1,85 @@
+/**
+ * The saved shape of a form. It is plain JSON, and all of it is sent to
+ * visitors, so nothing private belongs in it.
+ */
+
+/** One string for every language, or one string per locale code. */
+export type LocalizedText = string | Record<string, string>
+
+export interface Choice {
+  /** Stays the same when the label changes, so answers and rules keep working. */
+  id: string
+  label: LocalizedText
+}
+
+export type Operator =
+  | 'answered' | 'notAnswered'
+  | 'is' | 'isNot' | 'isAnyOf' | 'contains'
+  | 'includes' | 'excludes' | 'includesAny'
+  | 'isChecked' | 'isNotChecked'
+  | 'greaterThan' | 'lessThan' | 'atLeast' | 'atMost'
+  | 'before' | 'after'
+
+export interface Condition {
+  /** The id of a question that comes earlier in the form. */
+  question: string
+  operator: Operator
+  value?: string | number | string[]
+}
+
+export interface Rule {
+  match: 'all' | 'any'
+  conditions: Condition[]
+}
+
+export interface Question {
+  id: string
+  type: string
+  label: LocalizedText
+  help?: LocalizedText
+  required?: boolean
+  /** Without a rule, the question is always shown. */
+  showWhen?: Rule
+  /** Options that belong to the question type, such as `choices` or `max`. */
+  settings?: Record<string, unknown>
+}
+
+export interface Page {
+  id: string
+  title?: LocalizedText
+  showWhen?: Rule
+  questions: Question[]
+}
+
+export interface FormDefinition {
+  pages: Page[]
+  submitLabel?: LocalizedText
+  confirmation?: { title?: LocalizedText; message?: LocalizedText }
+}
+
+/** Decides which rule operators a question offers. `none` takes no answer. */
+export type AnswerKind = 'text' | 'number' | 'date' | 'choice' | 'choices' | 'boolean' | 'other' | 'none'
+
+export interface AnswerError {
+  code: string
+  /** The limit that was missed, for `tooLong`, `tooSmall` and similar codes. */
+  limit?: number | string
+}
+
+export type ParsedAnswer<Value = unknown> = { value: Value } | { error: AnswerError }
+
+export interface QuestionType<Value = any, Settings = any> {
+  name: string
+  kind: AnswerKind
+  /** Every setting the type accepts. Each check returns what is wrong, if anything. */
+  settings?: Record<string, (value: unknown) => string | undefined>
+  /** Checks that span several settings, once each one is valid. */
+  checkSettings?: (settings: Settings) => string | undefined
+  /** Checks an answer that is not empty and returns the value to store. */
+  parse(value: unknown, settings: Settings): ParsedAnswer<Value>
+  /** The answer as people read it, for emails, exports and the inbox. */
+  format?(value: Value, settings: Settings, locale?: string): string
+}
+
+export type QuestionTypes = ReadonlyMap<string, QuestionType>
+export type Answers = Record<string, unknown>

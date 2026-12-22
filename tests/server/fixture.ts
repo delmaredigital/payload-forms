@@ -1,0 +1,76 @@
+import { mkdtempSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { sqliteAdapter } from '@payloadcms/db-sqlite'
+import { buildConfig, getPayload, handleEndpoints, type Payload, type SanitizedConfig } from 'payload'
+import { formsPlugin, type FormDefinition, type FormsPluginOptions } from '../../src/index.js'
+
+export const definition: FormDefinition = {
+  pages: [{ id: 'p1', questions: [
+    { id: 'email', type: 'email', label: 'Email', required: true },
+    { id: 'diet', type: 'radio', label: 'Diet', settings: { choices: [{ id: 'none', label: 'None' }, { id: 'other', label: 'Other' }] } },
+    { id: 'detail', type: 'shortText', label: 'Which?', required: true, showWhen: { match: 'all', conditions: [{ question: 'diet', operator: 'is', value: 'other' }] } },
+  ] }],
+}
+/** The same form with one label changed. */
+export const relabeled = (label: string): FormDefinition => {
+  const copy = structuredClone(definition)
+  copy.pages[0]!.questions[0]!.label = label
+  return copy
+}
+
+let count = 0
+export interface Site {
+  payload: Payload
+  config: SanitizedConfig
+  /** Payload's own REST handler: routing, sign-in and access rules included. */
+  request(method: string, path: string, body?: unknown, options?: { as?: string; headers?: Record<string, string>; raw?: string }): Promise<{ status: number; body: any; headers: Headers }>
+  submit(form: unknown, body: Record<string, unknown>, headers?: Record<string, string>): Promise<{ status: number; body: any }>
+  tokens: { editor: string; customer: string }
+  createForm(data?: Record<string, unknown>): Promise<{ id: number | string }>
+}
+
+export const key = () => `key-${String(++count).padStart(16, '0')}`
+
+export async function createSite(options: FormsPluginOptions = {}): Promise<Site> {
+  const config = await buildConfig({
+    secret: 'forms-test-secret',
+    telemetry: false,
+    typescript: { autoGenerate: false },
+    logger: { options: { level: 'silent' } },
+    // A file, not memory: parallel requests then behave as they would on a real site.
+    db: sqliteAdapter({ client: { url: `file:${join(mkdtempSync(join(tmpdir(), 'payload-forms-')), 'test.db')}` } }),
+    admin: { user: 'users' },
+    collections: [
+      { slug: 'users', auth: true, fields: [] },
+      { slug: 'customers', auth: true, fields: [] },
+    ],
+    plugins: [formsPlugin(options)],
+  })
+  const cacheKey = `forms-${++count}`
+  const payload = await getPayload({ config, key: cacheKey })
+
+  const login = async (collection: 'users' | 'customers') => {
+    const data = { email: `${collection}@example.com`, password: 'test-password' }
+    await payload.create({ collection, data, overrideAccess: true } as never)
+    return (await payload.login({ collection, data } as never) as { token: string }).token
+  }
+  const tokens = { editor: await login('users'), customer: await login('customers') }
+
+  const request: Site['request'] = async (method, path, body, { as, headers, raw } = {}) => {
+    const response = await handleEndpoints({
+      config, payloadInstanceCacheKey: cacheKey,
+      request: new Request(`http://localhost:3000/api${path}`, {
+        method,
+        headers: { ...(body !== undefined || raw !== undefined ? { 'content-type': 'application/json' } : {}), ...(as && { authorization: `JWT ${as}` }), ...headers },
+        body: raw ?? (body === undefined ? undefined : JSON.stringify(body)),
+      }),
+    } as Parameters<typeof handleEndpoints>[0])
+    return { status: response.status, body: await response.json().catch(() => undefined), headers: response.headers }
+  }
+  return {
+    payload, config, request, tokens,
+    submit: (form, body, headers) => request('POST', `/forms/${form}/submit`, { version: 1, key: key(), ...body }, { headers }),
+    createForm: (data) => payload.create({ collection: 'forms', data: { title: 'Sign up', definition, _status: 'published', ...data }, overrideAccess: true } as never),
+  }
+}
