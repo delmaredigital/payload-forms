@@ -19,12 +19,12 @@ export function checkText(value: unknown, max: number, { optional = false } = {}
   if (texts.some((text) => !isStorable(text as string))) return 'contains characters that cannot be stored'
 }
 
+const oneOf = (...options: string[]) => (value: unknown) => (options.includes(value as string) ? undefined : `must be ${options.join(' or ')}`)
 const wholeNumber = (min: number, max: number) => (value: unknown) =>
   Number.isInteger(value) && (value as number) >= min && (value as number) <= max
     ? undefined : `must be a whole number from ${min} to ${max}`
 const finite = (value: unknown) => (typeof value === 'number' && Number.isFinite(value) ? undefined : 'must be a number')
 const boolean = (value: unknown) => (typeof value === 'boolean' ? undefined : 'must be true or false')
-const oneOf = (...options: string[]) => (value: unknown) => (options.includes(value as string) ? undefined : `must be ${options.join(' or ')}`)
 const shortLabel = (value: unknown) => checkText(value, 60, { optional: true })
 const ordered = (low: string, high: string) => (settings: Record<string, any>) =>
   settings[low] !== undefined && settings[high] !== undefined && settings[low] > settings[high]
@@ -48,7 +48,11 @@ function text(value: unknown, settings: { minLength?: number; maxLength?: number
 }
 const textType = (name: string, max: number): QuestionType<string> => ({
   name, kind: 'text',
-  settings: { minLength: wholeNumber(1, max), maxLength: wholeNumber(1, max) },
+  settings: {
+    minLength: wholeNumber(1, max), maxLength: wholeNumber(1, max),
+    // What the browser may fill in. WCAG asks for it on questions about the visitor.
+    ...(name === 'shortText' && { purpose: oneOf('name', 'given-name', 'family-name', 'organization', 'organization-title', 'bday-year', 'nickname', 'username') }),
+  },
   checkSettings: ordered('minLength', 'maxLength'),
   parse: (value, settings) => {
     const parsed = text(value, settings, max)

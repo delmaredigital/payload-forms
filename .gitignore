@@ -4,3 +4,8 @@ coverage/
 .env
 .env.*
 .DS_Store
+dev/.data
+dev/.next
+dev/next-env.d.ts
+dev/AGENTS.md
+*.tsbuildinfo

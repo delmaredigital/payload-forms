@@ -3,6 +3,7 @@ import { evaluateForm, type AnswerError } from '../core/index.js'
 import { isRecord } from '../core/util.js'
 import { findLive, toId, type VersionDoc } from './live.js'
 import type { FormsContext, LiveForm } from './options.js'
+import { art } from './art.js'
 import { createMemoryStore } from './rateLimit.js'
 
 export type SubmitErrorCode =
@@ -131,7 +132,19 @@ export function createEndpoints(context: FormsContext): Endpoint[] {
     return Date.now() - Date.parse(next.createdAt) <= graceMinutes * 60_000 ? version : undefined
   }
 
-  return [read, submit]
+  /** The pictures the templates use. */
+  const picture: Endpoint = {
+    path: '/art/:name', method: 'get',
+    handler: (req) => {
+      const name = String(req.routeParams?.name).replace(/\.svg$/, '')
+      if (!Object.hasOwn(art, name)) return refuse(req, 'notFound')
+      return new Response(art[name], { headers: headersWithCors({ req, headers: new Headers({
+        'Content-Type': 'image/svg+xml', 'Cache-Control': 'public, max-age=604800', 'X-Content-Type-Options': 'nosniff', 'Content-Security-Policy': "default-src 'none'; sandbox",
+      }) }) })
+    },
+  }
+
+  return [picture, read, submit]
 }
 
 /**

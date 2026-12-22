@@ -1,0 +1,248 @@
+'use client'
+
+import { useCallback, useEffect, useMemo, useRef, useState, type ComponentType, type FormEvent } from 'react'
+import {
+  createQuestionTypes, evaluateForm, getSteps, resolveText,
+  type AnswerError, type Answers, type Evaluation, type FormDefinition, type QuestionType,
+} from '../core/index.js'
+import type { FieldProps, FormContext } from './fields.js'
+import { DoneAction, Frame, Screen, StepView } from './stage.js'
+import { createTexts } from './texts.js'
+
+export interface FormToShow {
+  id: string | number
+  version: number
+  definition: FormDefinition
+}
+export interface SendBody { version: number; key: string; answers: Answers; locale?: string; token?: string; trap?: string }
+export type SendResult = { ok: true } | { ok: false; error: string; answers?: Record<string, AnswerError> }
+
+export interface PayloadFormProps {
+  /** What `getLiveForm()` or `GET /api/forms/:id/live` returned. */
+  form: FormToShow
+  /** The language to show, such as `de`. */
+  locale?: string
+  fallbackLocale?: string
+  /** Your own words or translations, by the keys of `defaultTexts`. */
+  messages?: Record<string, string>
+  /** The same question types you gave the plugin. */
+  questionTypes?: readonly QuestionType[]
+  /** How to show your own question types, or to replace a built-in one, by type name. */
+  components?: Record<string, ComponentType<FieldProps>>
+  /** More fonts, by the name used in the form: `{ brand: '"Inter", sans-serif' }`. */
+  fonts?: Record<string, string>
+  /** Where Payload runs, when it isn't the same site, such as `https://cms.example.com`. */
+  serverURL?: string
+  /** Payload's API route and the slug of the forms collection. Default: `/api/forms`. */
+  path?: string
+  /** Gets a spam check token, such as Turnstile's, right before sending. */
+  getToken?: () => string | undefined | Promise<string | undefined>
+  /** Runs once the answers are stored. */
+  onSent?: (answers: Answers) => void
+  /** Fills the window, for a page that is only this form. */
+  fullPage?: boolean
+  /** Keeps answers in this browser tab until they're sent, so a reload loses nothing. Default: true. */
+  remember?: boolean
+  /** Set to false to load `@delmaredigital/payload-forms/styles.css` yourself. */
+  styles?: boolean
+  className?: string
+  /** Replaces sending. The builder uses it to test a form without storing anything. */
+  send?: (body: SendBody) => Promise<SendResult>
+  /** Told after every change, with what the visitor sees now. */
+  onChange?: (values: Answers, evaluation: Evaluation) => void
+}
+
+const newKey = () => Array.from(crypto.getRandomValues(new Uint8Array(16)), (byte) => byte.toString(16).padStart(2, '0')).join('')
+const SEND_ERRORS: Record<string, string> = {
+  tooManyRequests: 'sendTooMany', verificationFailed: 'sendRefused', notAllowed: 'sendNotAllowed', tooLarge: 'sendTooLarge', formChanged: 'formUpdated',
+}
+type Place = 'welcome' | 'closed' | 'done' | number
+
+/** A published form, ready to fill in. */
+export function PayloadForm(props: PayloadFormProps) {
+  const {
+    form, locale, fallbackLocale, messages, questionTypes, components, fonts, serverURL = '', path = '/api/forms',
+    getToken, onSent, fullPage, remember = true, styles, className, send, onChange,
+  } = props
+  // Replaced when the form changes while someone is filling it in.
+  const [updated, setUpdated] = useState<FormToShow>()
+  const live = updated && updated.id === form.id && updated.version > form.version ? updated : form
+  const { definition } = live
+  const types = useMemo(() => createQuestionTypes(questionTypes), [questionTypes])
+  const context = useMemo<FormContext>(() => ({
+    locale, fallbackLocale, messages, types, components, origin: serverURL, texts: createTexts(messages),
+  }), [locale, fallbackLocale, messages, types, components, serverURL])
+  const { texts } = context
+
+  const [values, setValues] = useState<Answers>({})
+  const [place, setPlace] = useState<Place>(definition.welcome ? 'welcome' : 0)
+  const [errors, setErrors] = useState<Record<string, AnswerError>>({})
+  const [notice, setNotice] = useState('')
+  const [sending, setSending] = useState(false)
+  const key = useRef('')
+  const stepRef = useRef<HTMLDivElement>(null)
+  const trapRef = useRef<HTMLInputElement>(null)
+  /** What to focus after the next render. Nothing on load: the form may sit far down the page. */
+  const focusNext = useRef<'step' | 'error' | undefined>(undefined)
+
+  const seen = useMemo(() => evaluateForm(definition, values, types), [definition, values, types])
+  const steps = useMemo(() => getSteps(definition, seen), [definition, seen])
+  const index = typeof place === 'number' ? Math.min(place, Math.max(steps.length - 1, 0)) : 0
+  const step = steps[index]
+  const isLast = index >= steps.length - 1
+
+  const storageKey = `payload-forms:${form.id}`
+  const store = useCallback((next?: Answers) => {
+    if (!remember) return
+    // Private windows and full storage throw. The form works without it.
+    try {
+      if (next) sessionStorage.setItem(storageKey, JSON.stringify({ values: next, key: key.current }))
+      else sessionStorage.removeItem(storageKey)
+    } catch { /* see above */ }
+  }, [remember, storageKey])
+  useEffect(() => {
+    if (!remember) return
+    try {
+      const saved = JSON.parse(sessionStorage.getItem(storageKey) ?? 'null') as { values?: Answers; key?: string } | null
+      if (saved?.values && typeof saved.values === 'object') {
+        key.current = saved.key ?? ''
+        setValues(saved.values)
+      }
+    } catch { /* see above */ }
+  }, [remember, storageKey])
+
+  const told = useRef(onChange)
+  told.current = onChange
+  useEffect(() => told.current?.(values, seen), [values, seen])
+
+  useEffect(() => {
+    const wanted = focusNext.current
+    if (!wanted) return
+    focusNext.current = undefined
+    const root = stepRef.current
+    if (!root) return
+    const field = root.querySelector<HTMLElement>(wanted === 'error'
+      ? '[aria-invalid=true]:is(input,select,textarea),fieldset[aria-invalid=true] :is(input,select,textarea)' : ':is(input,select,textarea):not([tabindex="-1"])')
+    const target = wanted === 'error' || definition.design?.display === 'question' ? field ?? root : root
+    target.focus({ preventScroll: true })
+    // The question, not only its control, so the label stays in view.
+    const visible = (target === root ? root : target.closest('.pf__item') ?? target) as HTMLElement
+    const { top, bottom } = visible.getBoundingClientRect()
+    if (top < 0 || bottom > innerHeight) visible.scrollIntoView({ block: bottom - top > innerHeight ? 'start' : 'center' })
+  })
+
+  const go = (next: Place) => {
+    setPlace(next)
+    setNotice('')
+    focusNext.current = 'step'
+  }
+  const answer = (id: string, value: unknown) => {
+    const next = { ...values, [id]: value }
+    if (value === undefined || value === '') delete next[id]
+    setValues(next)
+    store(next)
+    if (errors[id]) setErrors(({ [id]: _, ...rest }) => rest)
+  }
+  const showErrors = (found: Record<string, AnswerError>, form = steps) => {
+    setErrors(found)
+    const at = form.findIndex(({ questions }) => questions.some(({ id }) => found[id]))
+    if (at >= 0) setPlace(at)
+    focusNext.current = 'error'
+    return at >= 0
+  }
+
+  const post = async (body: SendBody): Promise<SendResult> => {
+    const response = await fetch(`${serverURL}${path}/${form.id}/submit`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
+    return (await response.json()) as SendResult
+  }
+  /** Takes over a change that was published in the meantime. Answers stay, by question id. */
+  const refresh = async (): Promise<boolean> => {
+    const response = await fetch(`${serverURL}${path}/${form.id}/live`, { cache: 'no-store' })
+    if (!response.ok) return false
+    const next = (await response.json()) as FormToShow
+    setUpdated(next)
+    const evaluation = evaluateForm(next.definition, values, types)
+    showErrors(evaluation.errors, getSteps(next.definition, evaluation))
+    return true
+  }
+
+  const submit = async () => {
+    if (Object.keys(seen.errors).length && showErrors(seen.errors)) return
+    setSending(true)
+    setNotice('')
+    key.current ||= newKey()
+    store(values)
+    try {
+      const token = await getToken?.()
+      const result = await (send ?? post)({
+        version: live.version, key: key.current, answers: seen.answers, ...(locale && { locale }), ...(token && { token }),
+        ...(trapRef.current?.value && { trap: trapRef.current.value }),
+      })
+      if (result.ok) {
+        key.current = ''
+        store()
+        setValues({})
+        setErrors({})
+        go('done')
+        onSent?.(seen.answers)
+      } else if (result.error === 'closed' || result.error === 'notFound') go('closed')
+      else if (result.error === 'invalidAnswers' && result.answers && showErrors(result.answers)) { /* shown at the question */ }
+      else {
+        if (result.error === 'formChanged' && !(await refresh())) return go('closed')
+        setNotice(texts(SEND_ERRORS[result.error] ?? 'sendFailed'))
+      }
+    } catch {
+      setNotice(texts(navigator.onLine === false ? 'sendOffline' : 'sendFailed'))
+    } finally {
+      setSending(false)
+    }
+  }
+
+  const advance = (event: FormEvent) => {
+    event.preventDefault()
+    if (sending || !step) return
+    const found = Object.fromEntries(step.questions.flatMap(({ id }) => (seen.errors[id] ? [[id, seen.errors[id]]] : [])))
+    if (Object.keys(found).length) return void showErrors(found)
+    setErrors({})
+    if (isLast) void submit()
+    else go(index + 1)
+  }
+
+  const read = (text: FormDefinition['submitLabel'], fallback: string) => resolveText(text, locale, fallbackLocale) || fallback
+  const frame = { design: definition.design, context, fonts, fullPage, styles, className, motion: focusNext.current === 'step' || undefined }
+  const { welcome, confirmation = {} } = definition
+
+  if (place === 'welcome' && welcome) {
+    return (
+      <Frame {...frame} look={welcome}>
+        <Screen screen={welcome} context={context} focusRef={stepRef} action={<button type="button" className="pf__button" onClick={() => go(0)}>{read(welcome.button, texts('start'))}</button>} />
+      </Frame>
+    )
+  }
+  if (place === 'done') {
+    return (
+      <Frame {...frame} look={confirmation}>
+        <div role="status"><Screen screen={confirmation} title={texts('thanksTitle')} message={confirmation.title ? undefined : texts('thanksMessage')} context={context} focusRef={stepRef} action={<DoneAction screen={confirmation} context={context} />} /></div>
+      </Frame>
+    )
+  }
+  if (place === 'closed' || !step) {
+    return <Frame {...frame}><div role="status"><Screen screen={{}} title={texts('closedTitle')} message={texts('closedMessage')} context={context} focusRef={stepRef} /></div></Frame>
+  }
+  return (
+    <Frame {...frame} look={step.page} progress={{ step: index + 1, total: steps.length }}>
+      <form noValidate onSubmit={advance}>
+        <div key={`${step.page.id}:${index}`} className="pf__step" ref={stepRef} tabIndex={-1}>
+          <StepView step={step} opensPage={steps[index - 1]?.page !== step.page} display={definition.design?.display} values={values} errors={errors} onAnswer={answer} context={context} />
+        </div>
+        {/* People never see or reach this. Bots that fill in every field give themselves away. */}
+        <div className="pf__trap" aria-hidden="true"><label>Leave this empty<input ref={trapRef} type="text" name="pf-extra" tabIndex={-1} autoComplete="off" /></label></div>
+        {notice && <div className="pf__notice" role="alert">{notice}</div>}
+        <div className="pf__actions">
+          {(index > 0 || welcome) && <button type="button" className="pf__button pf__button--quiet" onClick={() => go(index > 0 ? index - 1 : 'welcome')}>{texts('back')}</button>}
+          <button type="submit" className="pf__button" aria-disabled={sending || undefined}>{sending ? texts('sending') : isLast ? read(definition.submitLabel, texts('submit')) : texts('next')}</button>
+        </div>
+      </form>
+    </Frame>
+  )
+}

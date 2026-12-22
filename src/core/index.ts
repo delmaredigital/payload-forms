@@ -8,3 +8,4 @@ export {
   contrast, CORNERS, DEFAULT_SHADE, defaultDesign, FONTS, isColor, isSafeUrl, LAYOUTS, mix, readableOn, textContrast, videoSource,
   type Confirmation, type FormDesign, type FormImage, type FormScreen, type Layout, type PageLook,
 } from './design.js'
+export { getSteps, type Step } from './steps.js'

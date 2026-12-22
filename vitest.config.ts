@@ -9,5 +9,5 @@ const alias = process.env.PAYLOAD_MAJOR === '4'
 
 export default defineConfig({
   resolve: { alias },
-  test: { environment: 'node', include: ['tests/**/*.test.ts'], hookTimeout: 30_000 },
+  test: { environment: 'node', include: ['tests/**/*.test.{ts,tsx}'], hookTimeout: 30_000 },
 })
