@@ -2,7 +2,11 @@
 
 A form builder for [Payload CMS](https://payloadcms.com): build good-looking forms in the admin panel, with rules, pages, templates and follow-ups. Every response is checked on the server.
 
-> **In development and not on npm yet.**
+> **Prerelease.** Expect API changes and database migrations before 1.0. Read the [known limitations](https://plugins.delmaredigital.com/docs/forms/known-limitations) first.
+
+```bash
+pnpm add @delmaredigital/payload-forms
+```
 
 - **Visual builder** with drag and drop, undo, rules that read as sentences, and a test mode that explains them
 - **Design:** themes, page layouts with pictures, welcome and thank-you pages, a page or a question at a time
@@ -36,7 +40,7 @@ const form = await getLiveForm(payload, id)
 return form ? <PayloadForm form={form} /> : notFound()
 ```
 
-The documentation will be at [plugins.delmaredigital.com/docs/forms](https://plugins.delmaredigital.com/docs/forms).
+Read the documentation at [plugins.delmaredigital.com/docs/forms](https://plugins.delmaredigital.com/docs/forms).
 
 ## Development
 

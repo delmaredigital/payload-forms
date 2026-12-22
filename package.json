@@ -1,7 +1,6 @@
 {
   "name": "@delmaredigital/payload-forms",
-  "version": "0.0.0",
-  "private": true,
+  "version": "0.0.1",
   "description": "Payload form builder: forms, rules, published versions and checked responses for Payload CMS",
   "type": "module",
   "license": "MIT",
