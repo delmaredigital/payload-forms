@@ -21,6 +21,7 @@ export default buildConfig({
   ],
   plugins: [formsPlugin({
     formURL: '/form/:id',
+    uploads: { staticDir: path.join(dir, '.data/files') },
     followUps: { actions: [
       createRecord({ name: 'person', label: 'Add to people', description: 'Creates an entry under People.', collection: 'people', fields: [{ name: 'name', label: 'Name', required: true }, { name: 'email', label: 'Email' }] }),
       // Nothing listens there, so this shows what a failure looks like.

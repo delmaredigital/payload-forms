@@ -42,6 +42,13 @@ describe('rules follow every change', () => {
     expect(find(fewer, 'which').showWhen!.conditions[0]!.value).toEqual(['maybe'])
     expect(fewer.pages[1]!.showWhen!.conditions).toHaveLength(1)
   })
+  it('leaves unfinished conditions about other questions alone', () => {
+    const draft = structuredClone(base)
+    draft.pages[1]!.showWhen!.conditions[1] = { question: 'name', operator: 'is', value: '' }
+    const more = [...choice('yes', 'no', 'maybe').choices, { id: 'new', label: '' }]
+    expect(ops.setChoices(draft, 'pets', more, types).pages[1]!.showWhen).toEqual(draft.pages[1]!.showWhen)
+    expect(ops.setChoices(draft, 'pets', choice('no').choices, types).pages[1]!.showWhen!.conditions).toEqual([{ question: 'name', operator: 'is', value: '' }])
+  })
   it('keeps choices between types that have them, and drops rules that stop fitting', () => {
     const dropdown = ops.changeType(base, 'pets', 'dropdown', types, ['A'])
     expect(find(dropdown, 'pets').settings).toEqual(choice('yes', 'no', 'maybe'))

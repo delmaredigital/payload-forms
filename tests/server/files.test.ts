@@ -1,7 +1,7 @@
 import { existsSync, mkdtempSync, readdirSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { beforeAll, describe, expect, it } from 'vitest'
+import { beforeAll, describe, expect, it, vi } from 'vitest'
 import { runFormTasks, type FormDefinition } from '../../src/index.js'
 import { createSite, type Site } from './fixture.js'
 
@@ -120,6 +120,41 @@ describe('files', () => {
     await runFormTasks(site.payload)
     expect(await find()).toBeUndefined()
     expect(existsSync(join(staticDir, filename))).toBe(false)
+  })
+
+  it('asks the spam check for each file, before reading it', async () => {
+    const verify = vi.fn(({ token }: { token?: string }) => token === 'fresh')
+    const checked = await createSite({ uploads: { staticDir }, submissions: { rateLimit: false, verify } })
+    const { id } = await checked.createForm({ definition })
+    const send = (headers: Record<string, string> = {}) => checked.request('POST', `/forms/${id}/files?question=cv&ending=pdf&version=1`, undefined, { raw: pdf as never, headers: { 'content-type': 'application/octet-stream', ...headers } })
+    expect(await send()).toMatchObject({ status: 403, body: { error: 'verificationFailed' } })
+    expect(await send({ 'x-form-token': 'fresh' })).toMatchObject({ status: 200, body: { ok: true } })
+    expect(verify.mock.lastCall![0]).toMatchObject({ sending: 'file', answers: {}, form: { id } })
+  }, 30_000)
+
+  it('holds only so many files nobody sent the form with', async () => {
+    const small = await createSite({ uploads: { staticDir, maxWaiting: 2 }, submissions: { rateLimit: false } })
+    const { id } = await small.createForm({ definition })
+    const send = () => small.request('POST', `/forms/${id}/files?question=cv&ending=pdf&version=1`, undefined, { raw: pdf as never, headers: { 'content-type': 'application/octet-stream' } })
+    const first = await send()
+    await send()
+    expect((await send()).status).toBe(503)
+    expect((await small.submit(id, { answers: { cv: [answer(first.body.file)] } })).body).toEqual({ ok: true })
+    expect((await send()).status).toBe(200)
+  }, 30_000)
+
+  it('lets nobody pass options for Payload’s own work with pictures', async () => {
+    const create = vi.spyOn(site.payload, 'create')
+    const edits = '&uploadEdits[widthInPixels]=20000&uploadEdits[heightInPixels]=20000&uploadEdits[crop][width]=100'
+    const { body } = await site.request('POST', `/forms/${form}/files?question=photo&ending=png&version=1${edits}`, undefined, { raw: png as never, headers: { 'content-type': 'application/octet-stream' } })
+    expect(body.ok).toBe(true)
+    expect((create.mock.lastCall![0] as { req: { query: object } }).req.query).not.toHaveProperty('uploadEdits')
+    const update = vi.spyOn(site.payload, 'update')
+    expect((await site.request('POST', `/forms/${form}/submit?${edits.slice(1)}`, { version: 1, key: 'a-key-of-its-own-1', answers: { photo: [answer(body.file, 'me.png')] } })).body).toEqual({ ok: true })
+    expect((update.mock.calls[0]![0] as { req: { query: object } }).req.query).not.toHaveProperty('uploadEdits')
+    const [response] = await responses()
+    expect(response.answers.photo[0].size).toBe(png.byteLength)
+    create.mockRestore(); update.mockRestore()
   })
 
   it('has no file questions and no route without the option', async () => {

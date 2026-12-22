@@ -79,6 +79,49 @@ describe('PayloadForm', () => {
     expect(new Set(keys).size).toBe(1)
   })
 
+  it('uses a new key when the answers changed since the last try', async () => {
+    const sent: SendBody[] = []
+    render(<PayloadForm form={form} send={async (body) => { sent.push(body); return sent.length < 3 ? { ok: false, error: 'unavailable' } : { ok: true } }} />)
+    await fill()
+    await user.click(button('Send'))
+    await screen.findByRole('alert')
+    await user.type(box(/Age/), '2')
+    await user.click(button('Send'))
+    await waitFor(() => expect(sent).toHaveLength(2))
+    await user.click(button('Send'))
+    await screen.findByText('Thank you')
+    expect(sent[1]!.key).not.toBe(sent[0]!.key)
+    expect(sent[2]!.key).toBe(sent[1]!.key)
+  })
+
+  it('starts again when it gets another form', async () => {
+    const { rerender } = render(<PayloadForm form={form} />)
+    await user.click(button('Begin'))
+    await user.type(box(/Name/), 'Ana')
+    rerender(<PayloadForm form={{ ...form, id: 8 }} />)
+    await user.click(button('Begin'))
+    expect((box(/Name/) as HTMLInputElement).value).toBe('')
+  })
+
+  it('checks each answer as it was typed, not what a check made of it', async () => {
+    const cents: QuestionType = { name: 'price', kind: 'number', parse: (value) => (typeof value === 'string' ? { value: Math.round(Number(value) * 100) } : { error: { code: 'invalid' } }) }
+    const send = vi.fn(async (_: SendBody): Promise<SendResult> => ({ ok: true }))
+    render(<PayloadForm form={{ id: 9, version: 1, definition: { pages: [{ id: 'p', questions: [{ id: 'price', type: 'price', label: 'Price' }] }] } }} questionTypes={[cents]} components={{ price: ({ controlProps, value, onChange }) => <input {...controlProps} value={(value as string) ?? ''} onChange={(event) => onChange(event.target.value)} /> }} send={send} />)
+    await user.type(box(/Price/), '2.5')
+    await user.click(button('Send'))
+    await screen.findByText('Thank you')
+    expect(send.mock.calls[0]![0].answers).toEqual({ price: '2.5' })
+  })
+
+  it('takes any number a browser lets people type', async () => {
+    const send = vi.fn(async (_: SendBody): Promise<SendResult> => ({ ok: true }))
+    render(<PayloadForm form={{ id: 9, version: 1, definition: { pages: [{ id: 'p', questions: [{ id: 'n', type: 'number', label: 'How many' }] }] } }} send={send} />)
+    await user.type(box(/How many/), '1e21')
+    await user.click(button('Send'))
+    await waitFor(() => expect(send).toHaveBeenCalled())
+    expect(send.mock.calls[0]![0].answers).toEqual({ n: 1e21 })
+  })
+
   it('goes back to a question the server refuses', async () => {
     render(<PayloadForm form={form} send={async () => ({ ok: false, error: 'invalidAnswers', answers: { name: { code: 'tooLong', limit: 2 } } })} />)
     await fill()

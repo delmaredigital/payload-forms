@@ -49,7 +49,7 @@ export function fileCollection({ slugs, options }: FormsContext, access: Collect
       },
     },
     fields: [
-      { name: 'form', type: 'relationship', relationTo: slugs.forms, required: true, index: true },
+      { name: 'form', type: 'relationship', relationTo: slugs.forms, index: true },
       { name: 'question', type: 'text', required: true },
       // Known only to the browser that sent the file, so nobody else can use it in a response.
       { name: 'token', type: 'text', required: true, index: true, hidden: true },
@@ -65,6 +65,14 @@ export function fileCollection({ slugs, options }: FormsContext, access: Collect
       },
     }],
   }
+}
+
+/** Whether a form already holds as many files as may wait for someone to send it. */
+export async function tooManyWaiting({ slugs, options }: FormsContext, req: PayloadRequest, form: Id): Promise<boolean> {
+  const { maxWaiting = 1000 } = typeof options.uploads === 'object' ? options.uploads : {}
+  // Visitors cannot read files. Only their number is used.
+  const { totalDocs } = await req.payload.count({ collection: slugs.files, where: { and: [{ form: { equals: form } }, { response: { exists: false } }] }, overrideAccess: true, req })
+  return totalDocs >= maxWaiting
 }
 
 /** Keeps a checked file until the form is sent. Returns the token that stands for it. */

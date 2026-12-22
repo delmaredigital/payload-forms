@@ -2,7 +2,7 @@ import { checkDesign, checkLook, isSafeUrl } from './design.js'
 import { OPERATORS } from './evaluate.js'
 import { checkText, defaultQuestionTypes, LIMITS } from './questionTypes.js'
 import type { Choice, Question, QuestionType, QuestionTypes } from './types.js'
-import { isId, isRecord } from './util.js'
+import { isId, isRecord, RESERVED_IDS } from './util.js'
 
 export interface DefinitionIssue {
   /** Where the problem is, such as `['pages', 0, 'questions', 2, 'label']`. */
@@ -40,6 +40,7 @@ export function validateDefinition(input: unknown, types: QuestionTypes = defaul
   const ids = new Set<string>()
   const claim = (id: unknown, path: Path, what: string) => {
     if (!isId(id)) return report([...path, 'id'], `${what} has no valid id.`)
+    if (RESERVED_IDS.has(id)) report([...path, 'id'], `The id "${id}" has a meaning of its own. Choose another one.`, id)
     if (ids.has(id)) report([...path, 'id'], `The id "${id}" is used twice.`, id)
     ids.add(id)
   }

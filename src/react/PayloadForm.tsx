@@ -37,8 +37,8 @@ export interface PayloadFormProps {
   serverURL?: string
   /** Payload's API route and the slug of the forms collection. Default: `/api/forms`. */
   path?: string
-  /** Gets a spam check token, such as Turnstile's, right before sending. */
-  getToken?: () => string | undefined | Promise<string | undefined>
+  /** Gets a spam check token, such as Turnstile's, right before sending. Called for each file too, and needs a new token every time. */
+  getToken?: (sending: 'response' | 'file') => string | undefined | Promise<string | undefined>
   /** Runs once the answers are stored. */
   onSent?: (answers: Answers) => void
   /** Fills the window, for a page that is only this form. */
@@ -62,9 +62,9 @@ const SEND_ERRORS: Record<string, string> = {
 }
 /** Codes a visitor can do something about. Everything else is "try again". */
 const FILE_ERRORS: Record<string, string> = { tooManyRequests: 'fileTooOften' }
-async function sendFile(url: string, version: number, file: File, question: string): ReturnType<UploadFile> {
+async function sendFile(url: string, version: number, file: File, question: string, token?: string): ReturnType<UploadFile> {
   const query = new URLSearchParams({ version: String(version), question, ending: fileEnding(file.name) })
-  const response = await fetch(`${url}?${query}`, { method: 'POST', headers: { 'Content-Type': 'application/octet-stream' }, body: file })
+  const response = await fetch(`${url}?${query}`, { method: 'POST', headers: { 'Content-Type': 'application/octet-stream', ...(token && { 'X-Form-Token': token }) }, body: file })
   const result = (await response.json()) as { ok: boolean; file?: string; error?: string; problem?: AnswerError }
   return result.ok && result.file ? { file: result.file } : { error: result.problem ?? { code: FILE_ERRORS[result.error ?? ''] ?? 'fileFailed' } }
 }
@@ -87,9 +87,17 @@ function LiveForm(props: PayloadFormProps) {
   const live = updated && updated.id === form.id && updated.version > form.version ? updated : form
   const { definition } = live
   const types = useMemo(() => createQuestionTypes(questionTypes), [questionTypes])
+  const tokenFor = useRef(getToken)
+  tokenFor.current = getToken
+  // One after the other: a spam check usually makes one token at a time.
+  const fileTokens = useRef<Promise<unknown>>(Promise.resolve())
   const context = useMemo<FormContext>(() => ({
     locale, fallbackLocale, messages, types, components, origin: serverURL, texts: createTexts(messages), maxFileBytes: live.maxFileBytes,
-    upload: upload ?? ((file, question) => sendFile(`${serverURL}${path}/${live.id}/files`, live.version, file, question.id)),
+    upload: upload ?? (async (file, question) => {
+      const token = fileTokens.current.catch(() => {}).then(() => tokenFor.current?.('file'))
+      fileTokens.current = token
+      return sendFile(`${serverURL}${path}/${live.id}/files`, live.version, file, question.id, await token)
+    }),
   }), [locale, fallbackLocale, messages, types, components, serverURL, path, live, upload])
   const { texts } = context
 
@@ -206,7 +214,7 @@ function LiveForm(props: PayloadFormProps) {
     sentAs.current = snapshot
     store(values)
     try {
-      const token = await getToken?.()
+      const token = await getToken?.('response')
       const result = await (send ?? post)({
         version: live.version, key: key.current, answers, ...(locale && { locale }), ...(token && { token }),
         ...(trapRef.current?.value && { trap: trapRef.current.value }),

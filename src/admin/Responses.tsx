@@ -15,7 +15,7 @@ import type { BuilderSettings } from '../server/options.js'
 type Id = number | string
 interface Version { id: Id; number: number; definition: FormDefinition }
 interface Response_ { id: Id; version: Id; answers: Answers | { encrypted: string }; status: 'new' | 'done'; note?: string | null; createdAt: string; locale?: string | null }
-interface Delivery { id: Id; followUp: FollowUp; status: 'waiting' | 'sent' | 'failed'; attempts: number; error?: string | null; nextAttemptAt?: string | null; record?: { collection: string; id: Id } | null }
+interface Delivery { id: Id; followUp: FollowUp; status: 'waiting' | 'sending' | 'sent' | 'failed'; attempts: number; error?: string | null; nextAttemptAt?: string | null; record?: { collection: string; id: Id } | null }
 
 const PAGE = 25
 const when = (date: string) => new Date(date).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' })
@@ -105,11 +105,16 @@ export function Inbox({ form, settings: { slugs, actions, encrypted }, request, 
 
   const columns = useMemo(() => questionsOf(versions), [versions])
   const change = async (ids: readonly Id[], changes: Partial<Response_>) => {
-    const before = list
+    const before = new Map(list?.docs.map((doc) => [doc.id, doc]))
     setList((list) => list && { ...list, docs: list.docs.map((doc) => (ids.includes(doc.id) ? { ...doc, ...changes } : doc)) })
     const results = await Promise.all(ids.map((id) => request(`/${slugs.responses}/${id}?depth=0`, 'PATCH', changes)))
     const failed = results.find((result) => !result.ok)
-    if (failed) { setList(before); setProblem((!failed.ok && failed.message) || 'That wasn’t saved. Try again.') }
+    if (failed) {
+      // Only what wasn't saved goes back.
+      const wrong = new Set(ids.filter((_, index) => !results[index]!.ok))
+      setList((list) => list && { ...list, docs: list.docs.map((doc) => (wrong.has(doc.id) ? before.get(doc.id) ?? doc : doc)) })
+      setProblem((!failed.ok && failed.message) || 'That wasn’t saved. Try again.')
+    }
     return !failed
   }
   const remove = async (ids: readonly Id[]) => {
@@ -246,10 +251,10 @@ function Detail({ response, definition, request, slugs, actions, adminPage, onCh
           <h3>What happened next</h3>
           {deliveries.map((delivery) => (
             <div key={delivery.id} className="pfb-log">
-              <div className="pfb-log__top"><span>{name(delivery)}</span><span>{{ sent: 'Done', waiting: delivery.attempts ? 'Trying again' : 'Waiting', failed: 'Didn’t work' }[delivery.status]}</span></div>
+              <div className="pfb-log__top"><span>{name(delivery)}</span><span>{{ sent: 'Done', sending: 'Working on it', waiting: delivery.attempts ? 'Trying again' : 'Waiting', failed: 'Didn’t work' }[delivery.status]}</span></div>
               {delivery.status !== 'sent' && delivery.error && <p>{delivery.error}</p>}
               {delivery.record && <p><a href={adminPage(`/collections/${delivery.record.collection}/${delivery.record.id}`)}>Open the record</a></p>}
-              {delivery.status !== 'sent' && (delivery.attempts > 0 || delivery.status === 'failed') && <button type="button" className="pfb-link" disabled={trying === delivery.id} onClick={() => void retry(delivery.id)}>{trying === delivery.id ? 'Trying…' : 'Try again now'}</button>}
+              {delivery.status !== 'sent' && delivery.status !== 'sending' && (delivery.attempts > 0 || delivery.status === 'failed') && <button type="button" className="pfb-link" disabled={trying === delivery.id} onClick={() => void retry(delivery.id)}>{trying === delivery.id ? 'Trying…' : 'Try again now'}</button>}
             </div>
           ))}
         </div>

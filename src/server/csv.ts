@@ -1,5 +1,7 @@
 import { answerText, isRecord, resolveText, type Answers, type FormDefinition, type Question, type QuestionTypes } from '../core/index.js'
 
+import { isEncrypted } from './encrypt.js'
+
 /**
  * One cell. Spreadsheets run a cell that starts with = + - or @ as a formula,
  * so such text gets an apostrophe in front. In many countries they also split
@@ -22,6 +24,7 @@ export function columns(versions: readonly { definition: FormDefinition }[], typ
 }
 
 export function responseRow(response: { answers: unknown }, cols: ReturnType<typeof columns>, definition: FormDefinition | undefined, types: QuestionTypes): string[] {
+  if (isEncrypted(response.answers)) return cols.map(() => 'Can’t be read')
   const answers: Answers = isRecord(response.answers) ? response.answers : {}
   // The wording of choices is the one of the version that was answered.
   const asked = new Map(definition?.pages.flatMap((page) => page.questions.map((question) => [question.id, question] as const)))

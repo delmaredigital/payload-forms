@@ -43,6 +43,8 @@ export interface Site {
   /** Payload's own REST handler: routing, sign-in and access rules included. */
   request(method: string, path: string, body?: unknown, options?: { as?: string; headers?: Record<string, string>; raw?: string }): Promise<{ status: number; body: any; headers: Headers }>
   submit(form: unknown, body: Record<string, unknown>, headers?: Record<string, string>): Promise<{ status: number; body: any }>
+  /** The reply itself, before it is read. */
+  send(method: string, path: string, body?: unknown, options?: { as?: string; headers?: Record<string, string>; raw?: string }): Promise<Response>
   /** A reply that isn't JSON. */
   text(path: string, as?: string): Promise<{ status: number; body: string; headers: Headers }>
   tokens: { editor: string; customer: string }
@@ -61,7 +63,7 @@ export async function createSite(options: FormsPluginOptions = {}): Promise<Site
     admin: { user: 'users' },
     collections: [
       { slug: 'users', auth: true, fields: [] },
-      { slug: 'customers', auth: true, fields: [] },
+      { slug: 'customers', auth: true, fields: [{ name: 'delivery', type: 'text' }] },
     ],
     plugins: [formsPlugin(options)],
   })
@@ -89,7 +91,7 @@ export async function createSite(options: FormsPluginOptions = {}): Promise<Site
     return { status: response.status, body: await response.json().catch(() => undefined), headers: response.headers }
   }
   return {
-    payload, config, request, tokens,
+    payload, config, request, send, tokens,
     text: async (path, as) => {
       const response = await send('GET', path, undefined, { as })
       return { status: response.status, body: await response.text(), headers: response.headers }

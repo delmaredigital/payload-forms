@@ -66,6 +66,27 @@ describe('publishing', () => {
     expect((await site.request('PATCH', `/forms/${id}`, { title: 'From a script' }, editor)).status).toBe(200)
   })
 
+  it('lets one of two saves through that start from the same version, and the next one after a mistake', async () => {
+    const { id } = await site.createForm()
+    const editor = { as: site.tokens.editor }
+    const patch = (seen: string, data: object, query = 'draft=true&builder=true') => site.request('PATCH', `/forms/${id}?${query}&seen=${encodeURIComponent(seen)}`, data, editor)
+    const seen = async () => (await site.request('GET', `/forms/${id}?draft=true`, undefined, editor)).body.updatedAt as string
+    const start = await seen()
+    const both = await Promise.all([patch(start, { title: 'Mine' }), patch(start, { title: 'Theirs' })])
+    expect(both.map(({ status }) => status).sort()).toEqual([200, 409])
+    const now = await seen()
+    expect((await patch(now, { definition: { pages: [] }, _status: 'published' }, 'draft=false')).status).toBe(400)
+    expect((await patch(now, { title: 'Fixed' })).status).toBe(200)
+  })
+
+  it('keeps a version also when the caller asks for few fields', async () => {
+    const { id } = await site.createForm()
+    await site.payload.update({ collection: 'forms', id, data: { definition: relabeled('Your email'), _status: 'published' }, select: { title: true }, overrideAccess: true } as never)
+    expect((await all('form-versions', id)).docs).toHaveLength(2)
+    // Payload would delete old versions people saved themselves.
+    expect(site.payload.collections['forms' as never]!.config.versions).toMatchObject({ maxPerDoc: 0 })
+  })
+
   it('thins out what the builder saves by itself, and nothing else', async () => {
     const { id } = await site.createForm()
     const titles = async () => (await site.payload.findVersions({ collection: 'forms', where: { parent: { equals: id } }, sort: '-createdAt', limit: 20, overrideAccess: true } as never)).docs.map((doc: any) => doc.version.title)

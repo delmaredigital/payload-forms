@@ -113,6 +113,30 @@ describe('Builder', () => {
     expect((button('Published') as HTMLButtonElement).disabled).toBe(true)
   })
 
+  it('saves what is typed while it publishes, and says that it isn’t live yet', async () => {
+    const calls: string[] = []
+    let finish = () => {}
+    const { save } = open({ save: vi.fn(async (draft: Draft) => { calls.push(`save ${draft.title}`); return { ok: true } as const }), publish: async (draft) => { calls.push(`publish ${draft.title}`); await new Promise<void>((done) => { finish = done }); calls.push('live'); return { ok: true } } })
+    const title = screen.getByRole('textbox', { name: 'Name of the form' })
+    await user.click(button('Publish'))
+    await waitFor(() => expect(calls).toEqual(['publish Pets']))
+    await user.type(title, '!')
+    // Long enough for the first save to be due.
+    await new Promise((done) => setTimeout(done, 1100))
+    expect(save).not.toHaveBeenCalled()
+    finish()
+    await waitFor(() => expect(calls).toEqual(['publish Pets', 'live', 'save Pets!']))
+    expect((button('Publish changes') as HTMLButtonElement).disabled).toBe(false)
+  })
+
+  it('goes on saving after it published without anything to save', async () => {
+    const { save } = open()
+    await user.click(button('Publish'))
+    await screen.findByText('Your form is live.')
+    await user.type(screen.getByRole('textbox', { name: 'Name of the form' }), '!')
+    await waitFor(() => expect(last(save).title).toBe('Pets!'), { timeout: 3000 })
+  })
+
   it('stops saving when someone else changed the form', async () => {
     const save = vi.fn(async (): Promise<SaveResult> => ({ ok: false, conflict: true }))
     const { publish } = open({ save })

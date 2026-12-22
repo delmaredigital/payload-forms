@@ -85,7 +85,10 @@ export interface QuestionType<Value = any, Settings = any> {
   settings?: Record<string, (value: unknown) => string | undefined>
   /** Checks that span several settings, once each one is valid. */
   checkSettings?: (settings: Settings) => string | undefined
-  /** Checks an answer that is not empty and returns the value to store. */
+  /**
+   * Checks an answer that is not empty and returns the value to store. It gets
+   * what the form's control holds, in the browser and again on the server.
+   */
   parse(value: unknown, settings: Settings): ParsedAnswer<Value>
   /** The answer as people read it, for emails, exports and the inbox. */
   format?(value: Value, settings: Settings, locale?: string): string

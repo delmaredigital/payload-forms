@@ -31,7 +31,7 @@ export function checkFile({ name, size }: { name: string; size: number }, settin
   const endings = fileEndings(settings)
   if (!endings.includes(fileEnding(name))) return { code: 'fileType', limit: endings.filter((ending) => ending !== 'jpeg').join(', ') }
   if (!size) return { code: 'fileEmpty' }
-  if (maxBytes !== undefined && size > maxBytes) return { code: 'fileTooLarge', limit: Math.floor(maxBytes / 1e5) / 10 }
+  if (maxBytes !== undefined && size > maxBytes) return { code: 'fileTooLarge', limit: maxBytes < 1e6 ? Math.max(Math.floor(maxBytes / 1e4), 1) / 100 : Math.floor(maxBytes / 1e5) / 10 }
 }
 export const isUploading = (value: unknown): boolean => isRecord(value) && typeof value.pending === 'string'
 

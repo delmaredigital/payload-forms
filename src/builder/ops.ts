@@ -76,10 +76,11 @@ export const mapRules = (definition: FormDefinition, change: (rule: Rule, target
 })
 
 /** Removes the parts of rules that can no longer work, such as one about a choice that was deleted. */
-export function pruneRules(definition: FormDefinition, types: QuestionTypes): FormDefinition {
+export function pruneRules(definition: FormDefinition, types: QuestionTypes, /** The questions that changed. Other conditions stay as they are, also unfinished ones. */ changed: ReadonlySet<string>): FormDefinition {
   return mapRules(definition, (rule, targetId) => {
     const earlier = new Map(earlierQuestions(definition, targetId, types).map((question) => [question.id, question]))
     const conditions = rule.conditions.flatMap((condition): Condition[] => {
+      if (!changed.has(condition.question)) return [condition]
       const source = earlier.get(condition.question)
       const type = source && types.get(source.type)
       if (!type || !OPERATORS[type.kind].includes(condition.operator)) return []
@@ -127,7 +128,7 @@ export function duplicateQuestion(definition: FormDefinition, id: string): { def
 
 export function removeQuestion(definition: FormDefinition, id: string, types: QuestionTypes): FormDefinition {
   const pages = definition.pages.map((page) => ({ ...page, questions: page.questions.filter((question) => question.id !== id) }))
-  return pruneRules({ ...definition, pages }, types)
+  return pruneRules({ ...definition, pages }, types, new Set([id]))
 }
 
 /** Keeps what the new type also understands, such as the choices of a dropdown that becomes a list. */
@@ -141,7 +142,7 @@ export function changeType(definition: FormDefinition, id: string, type: string,
   return pruneRules(updateQuestion(definition, id, {
     type, settings: Object.keys(settings).length && !bothMissing ? settings : Object.keys(fresh).length ? fresh : undefined,
     ...(next.kind === 'none' && { required: undefined }),
-  }), types)
+  }), types, new Set([id]))
 }
 
 /** A move that would put a rule before the question it depends on. */
@@ -211,12 +212,15 @@ export function duplicatePage(definition: FormDefinition, id: string): { definit
   return { definition: { ...definition, pages: insert(definition.pages, copy, at + 1) }, id: copy.id }
 }
 export const removePage = (definition: FormDefinition, id: string, types: QuestionTypes): FormDefinition =>
-  definition.pages.length > 1 ? pruneRules({ ...definition, pages: definition.pages.filter((page) => page.id !== id) }, types) : definition
+  definition.pages.length > 1 ? pruneRules({ ...definition, pages: definition.pages.filter((page) => page.id !== id) }, types, new Set(findPage(definition, id)?.questions.map((question) => question.id))) : definition
 
 /* Choices */
 
 export function setChoices(definition: FormDefinition, id: string, choices: Choice[], types: QuestionTypes): FormDefinition {
-  return pruneRules(updateSettings(definition, id, { choices }), types)
+  const next = updateSettings(definition, id, { choices })
+  const before = (findQuestion(definition, id)?.question.settings?.choices ?? []) as Choice[]
+  // Only a missing choice can break a rule. A new name can't.
+  return before.every((choice) => choices.some((other) => other.id === choice.id)) ? next : pruneRules(next, types, new Set([id]))
 }
 
 /* Text in several languages */

@@ -28,7 +28,9 @@ export function FileField({ question, value, onChange, controlProps, context }: 
   // Each change starts from the newest list: several uploads can end while others run.
   const change = (next: (entries: Entry[]) => Entry[]) => onChange((current: unknown) => { const list = next(entriesOf(current)); return list.length ? list : undefined })
 
-  useEffect(() => { if (entries.some((entry) => 'pending' in entry && !running.has(entry.pending))) change((list) => list.filter((entry) => !('pending' in entry) || running.has(entry.pending))) }, [])
+  // Also after the first render: the form puts back what a reload interrupted a moment later.
+  const cutOff = entries.some((entry) => 'pending' in entry && !running.has(entry.pending))
+  useEffect(() => { if (cutOff) change((list) => list.filter((entry) => !('pending' in entry) || running.has(entry.pending))) }, [cutOff])
 
   const add = (files: File[]) => {
     const say = (name: string, error: AnswerError) => setProblems((all) => [...all, `${name}: ${errorMessage(error, context.messages)}`])

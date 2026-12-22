@@ -75,8 +75,9 @@ function checkChoices(value: unknown): string | undefined {
   const seen = new Set<string>()
   for (const choice of value) {
     if (!isRecord(choice) || !isId(choice.id)) return 'has a choice without a valid id'
-    if (seen.has(choice.id)) return `uses the choice id "${choice.id}" twice`
-    seen.add(choice.id)
+    // Rules ignore upper and lower case, so ids can't differ only by that.
+    if (seen.has(choice.id.toLowerCase())) return `uses the choice id "${choice.id}" twice`
+    seen.add(choice.id.toLowerCase())
     if (Object.keys(choice).some((key) => key !== 'id' && key !== 'label')) return `has an unknown property on choice "${choice.id}"`
     const problem = checkText(choice.label, LIMITS.label)
     if (problem) return `: the label of choice "${choice.id}" ${problem}`

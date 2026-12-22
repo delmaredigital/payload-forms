@@ -4,7 +4,8 @@ import { isRecord } from '../core/util.js'
 
 /* AES-256-GCM: a stored answer can be neither read nor changed without the key. */
 const keyFrom = (secret: string) => Buffer.from(hkdfSync('sha256', secret, '', 'payload-forms answers', 32))
-const isEncrypted = (value: unknown): value is { encrypted: string } => isRecord(value) && typeof value.encrypted === 'string' && value.encrypted.startsWith('v1.')
+/** Also true for answers that came back like this because the key doesn't fit. */
+export const isEncrypted = (value: unknown): value is { encrypted: string } => isRecord(value) && typeof value.encrypted === 'string' && value.encrypted.startsWith('v1.')
 
 export function encrypt(value: unknown, secret: string): { encrypted: string } {
   const iv = randomBytes(12)

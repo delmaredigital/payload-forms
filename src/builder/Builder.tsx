@@ -172,11 +172,12 @@ export function Builder(props: BuilderProps) {
     setPublishing(true)
     setNotice('')
     try {
-      autosave.stop()
-      if (!(await flush())) return
-      const result = await publish(draft)
+      let sent = draft
+      const result = await autosave.exclusive(() => publish(sent = known.current))
+      if (!result) return
       if (result.ok) {
-        setStatus({ published: true, changed: false })
+        // Someone may have gone on typing.
+        setStatus({ published: true, changed: known.current !== sent })
         setNotice(status.published ? 'Your changes are live.' : 'Your form is live.')
       } else setProblems([{ message: result.message ?? 'The form couldn’t be published. Try again.' }])
     } finally { setPublishing(false) }
@@ -284,7 +285,8 @@ export function Builder(props: BuilderProps) {
         )}
         {asking === 'unpublish' && (
           <Confirm title="Take this form offline?" action="Take it offline" onClose={() => setAsking(undefined)} onConfirm={async () => {
-            const result = await unpublish!()
+            const result = await autosave.exclusive(unpublish!)
+            if (!result) return
             if (result.ok) { setStatus({ published: false, changed: true }); setNotice('The form is offline. Its responses are still here.') } else setProblems([{ message: result.message ?? 'That didn’t work. Try again.' }])
           }}>Visitors can’t open it anymore. Its responses stay, and you can publish it again.</Confirm>
         )}

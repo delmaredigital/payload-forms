@@ -79,9 +79,16 @@ describe('answers', () => {
     expect(({} as any).a).toBeUndefined()
   })
 
+  it('keeps names with a meaning of their own free, and choices apart', () => {
+    for (const id of ['answers', 'welcome', 'confirmation', 'encrypted']) expect(validateDefinition(form(q(id, 'shortText'))), id).toMatchObject([{ message: expect.stringContaining('meaning of its own') }])
+    const twins = [{ id: 'a', label: 'One' }, { id: 'A', label: 'Two' }]
+    expect(validateDefinition(form(q('x', 'radio', { settings: { choices: twins } })))).toHaveLength(1)
+  })
+
   it('has an English message for every error a built-in type can give', () => {
     const codes = ['required', 'mustBeChecked', 'invalid', 'tooLong', 'tooShort', 'email', 'phone', 'url', 'number', 'notWhole', 'tooSmall', 'tooLarge',
-      'date', 'tooEarly', 'tooLate', 'time', 'notAChoice', 'tooFew', 'tooMany', 'addressIncomplete']
+      'date', 'tooEarly', 'tooLate', 'time', 'notAChoice', 'tooFew', 'tooMany', 'addressIncomplete',
+      'fileType', 'fileTooLarge', 'fileEmpty', 'fileContent', 'fileFailed', 'fileTooOften', 'fileUploading', 'fileMissing', 'tooManyFiles']
     expect(Object.keys(defaultMessages).sort()).toEqual(codes.sort())
     expect(errorMessage({ code: 'tooLong', limit: 20 })).toBe('Use 20 characters or fewer.')
     expect(errorMessage({ code: 'required' }, { required: 'Pflichtfeld' })).toBe('Pflichtfeld')

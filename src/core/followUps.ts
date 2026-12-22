@@ -1,5 +1,5 @@
 import { conditionHolds, OPERATORS, type Evaluation } from './evaluate.js'
-import { defaultQuestionTypes, formatAnswer } from './questionTypes.js'
+import { checkText, defaultQuestionTypes, formatAnswer, LIMITS } from './questionTypes.js'
 import type { Answers, FormDefinition, LocalizedText, Question, QuestionTypes, Rule } from './types.js'
 import { isId, isRecord, own, resolveText } from './util.js'
 import { valueFits } from './validate.js'
@@ -72,8 +72,11 @@ export function validateFollowUps(input: unknown, definition: FormDefinition, ty
       else if (!isRecord(to) || !Array.isArray(to.addresses) || !to.addresses.length) add('add an email address to send it to.')
       else if (to.addresses.length > 20) add('an email can go to at most 20 addresses.')
       else for (const address of to.addresses) if (!isEmail(address)) add(`“${String(address).slice(0, 80)}” is not an email address.`)
-      if (!textsOf(subject).some((text) => text.trim())) add('write a subject.')
-      if (!textsOf(message).some((text) => text.trim())) add('write a message.')
+      for (const [text, name, max] of [[subject, 'subject', LIMITS.label], [message, 'message', LIMITS.longText]] as const) {
+        const problem = textsOf(text).some((part) => part.trim()) ? checkText(text, max) : undefined
+        if (problem) add(`the ${name} ${problem}.`)
+        else if (!textsOf(text).some((part) => part.trim())) add(`write a ${name}.`)
+      }
       if (replyTo !== undefined && asked(replyTo)?.type !== 'email') add('choose an email question for replies.')
       if ([...placeholdersIn(subject), ...placeholdersIn(message)].some((id) => !asked(id))) add('the text uses an answer to a question that is no longer in the form.')
     } else if (followUp.type === 'action') {

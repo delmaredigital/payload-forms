@@ -6,9 +6,12 @@ import type { RateLimitStore } from './rateLimit.js'
 export interface VerifyArgs {
   req: PayloadRequest
   form: { id: number | string; title: string }
+  /** Empty for a file, which is sent before the form is. */
   answers: Answers
   /** What the browser sent as `token`, such as a Turnstile token. */
   token: string | undefined
+  /** What is being sent. With `uploads`, each file is checked too, with a token of its own. */
+  sending: 'response' | 'file'
 }
 
 export interface FormsPluginOptions {
@@ -58,6 +61,11 @@ export interface FormsPluginOptions {
     maxBytes?: number
     /** Where files go when no storage plugin takes care of them. */
     staticDir?: string
+    /**
+     * Files that may wait for their form to be sent, per form. More are refused,
+     * so nobody can fill up the storage. They are deleted after a day. Default: 1000.
+     */
+    maxWaiting?: number
   }
   responses?: {
     /**
@@ -68,7 +76,7 @@ export interface FormsPluginOptions {
     encrypt?: boolean | string
   }
   submissions?: {
-    /** Return false to refuse a response. Use it for Turnstile, BotID or similar checks. */
+    /** Return false to refuse a response or a file. Use it for Turnstile, BotID or similar checks. */
     verify?: (args: VerifyArgs) => boolean | Promise<boolean>
     /** Per form and visitor. Default: 30 in 10 minutes. `false` turns it off. */
     rateLimit?: false | {
@@ -97,6 +105,8 @@ export interface Slugs {
   versions: string
   responses: string
   deliveries: string
+  /** Internal: lets several servers share work without doing it twice. */
+  locks: string
   /** Only with `uploads`. */
   files: string
 }

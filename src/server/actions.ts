@@ -1,10 +1,15 @@
 import { PlainError } from './log.js'
 import { createHmac } from 'node:crypto'
-import type { CollectionSlug, Payload } from 'payload'
+import type { CollectionSlug, Payload, PayloadRequest } from 'payload'
 import type { ActionInfo, AnsweredQuestion, Answers } from '../core/index.js'
 
 export interface ActionArgs {
   payload: Payload
+  /**
+   * With `transaction: true`, pass this to Payload's operations: what they store
+   * and the follow-up being done are then saved together, or not at all.
+   */
+  req: PayloadRequest
   form: { id: number | string; title: string }
   response: { id: number | string; createdAt: string; locale?: string; /** By question id. Choices are ids. */ answers: Answers; /** In the order of the form, with the wording the visitor saw. */ questions: AnsweredQuestion[] }
   /**
@@ -18,6 +23,8 @@ export interface ActionArgs {
 
 /** Something a site lets editors do with responses. Throw to have it tried again later. */
 export interface FormAction extends ActionInfo {
+  /** For actions that only write to this site's database. Don't use it around slow requests to others. */
+  transaction?: boolean
   run: (args: ActionArgs) => Promise<void | { /** Linked from the response. */ record: { collection: string; id: number | string } }>
 }
 
@@ -67,17 +74,31 @@ export interface CreateRecordOptions {
   collection: CollectionSlug
   /** The fields editors may fill. Nothing else in the collection can be reached. */
   fields: { name: string; label: string; required?: boolean }[]
+  /**
+   * A text field of the collection that keeps the id of the follow-up, best with
+   * `unique: true`. On a database without transactions, such as SQLite by
+   * default, it stops a retry from creating the same record again.
+   */
+  deliveryField?: string
   /** Changes or adds to what is stored, such as a status or a relationship to the response. */
   data?: (inputs: Record<string, unknown>, args: ActionArgs) => Record<string, unknown> | Promise<Record<string, unknown>>
 }
 
 /** Turns each response into a document in one of your collections. */
-export function createRecord({ name, label, description, collection, fields, data }: CreateRecordOptions): FormAction {
+export function createRecord({ name, label, description, collection, fields, deliveryField, data }: CreateRecordOptions): FormAction {
   return {
-    name, label, description, inputs: fields,
+    name, label, description, inputs: fields, transaction: true,
     run: async (args) => {
-      const doc = await args.payload.create({
-        collection, data: (data ? await data(args.inputs, args) : args.inputs) as never, depth: 0,
+      const { payload, req } = args
+      const delivery = String(args.delivery.id)
+      if (deliveryField) {
+        // Only looks for the record this same follow-up made earlier.
+        const { docs } = await payload.find({ collection, where: { [deliveryField]: { equals: delivery } }, limit: 1, depth: 0, pagination: false, req, overrideAccess: true })
+        if (docs[0]) return { record: { collection, id: (docs[0] as { id: number | string }).id } }
+      }
+      const values = data ? await data(args.inputs, args) : args.inputs
+      const doc = await payload.create({
+        collection, data: { ...values, ...(deliveryField && { [deliveryField]: delivery }) } as never, depth: 0, req,
         // There is no signed-in user behind a response. The site chose the collection and the fields in code.
         overrideAccess: true,
       })

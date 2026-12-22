@@ -19,11 +19,13 @@ let docs: any[]
 let deliveries: any[]
 let calls: [string, string, any][]
 let fail = false
-const slugs = { forms: 'forms', versions: 'form-versions', responses: 'form-responses', deliveries: 'form-deliveries', files: 'form-files' }
+let failOnly = 0
+const slugs = { forms: 'forms', versions: 'form-versions', responses: 'form-responses', deliveries: 'form-deliveries', files: 'form-files', locks: 'form-locks' }
 let user = userEvent.setup()
 beforeEach(() => {
   user = userEvent.setup()
   fail = false
+  failOnly = 0
   calls = []
   docs = [{ id: 2, version: 12, status: 'new', createdAt: '2026-12-02T10:00:00Z', answers: { name: 'Ada', meal: 'a' } }, { id: 1, version: 11, status: 'done', createdAt: '2026-12-01T10:00:00Z', answers: { name: 'Grace', meal: 'a', old: 'x' }, note: 'Called' }]
   deliveries = [{ id: 5, followUp: { id: 'f', type: 'action', action: 'crm' }, status: 'failed', attempts: 6, error: 'The other side answered with status 500.' }]
@@ -36,7 +38,7 @@ beforeEach(() => {
     if (url.pathname === '/api/form-versions') return reply({ docs: versions })
     if (url.pathname === '/api/form-deliveries') return reply({ docs: deliveries })
     const id = Number(url.pathname.split('/')[3])
-    if (method !== 'GET' && fail) return reply({ errors: [{ message: 'Not allowed.' }] }, 403)
+    if (method !== 'GET' && (fail || id === failOnly)) return reply({ errors: [{ message: 'Not allowed.' }] }, 403)
     if (method === 'PATCH') { docs = docs.map((doc) => (doc.id === id ? { ...doc, ...json } : doc)); return reply({}) }
     if (method === 'DELETE') { docs = docs.filter((doc) => doc.id !== id); return reply({}) }
     const [status, search] = [url.searchParams.get('where[and][1][status][equals]'), url.searchParams.get('where[and][2][search][like]')]
@@ -92,6 +94,16 @@ describe('the inbox', () => {
     await user.click(screen.getByRole('button', { name: 'Mark as new' }))
     expect(await screen.findByText('Not allowed.')).toBeTruthy()
     expect(cells().map(([status]) => status)).toEqual(['Done', 'Done'])
+  })
+
+  it('shows what was saved when only some of it was', async () => {
+    docs[1].status = 'new'
+    failOnly = 1
+    await open()
+    await user.click(screen.getByRole('checkbox', { name: 'Select all on this page' }))
+    await user.click(screen.getByRole('button', { name: 'Mark as done' }))
+    expect(await screen.findByText('Not allowed.')).toBeTruthy()
+    expect(cells().map(([status]) => status)).toEqual(['Done', 'New'])
   })
 
   it('asks before it deletes', async () => {

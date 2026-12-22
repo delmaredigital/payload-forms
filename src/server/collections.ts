@@ -1,10 +1,11 @@
-import { APIError, type Access, type CollectionConfig, type PayloadRequest } from 'payload'
+import { APIError, type Access, type CollectionAfterDeleteHook, type CollectionBeforeDeleteHook, type CollectionConfig, type CollectionSlug, type PayloadRequest } from 'payload'
 import { validateDefinition, validateFollowUps, type FormDefinition } from '../core/index.js'
 import { isRecord, stableStringify } from '../core/util.js'
 import { encryptionHooks } from './encrypt.js'
 import { createEndpoints, createResponseEndpoints } from './endpoints.js'
 import { fileCollection } from './files.js'
 import { latestVersion } from './live.js'
+import { claim, lockCollection, release } from './locks.js'
 import type { BuilderSettings, FormsContext } from './options.js'
 
 /** Sites often have customer logins too, so being signed in is not enough. */
@@ -38,7 +39,8 @@ export function createCollections(context: FormsContext): CollectionConfig[] {
       }),
     },
     access: { create: manage, read: manage, readVersions: manage, update: manage, delete: manage },
-    versions: { drafts: true },
+    // No limit from Payload: it would remove what people saved themselves. `thinVersions` tidies up what the builder saved.
+    versions: { drafts: true, maxPerDoc: 0 },
     fields: [
       { name: 'title', type: 'text', required: true, admin: { description: 'For your team. Visitors don’t see it.' } },
       {
@@ -74,18 +76,24 @@ export function createCollections(context: FormsContext): CollectionConfig[] {
     endpoints: createEndpoints(context),
     hooks: {
       beforeChange: [
-        ({ data, originalDoc, operation, req }) => {
+        async ({ data, originalDoc, operation, req }) => {
           // The builder says which version it started from, so two people can't undo each other's work unseen.
           const seen = req.query?.seen
           if (operation === 'update' && typeof seen === 'string' && originalDoc?.updatedAt && Date.parse(seen) !== Date.parse(originalDoc.updatedAt as string)) {
-            throw new APIError('Someone else changed this form in the meantime.', 409, null, true)
+            throw changedMeanwhile()
+          }
+          if (operation === 'update' && typeof seen === 'string' && originalDoc) {
+            // Two saves can start from the same version at the same moment. Only one may replace it.
+            const key = `save:${originalDoc.id}:${Date.parse(seen)}`
+            if (!(await claim(req.payload, slugs.locks, key, req))) throw changedMeanwhile()
+            req.context.payloadFormsLock = key
           }
           return { ...data, autosaved: savedByBuilder(req) && data._status !== 'published' }
         },
       ],
       afterChange: [
         async ({ doc, req }) => {
-          if (doc._status === 'published') await saveVersion(context, req, doc)
+          if (doc._status === undefined || doc._status === 'published') await saveVersion(context, req, doc.id)
           else if (savedByBuilder(req)) await thinVersions(slugs.forms, req, doc.id)
           return doc
         },
@@ -101,9 +109,16 @@ export function createCollections(context: FormsContext): CollectionConfig[] {
           if (totalDocs) {
             throw new APIError(`This form has ${totalDocs} ${totalDocs === 1 ? 'response' : 'responses'}. Delete them first, or stop accepting responses instead.`, 409, null, true)
           }
-          // Files someone chose without sending the form.
-          if (options.uploads) await req.payload.delete({ collection: slugs.files, where: { form: { equals: id } }, req, overrideAccess: true })
-          await req.payload.delete({ collection: slugs.versions, where: { form: { equals: id } }, req, overrideAccess: true })
+        },
+        remember(slugs.versions, 'form'),
+        ...(options.uploads ? [remember(slugs.files, 'form')] : []),
+      ],
+      afterDelete: [forget],
+      afterError: [
+        async ({ req }) => {
+          // A save that failed must not stand in the way of the next one. With transactions the lock is gone already.
+          const key = req.context.payloadFormsLock
+          if (typeof key === 'string') await release(req.payload, slugs.locks, { key }).catch(() => { /* Tidied up later. */ })
         },
       ],
     },
@@ -117,9 +132,13 @@ export function createCollections(context: FormsContext): CollectionConfig[] {
     access: { create: nobody, read: manage, update: nobody, delete: nobody },
     versions: false,
     fields: [
-      { name: 'form', type: 'relationship', relationTo: slugs.forms, required: true, index: true },
+      // Not required, here and below, so that the database can delete the form first: see `remember`.
+      { name: 'form', type: 'relationship', relationTo: slugs.forms, index: true },
       { name: 'number', type: 'number', required: true },
       { name: 'definition', type: 'json', required: true },
+      // Published with the form, and private. Later drafts don't change what happens to responses.
+      { name: 'followUps', type: 'json' },
+      { name: 'keepDays', type: 'number', index: true },
     ],
     indexes: [{ fields: ['form', 'number'], unique: true }],
   }
@@ -158,13 +177,8 @@ export function createCollections(context: FormsContext): CollectionConfig[] {
     indexes: [{ fields: ['form', 'key'], unique: true }, { fields: ['form', 'createdAt'] }],
     endpoints: createResponseEndpoints(context),
     hooks: {
-      beforeDelete: [
-        async ({ id, req }) => {
-          // Payload has already checked that this user may delete the response. What was done with it goes too.
-          await req.payload.delete({ collection: slugs.deliveries, where: { response: { equals: id } }, req, overrideAccess: true })
-          if (options.uploads) await req.payload.delete({ collection: slugs.files, where: { response: { equals: id } }, req, overrideAccess: true })
-        },
-      ],
+      beforeDelete: [remember(slugs.deliveries, 'response'), ...(options.uploads ? [remember(slugs.files, 'response')] : [])],
+      afterDelete: [forget],
     },
   }
 
@@ -176,11 +190,13 @@ export function createCollections(context: FormsContext): CollectionConfig[] {
     access: { create: nobody, read: manage, update: nobody, delete: nobody },
     versions: false,
     fields: [
-      { name: 'form', type: 'relationship', relationTo: slugs.forms, required: true, index: true },
-      { name: 'response', type: 'relationship', relationTo: slugs.responses, required: true, index: true },
+      { name: 'form', type: 'relationship', relationTo: slugs.forms, index: true },
+      { name: 'response', type: 'relationship', relationTo: slugs.responses, index: true },
       { name: 'followUp', type: 'json', required: true },
-      { name: 'status', type: 'select', required: true, options: ['waiting', 'sent', 'failed'] },
+      { name: 'status', type: 'select', required: true, options: ['waiting', 'sending', 'sent', 'failed'] },
       { name: 'attempts', type: 'number', required: true, defaultValue: 0 },
+      // Counts every try, also after someone pressed "Try again". Each number can be claimed once.
+      { name: 'tries', type: 'number', required: true, defaultValue: 0 },
       { name: 'nextAttemptAt', type: 'date' },
       { name: 'finishedAt', type: 'date' },
       { name: 'error', type: 'text' },
@@ -190,7 +206,7 @@ export function createCollections(context: FormsContext): CollectionConfig[] {
   }
 
   const files = options.uploads ? { files: fileCollection(context, { create: nobody, read: manage, update: nobody, delete: nobody }) } : {}
-  const all: Partial<Record<keyof typeof slugs, CollectionConfig>> = { forms, versions, responses, deliveries, ...files }
+  const all: Partial<Record<keyof typeof slugs, CollectionConfig>> = { forms, versions, responses, deliveries, locks: lockCollection(slugs.locks), ...files }
   return (Object.entries(all) as [keyof typeof slugs, CollectionConfig][]).map(([name, collection]) => options.overrides?.[name]?.(collection) ?? collection)
 }
 
@@ -200,18 +216,48 @@ export function createCollections(context: FormsContext): CollectionConfig[] {
  * has them. Without one (SQLite by default), a failure here leaves the previous
  * version live, and publishing again repairs it.
  */
-async function saveVersion(context: FormsContext, req: PayloadRequest, form: { id: number | string; definition: unknown }) {
+async function saveVersion(context: FormsContext, req: PayloadRequest, id: number | string) {
   const { slugs } = context
-  if (!isRecord(form.definition)) return
+  // Read again, because the caller may have asked for only some fields. The user was just allowed to save it.
+  const form = await req.payload.findByID({ collection: slugs.forms, id, draft: false, depth: 0, disableErrors: true, req, overrideAccess: true }) as unknown as { id: number | string; _status?: string; definition: unknown; followUps?: unknown; keepDays?: number | null } | null
+  if (form?._status !== 'published' || !isRecord(form.definition)) return
+  const settings = { followUps: form.followUps ?? null, keepDays: form.keepDays ?? null }
   const latest = await latestVersion(context, req.payload, form.id, req)
-  if (latest && stableStringify(latest.definition) === stableStringify(form.definition)) return
+  if (latest && stableStringify(latest.definition) === stableStringify(form.definition)) {
+    if (stableStringify({ followUps: latest.followUps ?? null, keepDays: latest.keepDays ?? null }) !== stableStringify(settings)) {
+      await req.payload.update({ collection: slugs.versions, id: latest.id, data: settings as never, depth: 0, req, overrideAccess: true })
+    }
+    return
+  }
   await req.payload.create({
     collection: slugs.versions,
-    data: { form: form.id, number: (latest?.number ?? 0) + 1, definition: form.definition },
+    data: { form: form.id, number: (latest?.number ?? 0) + 1, definition: form.definition, ...settings } as never,
     req,
     // Nobody may write versions directly. The user was allowed to publish the form.
     overrideAccess: true,
   })
+}
+
+const changedMeanwhile = () => new APIError('Someone else changed this form in the meantime.', 409, null, true)
+
+/**
+ * What belongs to a document is deleted after it. Payload can still refuse a
+ * deletion once `beforeDelete` ran, for example while someone else has the
+ * document open, and without transactions nothing would bring the rest back.
+ * The database clears the relationships, so the ids are looked up before.
+ */
+const remember = (collection: CollectionSlug, field: string): CollectionBeforeDeleteHook => async ({ id, req }) => {
+  // Payload has already checked that this user may delete the document.
+  const { docs } = await req.payload.find({ collection, where: { [field]: { equals: id } }, depth: 0, pagination: false, select: {}, req, overrideAccess: true })
+  const all = (req.context.payloadFormsParts ??= {}) as Record<string, { collection: CollectionSlug; ids: (number | string)[] }[]>
+  ;(all[`${id}`] ??= []).push({ collection, ids: docs.map((doc) => (doc as { id: number | string }).id) })
+}
+const forget: CollectionAfterDeleteHook = async ({ id, req }) => {
+  const all = (req.context.payloadFormsParts ?? {}) as Record<string, { collection: CollectionSlug; ids: (number | string)[] }[]>
+  for (const { collection, ids } of all[`${id}`] ?? []) {
+    if (ids.length) await req.payload.delete({ collection, where: { id: { in: ids } }, depth: 0, req, overrideAccess: true })
+  }
+  delete all[`${id}`]
 }
 
 const savedByBuilder = (req: PayloadRequest) => req.query?.builder === 'true'

@@ -58,12 +58,16 @@ export function useAutosave(save: (draft: Draft) => Promise<'ok' | 'failed' | 'c
   const pending = useRef<Draft | undefined>(undefined)
   const running = useRef<Promise<boolean> | undefined>(undefined)
   const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
+  const held = useRef<Promise<unknown> | undefined>(undefined)
   const latest = useRef(save)
   latest.current = save
 
   /** Saves what is waiting right now. Resolves to false when it could not. */
   const flush = useCallback((): Promise<boolean> => {
     clearTimeout(timer.current)
+    if (held.current) return held.current.then(() => flush())
+    // Otherwise the work below would be over before it is remembered as running, and stay remembered.
+    if (!running.current && !pending.current) return Promise.resolve(true)
     running.current ??= (async () => {
       try {
         while (pending.current) {
@@ -91,6 +95,12 @@ export function useAutosave(save: (draft: Draft) => Promise<'ok' | 'failed' | 'c
     clearTimeout(timer.current)
     timer.current = setTimeout(() => void flush(), delay)
   }, [flush, delay])
-  const stop = useCallback(() => clearTimeout(timer.current), [])
-  return { state, schedule, flush, stop, isWaiting: () => pending.current !== undefined }
+  /** Saves what is waiting and then does something else, such as publishing. Changes made meanwhile are saved after it. */
+  const exclusive = useCallback(async <T,>(task: () => Promise<T>): Promise<T | undefined> => {
+    if (!(await flush())) return
+    const work = task()
+    const over = held.current = work.then(() => {}, () => {}).then(() => { if (held.current === over) held.current = undefined })
+    return work.finally(() => over)
+  }, [flush])
+  return { state, schedule, flush, exclusive, isWaiting: () => pending.current !== undefined || running.current !== undefined || held.current !== undefined }
 }

@@ -1,4 +1,5 @@
 import { isRecord, isSafeUrl, validateDefinition, type FollowUp, type FormDefinition, type Question } from '../core/index.js'
+import { RESERVED_IDS } from '../core/util.js'
 
 export interface ImportedForm {
   title: string
@@ -9,6 +10,7 @@ export interface ImportedForm {
 }
 
 type Doc = Record<string, any>
+const PAGE = 'page-1'
 const FORMAT = { bold: 1, italic: 2 }
 
 /** Rich text (Lexical, or the older Slate) as the simple formatting this plugin uses. */
@@ -53,12 +55,12 @@ const TYPES: Record<string, string> = { text: 'shortText', textarea: 'longText',
 export function fromFormBuilder(doc: unknown): ImportedForm {
   const form: Doc = isRecord(doc) ? doc : {}
   const notes: string[] = []
-  const taken = new Set<string>()
+  const taken = new Set<string>([PAGE])
   const toId = (raw: unknown, fallback: string, used: Set<string>) => {
     const base = String(raw ?? '').normalize('NFKD').replace(/[^\w-]+/g, '-').replace(/^[^A-Za-z0-9]+|-+$/g, '').slice(0, 50) || fallback
     let id = base
-    for (let count = 2; used.has(id); count++) id = `${base}-${count}`
-    used.add(id)
+    for (let count = 2; used.has(id.toLowerCase()) || RESERVED_IDS.has(id); count++) id = `${base}-${count}`
+    used.add(id.toLowerCase())
     return id
   }
   const ids = new Map<string, string>()
@@ -101,7 +103,7 @@ export function fromFormBuilder(doc: unknown): ImportedForm {
   if (form.confirmationType === 'redirect') notes.push(redirect ? 'The form used to redirect after sending. The thank-you page now has a button to that address.' : 'The form used to redirect to a page of your site. Set the button of the thank-you page.')
   const message = form.confirmationType === 'redirect' ? '' : richTextToText(form.confirmationMessage)
   const definition: FormDefinition = {
-    pages: [{ id: 'page-1', questions }],
+    pages: [{ id: PAGE, questions }],
     ...(form.submitButtonLabel && { submitLabel: String(form.submitButtonLabel) }),
     ...((message || (typeof redirect === 'string' && isSafeUrl(redirect))) && { confirmation: { ...(message && { message }), ...(typeof redirect === 'string' && isSafeUrl(redirect) && { button: 'Continue', url: redirect }) } }),
   }

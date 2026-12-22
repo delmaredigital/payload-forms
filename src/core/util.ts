@@ -4,6 +4,9 @@ import type { LocalizedText } from './types.js'
 export const isId = (value: unknown): value is string =>
   typeof value === 'string' && /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/.test(value) && !(value in {})
 
+/** Ids with a meaning of their own: `{{answers}}`, the two extra pages, and stored encrypted answers. */
+export const RESERVED_IDS: ReadonlySet<string> = new Set(['answers', 'welcome', 'confirmation', 'encrypted'])
+
 export const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null && !Array.isArray(value)
 

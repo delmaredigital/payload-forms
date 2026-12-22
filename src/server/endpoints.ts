@@ -2,11 +2,11 @@ import { commitTransaction, headersWithCors, initTransaction, killTransaction, t
 import { checkFile, evaluateForm, fileType, readAnswers, type AnswerError, type FileSettings } from '../core/index.js'
 import { isRecord } from '../core/util.js'
 import { findLive, toId, type VersionDoc } from './live.js'
-import type { FormsContext, LiveForm } from './options.js'
+import type { FormsContext, LiveForm, VerifyArgs } from './options.js'
 import { art } from './art.js'
 import { columns, heading, responseRow, row } from './csv.js'
 import { deleteExpired, deliver, deliverDue, planFollowUps } from './followUps.js'
-import { attachFiles, contentFits, deleteAbandonedFiles, findFiles, maxFileBytes, storeFile } from './files.js'
+import { attachFiles, contentFits, deleteAbandonedFiles, findFiles, maxFileBytes, storeFile, tooManyWaiting } from './files.js'
 import { safeMessage } from './log.js'
 import { createMemoryStore } from './rateLimit.js'
 
@@ -53,6 +53,8 @@ export function createEndpoints(context: FormsContext): Endpoint[] {
     path: '/:id/submit', method: 'post',
     handler: async (req) => {
       const { payload } = req
+      // Payload reads options from here, such as edits to pictures. Those are not for visitors.
+      req.query = {}
       // Browsers ask permission before another site may send JSON, so this also stops plain cross-site form posts.
       if (!/^application\/json\b/i.test(req.headers.get('content-type') ?? '')) return refuse(req, 'badRequest')
 
@@ -94,21 +96,16 @@ export function createEndpoints(context: FormsContext): Endpoint[] {
       const seen = evaluateForm(version.definition, body.answers, types)
       if (Object.keys(seen.errors).length) return refuse(req, 'invalidAnswers', seen.errors)
       const { answers, files, errors } = options.uploads ? await findFiles(context, req, form.id, version.definition, seen.answers) : { answers: seen.answers, files: [], errors: undefined }
-      if (errors) return refuse(req, 'invalidAnswers', errors)
+      // The other copy of the same request may have used the files a moment ago.
+      if (errors) return (await alreadySaved()) ? accept(req) : refuse(req, 'invalidAnswers', errors)
 
       // Last, because most services accept a token only once.
-      if (verify) {
-        try {
-          const token = typeof body.token === 'string' ? body.token : undefined
-          if (!(await verify({ req, form, answers, token }))) return refuse(req, 'verificationFailed')
-        } catch (error) {
-          payload.logger.error({ msg: `[payload-forms] the spam check for form ${form.id} failed: ${safeMessage(error)}` })
-          return refuse(req, 'unavailable')
-        }
-      }
+      const refused = await check({ req, form, answers, token: typeof body.token === 'string' ? body.token : undefined, sending: 'response' })
+      if (refused) return refuse(req, refused)
 
       const locale = toLocale(body.locale)
       let planned: (number | string)[]
+      let created: number | string | undefined
       // The response and what has to happen next are stored together, where the database has transactions.
       const own = await initTransaction(req)
       try {
@@ -122,11 +119,14 @@ export function createEndpoints(context: FormsContext): Endpoint[] {
           // Nobody may create responses directly. This is the checked way in.
           overrideAccess: true, req,
         })
-        await attachFiles(context, req, (response as { id: number | string }).id, files)
-        planned = await planFollowUps(context, req, { form: form.id, response: (response as { id: number | string }).id, followUps: live.followUps, seen })
+        created = (response as { id: number | string }).id
+        await attachFiles(context, req, created, files)
+        planned = await planFollowUps(context, req, { form: form.id, response: created, followUps: version.followUps, seen })
         if (own) await commitTransaction(req)
       } catch (error) {
         if (own) await killTransaction(req)
+        // Without transactions, a response whose follow-ups are missing would look complete. The visitor can send it again.
+        else if (created !== undefined) await undo(req, created, files)
         // Two copies arrived together: the unique index let one through.
         if (await alreadySaved()) return accept(req)
         payload.logger.error({ msg: `[payload-forms] could not save a response to form ${form.id}: ${safeMessage(error)}` })
@@ -137,11 +137,11 @@ export function createEndpoints(context: FormsContext): Endpoint[] {
         for (const id of planned) await deliver(context, payload, id)
         // Sites without a cron job still get their retries and deletions this way.
         await deliverDue(context, payload, 5)
-        if (live.keepDays) await deleteExpired(context, payload, form.id)
+        if (live.latest.keepDays) await deleteExpired(context, payload, form.id)
         await deleteAbandonedFiles(context, payload)
       }
       const quietly = () => work().catch((error: unknown) => payload.logger.error({ msg: `[payload-forms] follow-ups stopped: ${safeMessage(error)}` }))
-      if (planned.length || live.keepDays || options.uploads) {
+      if (planned.length || live.latest.keepDays || options.uploads) {
         if (options.followUps?.background) options.followUps.background(quietly)
         else await Promise.race([quietly(), new Promise((done) => setTimeout(done, 5000).unref())])
       }
@@ -149,11 +149,35 @@ export function createEndpoints(context: FormsContext): Endpoint[] {
     },
   }
 
+  /** Asks the site's own spam check. */
+  async function check(args: VerifyArgs): Promise<SubmitErrorCode | undefined> {
+    try {
+      if (verify && !(await verify(args))) return 'verificationFailed'
+    } catch (error) {
+      args.req.payload.logger.error({ msg: `[payload-forms] the spam check for form ${args.form.id} failed: ${safeMessage(error)}` })
+      return 'unavailable'
+    }
+  }
+
+  /** Takes back a response that was only partly stored. */
+  async function undo({ payload }: PayloadRequest, response: number | string, files: (number | string)[]) {
+    try {
+      if (files.length) await payload.update({ collection: slugs.files, where: { id: { in: files } }, data: { response: null } as never, depth: 0, overrideAccess: true })
+      // Its follow-ups go with it.
+      await payload.delete({ collection: slugs.responses, id: response, depth: 0, overrideAccess: true })
+    } catch (error) {
+      payload.logger.error({ msg: `[payload-forms] response ${response} was stored without its follow-ups: ${safeMessage(error)}` })
+    }
+  }
+
   /** Takes one file, before the form is sent. The body is the file itself. */
   const upload: Endpoint = {
     path: '/:id/files', method: 'post',
     handler: async (req) => {
       const { payload } = req
+      const { question: wanted, version: number, ending } = (req.query ?? {}) as Record<string, unknown>
+      // Payload reads options from here, such as edits to pictures. Those are not for visitors.
+      req.query = {}
       const maxBytes = maxFileBytes(context)!
       // Like JSON, a type that other sites can't send without asking.
       if (!/^application\/octet-stream\b/i.test(req.headers.get('content-type') ?? '')) return refuse(req, 'badRequest')
@@ -166,11 +190,17 @@ export function createEndpoints(context: FormsContext): Endpoint[] {
       if (!live) return refuse(req, 'notFound')
       if (!(await mayRespond({ req, form: live.form }))) return refuse(req, 'notAllowed')
       if (live.closed) return refuse(req, 'closed')
-      const { question: wanted, version: number, ending } = (req.query ?? {}) as Record<string, unknown>
       const version = /^\d{1,9}$/.test(String(number)) ? await usableVersion(req, live.form.id, live.latest, Number(number)) : undefined
       if (!version) return refuse(req, 'formChanged')
       const question = version.definition.pages.flatMap(({ questions }) => questions).find(({ id, type }) => id === wanted && type === 'file')
       if (!question || typeof ending !== 'string' || !fileType(ending)) return refuse(req, 'badRequest')
+      if (await tooManyWaiting(context, req, live.form.id)) {
+        payload.logger.error({ msg: `[payload-forms] form ${live.form.id} takes no more files, because too many are waiting for their form to be sent` })
+        return refuse(req, 'unavailable')
+      }
+      // Before the file is read, so that programs can't make the server do the work.
+      const refused = await check({ req, form: live.form, answers: {}, token: req.headers.get('x-form-token') ?? undefined, sending: 'file' })
+      if (refused) return refuse(req, refused)
 
       const bad = (problem: AnswerError) => reply(req, { ok: false, error: 'badFile', problem } satisfies UploadResult, STATUS.badFile)
       const data = await readBytes(req, maxBytes)
@@ -230,22 +260,28 @@ export function createEndpoints(context: FormsContext): Endpoint[] {
       const cols = columns(versions, types)
       const status = req.query?.status
       const where: Where = { and: [{ form: { equals: id } }, ...(status === 'new' || status === 'done' ? [{ status: { equals: status } }] : [])] }
-      const page = async (number: number) => await payload.find({ collection: slugs.responses, where, sort: ['createdAt', 'id'], limit: 200, page: number, ...mine }) as unknown as {
-        docs: { id: number | string; version: number | string; answers: unknown; createdAt: string; status?: string; note?: string; locale?: string }[]; hasNextPage: boolean
-      }
+      interface Row { id: number | string; version: number | string; answers: unknown; createdAt: string; status?: string; note?: string; locale?: string }
+      const until = new Date().toISOString()
+      // Continues after the last row and not at a page number: the list can change while it is read.
+      const after = async (last: Row | undefined) => (await payload.find({
+        collection: slugs.responses, sort: ['createdAt', 'id'], limit: BATCH, pagination: false, ...mine,
+        where: { and: [where, { createdAt: { less_than_equal: until } }, ...(last ? [{ or: [{ createdAt: { greater_than: last.createdAt } }, { and: [{ createdAt: { equals: last.createdAt } }, { id: { greater_than: last.id } }] }] }] : [])] },
+      })).docs as unknown as Row[]
       const encoder = new TextEncoder()
-      let next: number | undefined = 1
+      let last: Row | undefined
+      let done = false
       const body = new ReadableStream<Uint8Array>({
         async pull(controller) {
-          if (next === undefined) return controller.close()
+          if (done) return controller.close()
           // The first characters tell Excel that this is UTF-8.
-          let text = next === 1 ? `\uFEFF${row(['Response', 'Sent', 'Status', ...cols.map(heading), 'Note', 'Language'])}` : ''
-          const { docs, hasNextPage } = await page(next)
+          let text = !last ? `\uFEFF${row(['Response', 'Sent', 'Status', ...cols.map(heading), 'Note', 'Language'])}` : ''
+          const docs = await after(last)
           for (const response of docs) {
             const version = versions.find((version) => version.id === response.version)
             text += row([String(response.id), response.createdAt, response.status === 'done' ? 'Done' : 'New', ...responseRow(response, cols, version?.definition, types), response.note ?? '', response.locale ?? ''])
           }
-          next = hasNextPage ? next + 1 : undefined
+          last = docs.at(-1)
+          done = docs.length < BATCH
           controller.enqueue(encoder.encode(text))
         },
       })
@@ -259,6 +295,8 @@ export function createEndpoints(context: FormsContext): Endpoint[] {
   return [picture, read, submit, exportCsv, ...(options.uploads ? [upload] : [])]
 }
 
+/** Responses read at once for an export. */
+const BATCH = 200
 const reply = (req: PayloadRequest, body: object, status: number) =>
   Response.json(body, { status, headers: headersWithCors({ headers: new Headers({ 'Cache-Control': 'no-store' }), req }) })
 
@@ -277,10 +315,7 @@ export function createResponseEndpoints(context: FormsContext): Endpoint[] {
       })
       const doc = docs[0] as unknown as { id: number | string; status: string } | undefined
       if (!doc) return reply(req, { ok: false }, 404)
-      if (doc.status === 'sent') return reply(req, { ok: true, status: 'sent' }, 200)
-      // Nobody may change deliveries directly. This user may change the response they belong to.
-      await payload.update({ collection: slugs.deliveries, id: doc.id, data: { status: 'waiting', attempts: 0 } as never, depth: 0, overrideAccess: true })
-      return reply(req, { ok: true, status: await deliver(context, payload, doc.id) }, 200)
+      return reply(req, { ok: true, status: await deliver(context, payload, doc.id, { again: true }) }, 200)
     },
   }
   async function mayUpdate(payload: Payload, req: PayloadRequest, id: string) {
