@@ -26,6 +26,14 @@ describe('what an action needs', () => {
     expect(issues(definition, { email: 'email' }, rule('email', 'answered'))).toEqual([])
     expect(issues(definition, { email: 'email' }, rule('topic', 'answered'))).toHaveLength(1)
   })
+  it('takes a rule that can only be true with an answer', () => {
+    const optional = form(email({ required: false }))
+    expect(issues(optional, { email: 'email' }, rule('email', 'contains', '@example.com'))).toEqual([])
+    expect(issues(optional, { email: 'email' }, { match: 'any', conditions: [...rule('email', 'is', 'a@example.com').conditions, ...rule('email', 'is', 'b@example.com').conditions] })).toEqual([])
+    expect(issues(optional, { email: 'email' }, rule('email', 'notAnswered'))).toHaveLength(1)
+    // “Is not” never holds for an empty answer.
+    expect(issues(optional, { email: 'email' }, rule('email', 'isNot', 'a@example.com'))).toEqual([])
+  })
   it('refuses a rule that also holds without the answer', () => {
     const when: Rule = { match: 'any', conditions: [...rule('email', 'answered').conditions, ...rule('topic', 'answered').conditions] }
     expect(issues(form(email({ required: false })), { email: 'email' }, when)).toHaveLength(1)

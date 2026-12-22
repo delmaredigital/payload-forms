@@ -103,6 +103,14 @@ describe('actions', () => {
     expect(run.mock.calls[0]![0]).toMatchObject({ inputs: { diet: 'Other' }, sources: { diet: { id: 'diet', text: 'Other' } }, delivery: { attempt: 1 }, response: { answers: { diet: 'other' } } })
   })
 
+  it('counts a try someone asked for, so an action can tell it is not the first', async () => {
+    run.mockRejectedValueOnce(new Error('down'))
+    const id = await send([action('custom')])
+    const [delivery] = await deliveries(id)
+    expect((await site.request('POST', `/form-responses/${delivery.response}/follow-ups/${delivery.id}/retry`, undefined, { as: site.tokens.editor })).status).toBe(200)
+    expect(run.mock.calls.map(([args]) => args.delivery.attempt).slice(-2)).toEqual([1, 2])
+  })
+
   it.each([500, 302])('tries again after status %i, with the same id, and in the end gives up', async (status) => {
     answerWith = status
     const id = await send([action('crm')])

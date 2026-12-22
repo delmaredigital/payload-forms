@@ -67,6 +67,18 @@ describe('follow-ups in the builder', () => {
     await screen.findByText('Your form is live.')
   })
 
+  it('shows a question that stopped fitting, so it can be cleared', async () => {
+    cleanup()
+    const save = vi.fn(async (_: Draft) => ({ ok: true }) as const)
+    const dated = [{ name: 'crm', label: 'Send it', inputs: [{ name: 'day', label: 'Day', types: ['date'] }] }]
+    render(<Builder initial={{ title: 'Lunch', definition, acceptingResponses: true, followUps: [{ id: 'f1', type: 'action', action: 'crm', inputs: { day: 'q1' } }] }} published={false} changed save={save} publish={save} actions={dated} />)
+    await user.click(button('Settings'))
+    const select = screen.getByRole('combobox', { name: 'Day (optional)' }) as HTMLSelectElement
+    expect(select.selectedOptions[0]!.text).toBe('Your name (doesn’t fit)')
+    await user.selectOptions(select, 'Leave empty')
+    await waitFor(() => expect(save.mock.lastCall![0].followUps![0]).not.toHaveProperty('inputs.day'), { timeout: 3000 })
+  })
+
   it('takes several addresses and names a wrong one', async () => {
     const { last } = await open()
     await user.click(button('Email your team'))

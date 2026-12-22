@@ -1,6 +1,6 @@
 import { conditionHolds, OPERATORS, type Evaluation } from './evaluate.js'
 import { checkText, defaultQuestionTypes, formatAnswer, LIMITS } from './questionTypes.js'
-import type { Answers, FormDefinition, LocalizedText, Question, QuestionTypes, Rule } from './types.js'
+import type { Answers, Condition, FormDefinition, LocalizedText, Question, QuestionTypes, Rule } from './types.js'
 import { isId, isRecord, own, resolveText } from './util.js'
 import { valueFits } from './validate.js'
 
@@ -71,8 +71,10 @@ export function validateFollowUps(input: unknown, definition: FormDefinition, ty
   const asked = (id: unknown) => { const question = typeof id === 'string' ? questions.get(id) : undefined; return question && types.get(question.type)?.kind !== 'none' ? question : undefined }
   const alwaysAnswered = (question: Question, when: unknown) =>
     (question.required && !question.showWhen && !definition.pages.some((page) => page.showWhen && page.questions.includes(question)))
-    || (isRecord(when) && Array.isArray(when.conditions) && (when.match === 'all' || when.conditions.length === 1)
-      && when.conditions.some((condition) => isRecord(condition) && condition.question === question.id && condition.operator === 'answered'))
+    || (isRecord(when) && Array.isArray(when.conditions) && when.conditions.length > 0
+      && when.conditions[when.match === 'any' ? 'every' : 'some']((condition) => isRecord(condition) && condition.question === question.id
+        // Only an answer can make this condition true.
+        && !conditionHolds({ pages: new Set(), questions: new Set([question.id]), answers: {}, errors: {} }, condition as unknown as Condition)))
   const ids = new Set<string>()
   input.forEach((followUp, index) => {
     const at = `Follow-up ${index + 1}`

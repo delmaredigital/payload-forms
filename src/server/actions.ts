@@ -20,7 +20,7 @@ export interface ActionArgs {
   /** The question behind each of the `inputs`. Everything else in `response.questions` is what the editor added to the form. */
   sources: Record<string, AnsweredQuestion>
   /** The id stays the same when a delivery is tried again, so a receiver can tell. */
-  delivery: { id: number | string; attempt: number }
+  delivery: { id: number | string; /** 1 for the first try. Counts every try, also those someone asked for. */ attempt: number }
 }
 
 /** Something a site lets editors do with responses. Throw to have it tried again later. */

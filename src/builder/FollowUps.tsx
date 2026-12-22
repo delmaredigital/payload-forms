@@ -1,5 +1,5 @@
 import { useLayoutEffect, useRef } from 'react'
-import { fitsInput, isEmail, type ActionFollowUp, type ActionInfo, type EmailFollowUp, type FollowUp, type LocalizedText, type Question } from '../core/index.js'
+import { fitsInput, isEmail, type ActionFollowUp, type ActionInfo, type ActionInput, type EmailFollowUp, type FollowUp, type LocalizedText, type Question } from '../core/index.js'
 import { useEditor } from './editor.js'
 import { nameOf } from './meta.js'
 import * as ops from './ops.js'
@@ -61,6 +61,13 @@ export function FollowUps({ followUps, actions, me, title, onChange }: {
   const set = (index: number, changes: object, key: string) => onChange(followUps.map((followUp, at) => (at === index ? ops.patch(followUp, changes) : followUp)), `${followUps[index]!.id}:${key}`)
   const actionOf = (followUp: ActionFollowUp) => actions.find((action) => action.name === followUp.action)
 
+  // A question that stopped fitting stays visible, so it can be replaced or cleared.
+  const unfit = (input: ActionInput, id?: string) => {
+    const question = asked.find((one) => one.id === id)
+    if (!id || (question && fitsInput(input, question))) return []
+    return [{ value: id, label: question ? `${name(question)} (doesn’t fit)` : 'A question that is no longer in the form' }]
+  }
+
   const card = (followUp: FollowUp, index: number) => {
     const email = followUp.type === 'email'
     const toVisitor = email && 'question' in followUp.to
@@ -84,7 +91,7 @@ export function FollowUps({ followUps, actions, me, title, onChange }: {
               {!actionOf(followUp) && <p className="pfb-problem">This site no longer offers this. Remove it, or ask your developer.</p>}
               {actionOf(followUp)?.inputs?.map((input) => (
                 <SelectRow
-                  key={input.name} label={`${input.label}${input.required ? '' : ' (optional)'}`} value={followUp.inputs?.[input.name] ?? ''} options={[{ value: '', label: input.required ? 'Choose a question' : 'Leave empty' }, ...options(asked.filter((question) => fitsInput(input, question)))]}
+                  key={input.name} label={`${input.label}${input.required ? '' : ' (optional)'}`} value={followUp.inputs?.[input.name] ?? ''} options={[{ value: '', label: input.required ? 'Choose a question' : 'Leave empty' }, ...options(asked.filter((question) => fitsInput(input, question))), ...unfit(input, followUp.inputs?.[input.name])]}
                   onChange={(question) => set(index, { inputs: ops.patch(followUp.inputs ?? {}, { [input.name]: question || undefined }) }, input.name)}
                 />
               ))}

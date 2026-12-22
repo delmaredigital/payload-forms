@@ -99,7 +99,7 @@ export async function deliver(context: FormsContext, payload: Payload, id: Id, {
         await killTransaction(req)
         return
       }
-      const result = await run(context, payload, delivery, { attempt, typed, action, req })
+      const result = await run(context, payload, delivery, { attempt: turn, typed, action, req })
       const mine = await write({ status: 'sent', error: null, nextAttemptAt: null, finishedAt: new Date().toISOString(), record: result?.record ?? null }, transaction ? req : undefined)
       if (transaction) await commitTransaction(req)
       return mine ? 'sent' : undefined
