@@ -184,14 +184,25 @@ export function Builder(props: BuilderProps) {
     return () => window.removeEventListener('keydown', onKey)
   }, [undo, redo, mode])
 
-  const onPublish = async () => {
+  const findProblems = (named: boolean): { message: string; id?: string }[] => {
     const issues = [
-      ...(draft.title.trim() ? [] : [{ message: 'Give the form a name first. Only your team sees it.' }]),
+      ...(!named || draft.title.trim() ? [] : [{ message: 'Give the form a name first. Only your team sees it.' }]),
       ...validateDefinition(definition, types).map(({ message, id }) => ({ message, id })),
     ]
     // A broken form can make a follow-up look broken too, so its own problems come first.
     if (!issues.length) issues.push(...validateFollowUps(draft.followUps, definition, types, props.actions?.filter(({ hidden }) => !hidden)).map(({ message }) => ({ message, id: 'followUps' })))
     if (!issues.length) issues.push(...checkExtensions(extensions, draft.extensions, definition, types).map(({ message, id = 'followUps' }) => ({ message, id })))
+    return issues
+  }
+  /** Says what the live form would. When that can't be known, it says so instead of thanking for answers nobody checked. */
+  const sendTest = async ({ answers }: { answers: Answers }): Promise<SendResult> => {
+    const issues = findProblems(false)
+    setProblems(issues)
+    if (issues.length) return { ok: false, error: 'unavailable', message: 'These answers can’t be checked yet. Fix what’s listed above first.' }
+    return props.test ? props.test(draft, answers) : { ok: true }
+  }
+  const onPublish = async () => {
+    const issues = findProblems(true)
     setProblems(issues)
     if (issues.length) return
     setPublishing(true)
@@ -323,7 +334,7 @@ export function Builder(props: BuilderProps) {
                 <Device device={device}>
                   <PayloadForm
                     key={attempt} form={{ id: 'test', version: 1, definition, checks: checksOf(draft.followUps, props.actions ?? []) }} answerChecks={answerChecks} locale={locale} fallbackLocale={defaultLocale} questionTypes={allTypes} components={components} fonts={stacks} messages={messages}
-                    serverURL={origin} remember={false} send={async ({ answers }) => props.test?.(draft, answers) ?? { ok: true }} upload={async () => ({ file: 'test' + Math.random().toString(36).slice(2) })} onChange={(_, evaluation) => setSeen(evaluation)}
+                    serverURL={origin} remember={false} isTest send={sendTest} upload={async () => ({ file: 'test' + Math.random().toString(36).slice(2) })} onChange={(_, evaluation) => setSeen(evaluation)}
                   />
                 </Device>
                 </>

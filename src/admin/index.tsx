@@ -58,7 +58,13 @@ function useAdditions({ questionTypes, components, answerChecks, typeOptions, fo
  * builder open since before an update, and only that browser knows it.
  */
 const withVersions = (versions: BuilderSettings['extensions'] = [], definition: FormDefinition, extensions: Record<string, unknown> | undefined) =>
-  ({ definition: { ...definition, versions: stamped(versions, definition.versions) }, extensions: extensions ? { ...extensions, [VERSIONS]: stamped(versions, extensions[VERSIONS]) } : null })
+  ({ definition: withStamps(definition, 'versions', versions), extensions: extensions ? withStamps(extensions, VERSIONS, versions) : null })
+/** Nothing is added where there is nothing to say: the form would look changed. */
+const withStamps = <T extends object>(data: T, key: string, versions: NonNullable<BuilderSettings['extensions']>): T => {
+  const { [key]: given, ...rest } = data as Record<string, unknown>
+  const stamps = stamped(versions, given)
+  return (Object.keys(stamps).length ? { ...rest, [key]: stamps } : rest) as T
+}
 
 /** The builder, as the edit view of the forms collection. */
 export function FormBuilder(props: FormBuilderProps) {
@@ -170,7 +176,7 @@ function Edit({ doc, request, settings, extensions, additions, artBase, readOnly
   const publish = useCallback((draft: Draft) => send({ ...draft, ...withVersions(versions, draft.definition, draft.extensions), _status: 'published' }, 'draft=false'), [send, versions])
   const test = useCallback(async ({ definition, extensions, followUps }: Draft, answers: Answers): Promise<SendResult> => {
     const result = await request<SendResult>(`/${id}/test`, 'POST', { ...withVersions(versions, definition, extensions), followUps, answers })
-    return result.ok ? result.data : { ok: false, error: 'unavailable' }
+    return result.ok ? result.data : { ok: false, error: 'unavailable', message: 'These answers couldn’t be checked. Try again.' }
   }, [id, request, versions])
   const unpublish = useCallback(() => send({ _status: 'draft' }, 'draft=false'), [send])
 
@@ -209,7 +215,7 @@ function Edit({ doc, request, settings, extensions, additions, artBase, readOnly
     <>
       <SetStepNav nav={[{ label: 'Forms', url: `/collections/${slug}` }, { label: doc.title || 'Untitled form' }]} />
       {problem && <p role="alert" style={{ padding: '0 24px 12px', color: 'var(--theme-error-600)' }}>{problem}</p>}
-      {unreadable && <p role="alert" style={{ padding: '0 24px 12px', color: 'var(--theme-error-600)' }}>This form can’t be changed right now and takes no responses, because this site can’t read what a part of it stored: {unreadable}. Nothing is lost. Ask your developer to look at the server’s log.</p>}
+      {unreadable && <p role="alert" style={{ padding: '0 24px 12px', color: 'var(--theme-error-600)' }}>This form can’t be changed right now, because this site can’t read what a part of it stored: {unreadable}. Visitors may not be able to send it either. Nothing is lost. Ask your developer to look at the server’s log.</p>}
       <Builder
         {...additions} extensions={extensions} initial={initial} published={hasPublished} changed={doc._status !== 'published'} readOnly={readOnly || Boolean(unreadable)} test={test} save={save} publish={publish} unpublish={unpublish}
         onDuplicate={() => void duplicate()} onDelete={canDelete ? () => void remove() : undefined} onTitle={onTitle}

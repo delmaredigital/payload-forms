@@ -36,4 +36,4 @@ export const defaultMessages: Record<string, string> = {
 export const errorMessage = ({ code, limit }: AnswerError, messages: Record<string, string> = {}): string =>
   (messages[code] ?? defaultMessages[code]
     // A type the site itself put in the place of an extension's uses the site's own words.
-    ?? messages[code.slice(code.indexOf('/') + 1)] ?? defaultMessages.invalid!).replace('{limit}', () => String(limit ?? ''))
+    ?? messages[/^[^/]+\/([^/]+)$/.exec(code)?.[1] ?? ''] ?? defaultMessages.invalid!).replace('{limit}', () => String(limit ?? ''))

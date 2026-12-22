@@ -3,6 +3,7 @@ import type { FormDefinition, QuestionType, ServerExtension } from '../../src/in
 import { createSite, definition, type Site } from './fixture.js'
 
 const row: QuestionType<number> = { name: 'row', kind: 'number', settings: { rows: (value) => (Number.isInteger(value) ? undefined : 'must be a whole number') }, parse: (value, { rows }: { rows: number }) => (typeof value === 'number' && value <= rows ? { value } : { error: { code: 'noSuchRow' } }) }
+// Keeps what it doesn't know, as a careless one would.
 const ran = vi.fn()
 let site: Site
 /** Version 2 keeps `lists`, a role as an object, and `rows`. Version 1 kept `list`, a word and `count`. */
@@ -11,7 +12,7 @@ const crm: ServerExtension<{ lists: string[] }> = {
   migrate: {
     form: (settings) => { if (settings.list === 'broken') throw new Error('Can’t read this'); return { lists: [settings.list] } },
     question: (role, from) => (role === 'none' ? undefined : { role, from }),
-    type: ({ count }, _, type) => ({ rows: type === 'row' ? count : 0 }),
+    type: ({ count, ...rest }, _, type) => ({ ...rest, rows: type === 'row' ? count : 0 }),
   },
   actions: [{ name: 'note', label: 'Note', run: async ({ settings }) => { ran(settings) } }],
 }
@@ -94,12 +95,35 @@ describe('what an older version of an extension stored', () => {
   })
 
   it.each([
-    ['a newer version', { crm: { sets: 1 }, $versions: { crm: 3 } }, old], ['a newer version in the form itself', null, seats(fresh, undefined, { crm: 3 })], ['something it can’t read', { crm: { list: 'broken' }, $versions: { crm: 1 } }, old], ['settings that come out wrong', null, seats({ count: '5' }, undefined, { crm: 1 })],
+    ['a newer version', { crm: { sets: 1 }, $versions: { crm: 3 } }, old], ['a newer version in the form itself', null, seats(fresh, undefined, { crm: 3 })], ['something it can’t read', { crm: { list: 'broken' }, $versions: { crm: 1 } }, old],
   ])('closes the form and keeps it from being published for %s, and changes nothing', async (_, settings, stored) => {
     const { id, version } = await oldForm(settings, stored)
     expect((await site.request('GET', `/forms/${id}/live`)).status).toBe(410)
     await expect(site.payload.update({ collection: 'forms', id, data: { title: 'New', _status: 'published' }, ...full } as never)).rejects.toMatchObject({ data: { errors: [{ message: expect.stringContaining('“crm”') }] } })
     expect((await raw('form-versions', version)).extensions ?? null).toEqual(settings)
+  })
+})
+
+describe('settings that aren’t valid after an update', () => {
+  const live = async (id: number | string) => (await site.request('GET', `/forms/${id}/live`)).status
+  it.each([['of the wrong kind', { count: '5' }], ['that aren’t known anymore', { count: 5, keep: true }]])('close the live form when they are %s, and an editor can still repair them', async (_, settings) => {
+    const { id } = await oldForm(null, seats(settings, undefined, { crm: 1 }))
+    expect(await live(id)).toBe(410)
+    // The draft is up to date, only not finished. That is what publishing checks.
+    expect((await read(id)).definition.versions).toEqual({ crm: 2 })
+    await expect(site.payload.update({ collection: 'forms', id, data: { _status: 'published' }, ...full } as never)).rejects.toThrow('Definition')
+    await site.payload.update({ collection: 'forms', id, data: { definition: seats(fresh, undefined, { crm: 2 }), _status: 'published' }, ...full } as never)
+    expect(await live(id)).toBe(200)
+  })
+  it('also count when the extension says nothing about them, or the site has its own type there', async () => {
+    const plain = { ...row, settings: { rows: (value: unknown) => ((value as number) <= 3 ? undefined : 'must be 3 or less') } }
+    for (const options of [{ extensions: [{ ...crm, questionTypes: [plain], migrate: { form: crm.migrate!.form } }] }, { extensions: [crm], questionTypes: [{ ...plain, name: 'crm/row' }] }]) {
+      const other = await createSite(options)
+      const { id } = await other.createForm({ definition: seats({ rows: 2 }) })
+      const { docs: [version] } = await other.payload.find({ collection: 'form-versions', ...full } as never) as any
+      await other.payload.db.updateOne({ collection: 'form-versions', id: version.id, data: { definition: seats(options.questionTypes ? { count: 9 } : { rows: 9 }, undefined, { crm: 1 }) } } as never)
+      expect((await other.request('GET', `/forms/${id}/live`)).status).toBe(410)
+    }
   })
 })
 

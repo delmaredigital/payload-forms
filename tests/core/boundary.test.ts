@@ -6,17 +6,20 @@ const src = resolve(import.meta.dirname, '../../src')
 /** Every package a part of the plugin pulls in, through all files it imports. Types don't count: they are gone when it runs. */
 function packages(part: string): string[] {
   const [seen, found] = [new Set<string>(), new Set<string>()]
+  const follow = (file: string, from: string) => {
+    if (!from.startsWith('.')) return void found.add(from)
+    const target = resolve(dirname(file), from.replace(/\.js$/, ''))
+    visit([`${target}.ts`, `${target}.tsx`].find((path) => { try { return readFileSync(path) } catch { return false } })!)
+  }
   const visit = (file: string) => {
     if (seen.has(file)) return
     seen.add(file)
     const code = readFileSync(file, 'utf8')
     // Those loaded later count too.
-    for (const [, from] of code.matchAll(/\b(?:import|require)\(\s*['"]([^'"]+)['"]/g)) if (!from!.startsWith('.')) found.add(from!)
+    for (const [, from] of code.matchAll(/\b(?:import|require)\(\s*['"]([^'"]+)['"]/g)) follow(file, from!)
     for (const [, clause, from] of code.matchAll(/^(?:import|export)\s+(?:([^'"]*?)\s+from\s+)?['"]([^'"]+)['"]/gms)) {
       if (clause?.startsWith('type ') || (clause?.startsWith('{') && clause.slice(1, -1).split(',').every((name) => !name.trim() || name.trim().startsWith('type ')))) continue
-      if (!from!.startsWith('.')) { found.add(from!); continue }
-      const target = resolve(dirname(file), from!.replace(/\.js$/, ''))
-      visit([`${target}.ts`, `${target}.tsx`].find((path) => { try { return readFileSync(path) } catch { return false } })!)
+      follow(file, from!)
     }
   }
   for (const file of readdirSync(join(src, part), { recursive: true }) as string[]) if (/\.tsx?$/.test(file)) visit(join(src, part, file))

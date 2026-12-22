@@ -11,7 +11,7 @@ beforeAll(async () => {
         { name: 'send', label: 'Send', inputs: [{ name: 'email', label: 'Email', types: ['email'], answerCheck: 'plain' }], run: async () => {} },
         { name: 'odd', label: 'Odd', inputs: [{ name: 'email', label: 'Email', answerCheck: 'broken' }], run: async () => {} },
       ],
-      followUps: ({ settings }) => (settings ? [{ id: 'auto', type: 'action', action: 'send', inputs: { email: 'email' } }] : []),
+      followUps: ({ settings }) => { if (settings === 'fail') throw new Error('No idea'); return settings ? [{ id: 'auto', type: 'action', action: 'send', inputs: { email: 'email' } }] : [] },
     }],
     answerChecks: { short: (value: string) => (value.length < 20 ? undefined : { code: 'tooLong', limit: 20 }) },
     followUps: { actions: [{ name: 'print', label: 'Print', inputs: [{ name: 'to', label: 'To', answerCheck: 'short' }], run: async () => {} }] },
@@ -54,6 +54,9 @@ describe('answers that are used for something', () => {
     const when = { match: 'all', conditions: [{ question: 'diet', operator: 'is', value: 'none' }] }
     expect(await test({ followUps: use('crm/send', { when } as object) })).toEqual({ ok: true })
     expect(await test({ followUps: use('crm/send', { when } as object), answers: { ...unusual.answers, diet: 'none' } })).toEqual(refused)
+    // It says so when it can't know, instead of thanking for answers nobody checked.
+    expect(await test({ definition: { pages: [] } })).toMatchObject({ ok: false, error: 'unavailable', message: 'The form has no pages.' })
+    expect(await test({ extensions: { crm: 'fail' } })).toMatchObject({ ok: false, error: 'unavailable', message: expect.stringContaining('The extension "crm" couldn’t say what happens') })
     expect(await test({}, site.tokens.customer)).toMatchObject({ error: 'notFound' })
     expect(await test({}, '')).toMatchObject({ error: 'notFound' })
     expect((await site.payload.count({ collection: 'form-responses', where: { form: { equals: form.id } }, overrideAccess: true } as never)).totalDocs).toBe(0)
@@ -61,9 +64,13 @@ describe('answers that are used for something', () => {
   it('run once', async () => {
     const check = vi.fn()
     const site = await createSite({ answerChecks: { check }, followUps: { actions: [{ name: 'print', label: 'Print', inputs: [{ name: 'to', label: 'To', answerCheck: 'check' }], run: async () => {} }] } })
-    const form = await site.createForm({ followUps: use('print', {}, 'to') })
-    expect((await site.submit(form.id, unusual)).body).toEqual({ ok: true })
-    expect(check).toHaveBeenCalledTimes(1)
+    const when = { match: 'all', conditions: [{ question: 'email', operator: 'answered' }] }
+    for (const followUps of [use('print', {}, 'to'), [...use('print', {}, 'to'), ...use('print', { id: 'g', when }, 'to')]]) {
+      check.mockClear()
+      const form = await site.createForm({ followUps })
+      expect((await site.submit(form.id, unusual)).body).toEqual({ ok: true })
+      expect(check).toHaveBeenCalledTimes(1)
+    }
   })
   it('never fail because the check itself does', async () => {
     const error = vi.spyOn(console, 'error').mockImplementation(() => {})

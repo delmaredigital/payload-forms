@@ -1,6 +1,6 @@
 import { commitTransaction, headersWithCors, initTransaction, killTransaction, type Endpoint, type Payload, type PayloadRequest, type Where } from 'payload'
 import { checkAnswers, checkFile, checksOf, evaluateForm, extensionData, fileType, missingTypes, outdated, readAnswers, ruleHolds, validateDefinition, type AnswerError, type FileSettings, type FormDefinition } from '../core/index.js'
-import { isRecord } from '../core/util.js'
+import { isRecord, own } from '../core/util.js'
 import { findLive, followUpsOf, forVisitors, toId, type FormLookup, type VersionDoc } from './live.js'
 import type { FormsContext, VerifyArgs } from './options.js'
 import { art } from './art.js'
@@ -59,10 +59,12 @@ export function createEndpoints(context: FormsContext): Endpoint[] {
   const evaluate = (version: Pick<VersionDoc, 'definition' | 'followUps' | 'automatic'>, input: unknown) => {
     const run = (checks: Record<string, string[]>) => evaluateForm(version.definition, input, types, checkAnswers(checks, options.answerChecks))
     const followUps = followUpsOf(version)
-    const seen = run(checksOf(followUps, actions))
+    const always = checksOf(followUps, actions)
+    const seen = run(always)
     if (Object.keys(seen.errors).length) return { seen, errors: seen.errors }
     // What only happens for some responses asks for something only of those. The browser wasn't told.
-    const late = checksOf(followUps, actions, ({ when }) => when !== undefined && ruleHolds(when, seen))
+    const late = Object.fromEntries(Object.entries(checksOf(followUps, actions, ({ when }) => when !== undefined && ruleHolds(when, seen)))
+      .map(([id, names]) => [id, names.filter((name) => !own(always, id)?.includes(name))] as const).filter(([, names]) => names.length))
     return { seen, errors: Object.keys(late).length ? run(late).errors : {} }
   }
 
@@ -286,11 +288,16 @@ export function createEndpoints(context: FormsContext): Endpoint[] {
       const body = await readJson(req, 2_000_000)
       if (body === 'tooLarge') return refuse(req, 'tooLarge')
       if (!isRecord(body)) return refuse(req, 'badRequest')
-      const own = options.extensions ?? []
-      const [definition, extensions] = [upgradeDefinition(own, body.definition, 'current') as FormDefinition, upgradeSettings(own, body.extensions, 'current')]
-      // What is wrong with the form itself comes up when it is published.
-      if (validateDefinition(definition, types).length || outdated(own, definition, extensions).length) return accept(req)
-      const { errors } = evaluate({ definition, followUps: body.followUps, automatic: planAutomatic(options, { definition, extensions }, types, actions).planned }, body.answers)
+      const all = options.extensions ?? []
+      const [definition, extensions] = [upgradeDefinition(all, body.definition, 'current') as FormDefinition, upgradeSettings(all, body.extensions, 'current')]
+      // Better no answer than a wrong one.
+      const unclear = (message: string) => reply(req, { ok: false, error: 'unavailable', message }, 200)
+      const [issue] = validateDefinition(definition, types)
+      if (issue) return unclear(issue.message)
+      if (outdated(all, definition, extensions).length) return unclear('This site can’t read a part of this form.')
+      const { planned: automatic, problems } = planAutomatic(options, { definition, extensions }, types, actions)
+      if (problems.length) return unclear(problems.join(' '))
+      const { errors } = evaluate({ definition, followUps: body.followUps, automatic }, body.answers)
       return reply(req, (Object.keys(errors).length ? { ok: false, error: 'invalidAnswers', answers: errors } : { ok: true }) satisfies SubmitResult, 200)
     },
   }

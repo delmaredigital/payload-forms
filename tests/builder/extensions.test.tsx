@@ -180,11 +180,30 @@ describe('extensions in the admin panel', () => {
     expect(saves().at(-1).extensions).toEqual({ $versions: { people: 1, crm: 1 } })
   })
 
+  it('adds nothing to a form on a site without extensions, so that it doesn’t count as changed', async () => {
+    settings.extensions = []
+    const before = structuredClone(doc.definition)
+    render(<PeopleAdmin><FormBuilder /></PeopleAdmin>)
+    await user.type(screen.getByLabelText('Name of the form'), '!')
+    await waitFor(() => expect(saves().at(-1)?.definition).toEqual(before), { timeout: 3000 })
+    expect(saves().at(-1).extensions).not.toHaveProperty('$versions')
+  })
+
+  it('doesn’t thank for a test nobody could check', async () => {
+    doc.definition = { ...(doc.definition as FormDefinition), confirmation: { button: 'Go', url: 'javascript:alert(1)' } } as never
+    render(<PeopleAdmin><FormBuilder /></PeopleAdmin>)
+    await user.click(button('Test'))
+    await user.type(screen.getByRole('textbox', { name: /Email/ }), 'a@example.com')
+    await user.click(button('Send'))
+    expect(await screen.findByText('These answers can’t be checked yet. Fix what’s listed above first.')).toBeTruthy()
+    expect(screen.getByRole('list', { name: 'Fix these before publishing' })).toBeTruthy()
+  })
+
   it('can’t be used to change what couldn’t be brought up to date', async () => {
     settings.extensions = [{ name: 'people', version: 2, admin: true }]
     doc.extensions = { people: { old: true }, $versions: { people: 1 } }
     render(<PeopleAdmin><FormBuilder /></PeopleAdmin>)
-    expect(screen.getByRole('alert').textContent).toContain('This form can’t be changed right now and takes no responses, because this site can’t read what a part of it stored: people.')
+    expect(screen.getByRole('alert').textContent).toContain('This form can’t be changed right now, because this site can’t read what a part of it stored: people.')
     expect((screen.getByLabelText('Name of the form') as HTMLInputElement).readOnly).toBe(true)
     expect(screen.queryByRole('button', { name: /Publish/ })).toBeNull()
   })
@@ -329,6 +348,38 @@ describe('extensions in the visitor’s form', () => {
     live = form
     await user.click(button('Send'))
     await waitFor(() => expect(sent).toHaveBeenCalledWith({ w: 'hi' }))
+  })
+  it.each([['its own way of sending', true], ['the usual way', false]])('shows the questions that come up once a check is gone, with %s', async (_, custom) => {
+    const checked = [{ ...visitor, answerChecks: { never: () => ({ code: 'oneWord' }) } }]
+    const definition = { pages: [form.definition.pages[0]!, { id: 'p2', showWhen: { match: 'all', conditions: [{ question: 'w', operator: 'answered' }] }, questions: [{ id: 'more', type: 'shortText', label: 'More' }] }] } as FormDefinition
+    const old = { ...form, definition, checks: { w: ['words/never'] } }
+    const sent = vi.fn(async () => ({ ok: true as const }))
+    vi.stubGlobal('fetch', vi.fn(async (_: string, init?: RequestInit) => new Response(JSON.stringify(init?.method === 'POST' ? await sent() : { ...form, definition }))))
+    render(<PayloadForm form={old} extensions={checked} {...(custom && { send: sent })} />)
+    await user.type(screen.getByRole('textbox', { name: /Word/ }), 'hi')
+    await user.click(button('Send'))
+    await user.type(await screen.findByRole('textbox', { name: /More/ }), 'yes')
+    expect(sent).not.toHaveBeenCalled()
+    await user.click(button('Send'))
+    await waitFor(() => expect(sent).toHaveBeenCalledTimes(1))
+  })
+  it('shows a question that comes up on the same page before it goes on', async () => {
+    const checked = [{ ...visitor, answerChecks: { never: () => ({ code: 'oneWord' }) } }]
+    const definition = { pages: [{ id: 'p', questions: [form.definition.pages[0]!.questions[0]!, { id: 'more', type: 'shortText', label: 'More', showWhen: { match: 'all', conditions: [{ question: 'w', operator: 'answered' }] } }] }] } as FormDefinition
+    const sent = vi.fn(async () => ({ ok: true as const }))
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({ ...form, definition }))))
+    render(<PayloadForm form={{ ...form, definition, checks: { w: ['words/never'] } }} extensions={checked} send={sent} />)
+    await user.type(screen.getByRole('textbox', { name: /Word/ }), 'hi')
+    await user.click(button('Send'))
+    expect(await screen.findByRole('textbox', { name: /More/ })).toBeTruthy()
+    expect(sent).not.toHaveBeenCalled()
+  })
+  it('keeps a code apart that looks like another extension’s', async () => {
+    const odd = { ...visitor, questionTypes: [{ ...word, parse: () => ({ error: { code: 'other/reason' } }) }] }
+    show({ extensions: [odd, { name: 'other', messages: { reason: 'WRONG' } }] })
+    await user.type(screen.getByRole('textbox', { name: /Word/ }), 'hi')
+    await user.click(button('Send'))
+    expect(await screen.findByText('This answer can’t be used.')).toBeTruthy()
   })
   it('leaves what it can’t check to the server, and shows what the server says', async () => {
     const checks = { w: ['crm/gone'] }

@@ -39,7 +39,7 @@ export const withFullNames = <T>(extension: string, record: Readonly<Record<stri
 
 /** Two extensions can use the same code for different problems, so each gets its own. The built-in ones mean the same everywhere. */
 export const ownError = (extension: string | undefined, error: AnswerError): AnswerError =>
-  (extension && !Object.hasOwn(defaultMessages, error.code) && !error.code.includes('/') ? { ...error, code: fullName(extension, error.code) } : error)
+  (extension && !Object.hasOwn(defaultMessages, error.code) && !error.code.startsWith(`${extension}/`) ? { ...error, code: fullName(extension, error.code) } : error)
 
 /** The key beside the settings of all extensions that says which version each is. No extension can be called that. */
 export const VERSIONS = '$versions'

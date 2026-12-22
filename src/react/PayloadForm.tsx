@@ -20,7 +20,7 @@ export interface FormToShow {
   checks?: Record<string, string[]>
 }
 export interface SendBody { version: number; key: string; answers: Answers; locale?: string; token?: string; trap?: string }
-export type SendResult = { ok: true } | { ok: false; error: string; answers?: Record<string, AnswerError> }
+export type SendResult = { ok: true } | { ok: false; error: string; answers?: Record<string, AnswerError>; /** Shown to the visitor instead of the usual text. */ message?: string }
 
 export interface PayloadFormProps {
   /** What `getLiveForm()` or `GET /api/forms/:id/live` returned. */
@@ -62,6 +62,8 @@ export interface PayloadFormProps {
   style?: FormStyle
   /** Replaces sending. The builder uses it to test a form without storing anything. */
   send?: (body: SendBody) => Promise<SendResult>
+  /** The builder's test: there is no live form to ask. @internal */
+  isTest?: boolean
   /** Replaces sending files. */
   upload?: UploadFile
   /** Told after every change, with what the visitor sees now. */
@@ -104,7 +106,7 @@ export function PayloadForm({ extensions, ...props }: PayloadFormProps) {
 function LiveForm(props: Omit<PayloadFormProps, 'extensions'>) {
   const {
     form, locale, fallbackLocale, messages, questionTypes, components, answerChecks, fonts, serverURL = '', path = '/api/forms',
-    getToken, onSent, fullPage, remember = true, styles, className, style, send, upload, onChange,
+    getToken, onSent, fullPage, remember = true, styles, className, style, send, isTest, upload, onChange,
   } = props
   // Replaced when the form changes while someone is filling it in.
   const [updated, setUpdated] = useState<FormToShow>()
@@ -277,7 +279,7 @@ function LiveForm(props: Omit<PayloadFormProps, 'extensions'>) {
       else if (result.error === 'invalidAnswers' && result.answers && showErrors(result.answers)) { /* shown at the question */ }
       else {
         if (result.error === 'formChanged' && !(await refresh())) return go('closed')
-        setNotice(texts(SEND_ERRORS[result.error] ?? 'sendFailed'))
+        setNotice(result.message ?? texts(SEND_ERRORS[result.error] ?? 'sendFailed'))
       }
     } catch {
       setNotice(texts(navigator.onLine === false ? 'sendOffline' : 'sendFailed'))
@@ -295,8 +297,9 @@ function LiveForm(props: Omit<PayloadFormProps, 'extensions'>) {
     const errorsIn = ({ errors }: Evaluation) => Object.fromEntries(step.questions.flatMap(({ id }) => (errors[id] ? [[id, errors[id]]] : [])))
     let now = seen
     let found = errorsIn(now)
+    let last = isLast
     // What an answer is used for can change without a new version of the form. Nobody should be stopped by a check that is gone.
-    if (Object.keys(found).length && !send && live.checks && !Object.keys(errorsIn(evaluateForm(definition, values, types))).length) {
+    if (Object.keys(found).length && !isTest && live.checks && !Object.keys(errorsIn(evaluateForm(definition, values, types))).length) {
       busy.current = true
       setSending(true)
       const next = await load.current().catch(() => undefined)
@@ -307,11 +310,19 @@ function LiveForm(props: Omit<PayloadFormProps, 'extensions'>) {
         showErrors(evaluation.errors, getSteps(next.definition, evaluation))
         return setNotice(texts(SEND_ERRORS.formChanged!))
       }
-      if (next) found = errorsIn(now = evaluateForm(definition, values, types, checkAnswers(next.checks, answerChecks)))
+      if (next) {
+        now = evaluateForm(definition, values, types, checkAnswers(next.checks, answerChecks))
+        found = errorsIn(now)
+        // An answer that counts now can bring up more questions, here or on a later page. They have to be seen first.
+        const after = getSteps(definition, now)
+        const ids = (one?: typeof step) => one?.questions.map(({ id }) => id).join()
+        if (!Object.keys(found).length && ids(after[index]) !== ids(step)) return setErrors({})
+        last = index >= after.length - 1
+      }
     }
     if (Object.keys(found).length) return void showErrors(found)
     setErrors({})
-    if (isLast) void submit(now)
+    if (last) void submit(now)
     else go(index + 1)
   }
 

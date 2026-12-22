@@ -64,6 +64,26 @@ describe('setting up extensions', () => {
     expect((await site.request('GET', `/forms/${id}/live`)).status).toBe(200)
   })
 
+  it('stops a waiting follow-up when an answer’s type is gone, instead of passing on what it can’t read', async () => {
+    const got = vi.fn()
+    const pick: QuestionType<string> = { name: 'pick', kind: 'choice', settings: { choices: () => undefined }, parse: (value) => ({ value: value as string }), format: (value) => `Room ${value}` }
+    const site = await createSite({ extensions: [{ name: 'rooms', questionTypes: [pick] }], followUps: { actions: [{ name: 'note', label: 'Note', inputs: [{ name: 'room', label: 'Room' }], run: async ({ inputs }) => { got(inputs); if (got.mock.calls.length === 1) throw new Error('Down') } }] } })
+    const { id } = await site.createForm({
+      definition: { pages: [{ id: 'p', questions: [{ id: 'room', type: 'rooms/pick', label: 'Room', settings: { choices: [{ id: 'internal-1', label: 'One' }] } }] }] },
+      followUps: [{ id: 'f', type: 'action', action: 'note', inputs: { room: 'room' } }],
+    })
+    await site.submit(id, { answers: { room: 'internal-1' } })
+    const { docs: [delivery] } = await site.payload.find({ collection: 'form-deliveries', overrideAccess: true, depth: 0 } as never) as any
+    const types = (globalThis as any)[Symbol.for('@delmaredigital/payload-forms/contexts')].get(site.payload.config.custom['@delmaredigital/payload-forms']).types as Map<string, QuestionType>
+    const type = types.get('rooms/pick')!
+    types.delete('rooms/pick')
+    const retry = async () => { await site.request('POST', `/form-responses/${delivery.response}/follow-ups/${delivery.id}/retry`, undefined, { as: site.tokens.editor }); return (await site.payload.findByID({ collection: 'form-deliveries', id: delivery.id, overrideAccess: true } as never)) as any }
+    expect(await retry()).toMatchObject({ status: 'waiting', error: 'This site no longer has these question types: rooms/pick.' })
+    expect(got).toHaveBeenCalledTimes(1)
+    types.set('rooms/pick', type)
+    expect((await retry()).status).toBe('sent')
+  })
+
   it('lets only the site replace a question type', () => {
     const mine = { ...word, name: 'a/word' }
     expect(applyExtensions({ extensions: [{ name: 'a', questionTypes: [word] }], questionTypes: [mine] }).questionTypes?.at(-1)).toBe(mine)
