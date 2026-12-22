@@ -3,7 +3,8 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { beforeAll, describe, expect, it, vi } from 'vitest'
 import { runFormTasks, type FormDefinition } from '../../src/index.js'
-import { createSite, type Site } from './fixture.js'
+import { newId } from '../../src/server/ids.js'
+import { createSite, key, type Site } from './fixture.js'
 
 const definition: FormDefinition = { pages: [{ id: 'p', questions: [
   { id: 'cv', type: 'file', label: 'CV', settings: { kinds: ['pdf', 'document'], maxFiles: 2 } },
@@ -114,6 +115,28 @@ describe('files', () => {
     // The other visitor's own file is free again.
     const loser = extra[replies.findIndex(({ status }) => status === 422)]!
     expect((await site.submit(form, { answers: { cv: [answer(loser)] } })).body).toEqual({ ok: true })
+  })
+
+  it('lets go of a file only while it still belongs to the cancelled response', async () => {
+    const mine = await token(pdf)
+    expect((await site.submit(form, { answers: { cv: [answer(mine)] } })).body).toEqual({ ok: true })
+    const [taken] = await responses()
+    const file = taken.answers.cv[0].id
+    const data = { id: newId(), form, version: taken.version.id ?? taken.version, status: 'new', key: key(), answers: {}, state: 'cancelled', todo: { files: [file], followUps: [] }, createdAt: new Date(0).toISOString(), updatedAt: new Date(0).toISOString() }
+    await site.payload.db.create({ collection: 'form-responses', data } as never)
+    // As if another server had let go of it a moment ago, and the visitor had sent it again.
+    const real = site.payload.find
+    let stale = false
+    const spy = vi.spyOn(site.payload, 'find').mockImplementation((async (args: any) => {
+      if (stale || args.collection !== 'form-files' || args.where?.response?.equals !== data.id) return real.call(site.payload, args)
+      stale = true
+      return { docs: [{ id: file }] }
+    }) as never)
+    await runFormTasks(site.payload)
+    spy.mockRestore()
+    expect(stale).toBe(true)
+    expect((await responses()).map((doc: { id: string }) => doc.id)).not.toContain(data.id)
+    expect(await site.payload.findByID({ collection: 'form-files', id: file, depth: 0, overrideAccess: true } as never)).toMatchObject({ response: taken.id })
   })
 
   it('stores a response once when it is sent twice', async () => {

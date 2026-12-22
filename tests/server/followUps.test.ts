@@ -313,14 +313,44 @@ describe('when the database fails halfway', () => {
     expect(mail).toHaveBeenCalledOnce()
   })
 
+  /** What a server leaves behind when it stops halfway. */
+  async function leave(form: unknown, state: string, more = {}) {
+    const version = (await site.payload.find({ collection: 'form-versions', where: { form: { equals: form } }, overrideAccess: true } as never)).docs[0]!.id
+    const now = new Date().toISOString()
+    const data = { id: newId(), form, version, status: 'new', key: key(), answers: { email: `${state}@example.com` }, state, todo: { files: [], followUps: [{ id: newId(), followUp: email({ subject: state }) }] }, createdAt: now, updatedAt: now, ...more }
+    await site.payload.db.create({ collection: 'form-responses', data } as never)
+    return data.id
+  }
+
+  it('confirms a repeated request when only the answer of the database got lost', async () => {
+    const { id } = await site.createForm()
+    const same = key()
+    await leave(id, 'open', { key: same })
+    await whileAccepting(async (write) => { await write(); throw new Error('connection lost') }, async () => {
+      expect((await site.submit(id, { key: same, answers: { email: 'open@example.com' } })).body).toEqual({ ok: true })
+    })
+    expect(mail).toHaveBeenCalledOnce()
+  })
+
+  it('shows staff only what was accepted', async () => {
+    const { id } = await site.createForm()
+    const as = { as: site.tokens.editor }
+    const ids: Record<string, string> = {}
+    for (const state of ['open', 'cancelled', 'accepted']) ids[state] = await leave(id, state)
+    const list = await site.request('GET', `/form-responses?where[form][equals]=${id}`, undefined, as)
+    expect(list.body.docs.map((doc: { id: string }) => doc.id)).toEqual([ids.accepted])
+    const csv = await (await site.send('GET', `/forms/${id}/export`, undefined, as)).text()
+    expect(csv).toContain(ids.accepted)
+    expect(csv).not.toContain(ids.open)
+    expect((await site.request('PATCH', `/form-responses/${ids.open}`, { status: 'done' }, as)).status).not.toBe(200)
+    expect((await site.request('DELETE', `/form-responses/${ids.open}`, undefined, as)).status).not.toBe(200)
+    expect((await site.request('PATCH', `/form-responses/${ids.accepted}`, { status: 'done' }, as)).status).toBe(200)
+    await site.payload.delete({ collection: 'form-responses', where: { form: { equals: id } }, overrideAccess: true } as never)
+  })
+
   it('settles what a crashed server left behind', async () => {
     const { id } = await site.createForm()
-    const version = (await site.payload.find({ collection: 'form-versions', where: { form: { equals: id } }, overrideAccess: true } as never)).docs[0]!.id
-    const now = new Date().toISOString()
-    for (const state of ['open', 'cancelled', 'accepted']) {
-      const todo = { files: [], followUps: [{ id: newId(), followUp: email({ subject: state }) }] }
-      await site.payload.db.create({ collection: 'form-responses', data: { id: newId(), form: id, version, status: 'new', key: key(), answers: { email: `${state}@example.com` }, state, todo, createdAt: now, updatedAt: now } } as never)
-    }
+    for (const state of ['open', 'cancelled', 'accepted']) await leave(id, state)
     await runFormTasks(site.payload)
     expect(await stored(id)).toBe(3)
     later(3)

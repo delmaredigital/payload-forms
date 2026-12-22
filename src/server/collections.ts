@@ -16,6 +16,12 @@ const nobody: Access = () => false
 export function createCollections(context: FormsContext): CollectionConfig[] {
   const { options, slugs, types } = context
   const manage = options.access?.manage ?? isAdminUser
+  /** Nobody should act on a response that may still be taken back. See `StartedResponse`. */
+  const manageAccepted: Access = async (args) => {
+    const allowed = await manage(args)
+    if (!allowed) return false
+    return { and: [...(typeof allowed === 'object' ? [allowed] : []), { or: [{ state: { exists: false } }, { state: { equals: 'accepted' } }] }] }
+  }
   const group = 'Forms'
   const { builder } = options
   const encrypt = options.responses?.encrypt
@@ -154,7 +160,7 @@ export function createCollections(context: FormsContext): CollectionConfig[] {
       ...(builder !== false && { custom }),
     },
     // Created only by the submit endpoint, which checks the answers first. The team can change the status and the note.
-    access: { create: nobody, read: manage, update: manage, delete: manage },
+    access: { create: nobody, read: manageAccepted, update: manageAccepted, delete: manageAccepted },
     versions: false,
     fields: [
       idField,

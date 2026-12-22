@@ -341,8 +341,11 @@ export function createResponseEndpoints(context: FormsContext): Endpoint[] {
   async function mayUpdate(payload: Payload, req: PayloadRequest, id: string) {
     const allowed = await payload.collections[slugs.responses]!.config.access.update({ req, id })
     if (!allowed) return false
-    const { totalDocs } = await payload.count({ collection: slugs.responses, where: { and: [{ id: { equals: id } }, ...(typeof allowed === 'object' ? [allowed] : [])] }, req, overrideAccess: false })
-    return totalDocs > 0
+    const where = { id: { equals: id } }
+    const readable = await payload.count({ collection: slugs.responses, where, req, overrideAccess: false })
+    if (!readable.totalDocs || typeof allowed !== 'object') return readable.totalDocs > 0
+    // The access rule itself, which may use hidden fields. Payload refuses those in a query that isn't its own.
+    return (await payload.count({ collection: slugs.responses, where: { and: [where, allowed] }, req, overrideAccess: true })).totalDocs > 0
   }
   return [retry]
 }

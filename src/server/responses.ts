@@ -57,9 +57,17 @@ export async function complete(context: FormsContext, payload: Payload, { id, fo
   if (state === 'cancelled') return
   if (state === 'open') {
     if (!(await attachFiles(context, payload, id, todo?.files ?? [], req))) return
-    if (!(await updateIf(payload, responses, { and: [{ id: { equals: id } }, { state: { equals: 'open' } }] }, { state: 'accepted' }, req))) {
+    let problem: unknown
+    const accepted = await updateIf(payload, responses, { and: [{ id: { equals: id } }, { state: { equals: 'open' } }] }, { state: 'accepted' }, req).catch((error: unknown) => {
+      // A transaction is broken now.
+      if (req) throw error
+      problem = error
+    })
+    if (!accepted) {
+      // Someone else decided, or it worked and only the database's answer got lost.
       const now = await stateOf(context, payload, id, req)
       if (now === 'cancelled' || now === 'gone') return
+      if (now === 'open') throw problem ?? new Error('The response could not be accepted.')
     }
   }
   try {
@@ -83,7 +91,11 @@ export async function cancel(context: FormsContext, payload: Payload, id: Id): P
     if (state !== 'cancelled') return false
   }
   // The visitor may send these files again. Nobody else may do this directly.
-  if (options.uploads) await payload.update({ collection: slugs.files, where: { response: { equals: id } }, data: { response: null } as never, depth: 0, overrideAccess: true })
+  const { docs } = options.uploads ? await payload.find({ collection: slugs.files, where: { response: { equals: id } }, depth: 0, pagination: false, select: {}, overrideAccess: true }) : { docs: [] }
+  for (const file of docs as { id: Id }[]) {
+    // Someone else may be removing this response too, and a new one may have the file by now.
+    await updateIf(payload, slugs.files, { and: [{ id: { equals: file.id } }, { response: { equals: id } }] }, { response: null })
+  }
   await payload.delete({ collection: slugs.responses, where: { id: { equals: id } }, depth: 0, overrideAccess: true })
   return true
 }
