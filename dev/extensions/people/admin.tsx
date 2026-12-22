@@ -37,7 +37,7 @@ function ResponsePanel({ response, definition, request, adminURL }: ResponsePane
   return <Section title="In People"><p><a href={adminURL(`/collections/people/${person.id}`)}>{person.name || person.email}</a></p></Section>
 }
 
-export const PeopleAdmin = createAdminExtension({
+export const PeopleAdmin = createAdminExtension<Settings, Role>({
   name: NAME, label: 'People', check,
   panels: { question: QuestionPanel, form: FormPanel, response: ResponsePanel },
 })

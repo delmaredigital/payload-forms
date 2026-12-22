@@ -46,6 +46,8 @@ export interface Question {
   showWhen?: Rule
   /** Options that belong to the question type, such as `choices` or `max`. */
   settings?: Record<string, unknown>
+  /** Only people who `access.readRestricted` lets through see the answer. Counts for responses sent from then on. */
+  restricted?: boolean
   /** What extensions keep on this question, by the name of the extension. Visitors can read it. */
   extensions?: Record<string, unknown>
 }
@@ -67,6 +69,8 @@ export interface FormDefinition {
   confirmation?: Confirmation
   /** Without it, the form takes plain colors and the site's own fonts. */
   design?: FormDesign
+  /** Which version of its data each extension kept here. Written by the server. */
+  versions?: Record<string, number>
 }
 
 /** Decides which rule operators a question offers. `none` takes no answer. */
@@ -95,6 +99,12 @@ export interface QuestionType<Value = any, Settings = any> {
   /** The answer as people read it, for emails, exports and the inbox. */
   format?(value: Value, settings: Settings, locale?: string): string
 }
+
+/**
+ * One more check of an answer its question type has accepted, for something the
+ * answer is passed on to. Runs in the browser and again on the server.
+ */
+export type AnswerCheck<Value = any> = (value: Value, question: Question) => AnswerError | undefined | void
 
 export type QuestionTypes = ReadonlyMap<string, QuestionType>
 export type Answers = Record<string, unknown>

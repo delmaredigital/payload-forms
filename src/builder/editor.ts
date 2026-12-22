@@ -28,8 +28,8 @@ export interface Editor {
   selected: Selection
   select: (id: Selection) => void
   edit: (change: (definition: FormDefinition) => FormDefinition, tag?: string) => void
-  /** Applies a move, or says why it can't be done. */
-  move: (moved: Moved | undefined) => void
+  /** Applies a move, or says why it can't be done. Returns whether it was. */
+  move: (moved: Moved | undefined) => boolean
   notify: (message: string) => void
   /** The text of the language being edited, and the default language's as a hint. */
   read: (text: LocalizedText | undefined) => { value: string; hint: string }
@@ -38,6 +38,8 @@ export interface Editor {
   openLibrary?: (onPick: (image: FormImage) => void) => void
   extensions: readonly AdminExtension[]
   readOnly: boolean
+  /** Whether the site says who sees restricted answers. */
+  canRestrict: boolean
   /** Pictures that come with the plugin. */
   art: readonly { name: string; url: string }[]
 }

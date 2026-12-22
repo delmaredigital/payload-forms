@@ -1,6 +1,6 @@
 import { checkDesign, checkLook, isSafeUrl } from './design.js'
 import { OPERATORS } from './evaluate.js'
-import { isExtensionName } from './extensions.js'
+import { extensionOf, isExtensionName } from './extensions.js'
 import { checkText, defaultQuestionTypes, LIMITS } from './questionTypes.js'
 import type { Choice, Question, QuestionType, QuestionTypes } from './types.js'
 import { isId, isRecord, RESERVED_IDS } from './util.js'
@@ -70,7 +70,8 @@ export function validateDefinition(input: unknown, types: QuestionTypes = defaul
     report(['pages'], 'The form has no pages.')
     return issues
   }
-  known(input, ['pages', 'submitLabel', 'welcome', 'confirmation', 'design'], [])
+  known(input, ['pages', 'submitLabel', 'welcome', 'confirmation', 'design', 'versions'], [])
+  if (input.versions !== undefined && (!isRecord(input.versions) || !Object.entries(input.versions).every(([name, version]) => isExtensionName(name) && Number.isInteger(version) && (version as number) > 0))) report(['versions'], 'What extensions keep on this form is not valid.')
   const checkAlt = (alt: unknown) => checkText(alt, LIMITS.label, { optional: true })
   const look = (value: Record<string, unknown>, path: Path, id?: unknown) => {
     for (const [key, message] of checkLook(value, checkAlt)) report([...path, key], message, id)
@@ -111,11 +112,12 @@ export function validateDefinition(input: unknown, types: QuestionTypes = defaul
       count++
       if (!isRecord(question)) return report(at, 'The question is not valid.')
       const { id } = question
-      known(question, ['id', 'type', 'label', 'help', 'required', 'width', 'showWhen', 'settings', 'extensions'] satisfies (keyof Question)[], at, id)
+      known(question, ['id', 'type', 'label', 'help', 'required', 'width', 'showWhen', 'settings', 'restricted', 'extensions'] satisfies (keyof Question)[], at, id)
       claim(id, at, 'A question')
       text(question.label, LIMITS.label, [...at, 'label'], 'The label', false, id)
       text(question.help, LIMITS.help, [...at, 'help'], 'The help text', true, id)
       if (question.required !== undefined && typeof question.required !== 'boolean') report([...at, 'required'], 'Required must be on or off.', id)
+      if (question.restricted !== undefined && typeof question.restricted !== 'boolean') report([...at, 'restricted'], 'Restricted must be on or off.', id)
       if (question.width !== undefined && question.width !== 'full' && question.width !== 'half') report([...at, 'width'], 'The width must be full or half.', id)
       rule(question.showWhen, [...at, 'showWhen'], id)
       // What is in it is for each extension to check. An extension may also be gone, and that must not stop anyone.
@@ -123,7 +125,10 @@ export function validateDefinition(input: unknown, types: QuestionTypes = defaul
       else if (JSON.stringify(question.extensions ?? {}).length > LIMITS.longText) report([...at, 'extensions'], 'Extensions keep too much on this question.', id)
 
       const type = typeof question.type === 'string' ? types.get(question.type) : undefined
-      if (!type) return report([...at, 'type'], `There is no question type "${String(question.type)}".`, id)
+      if (!type) {
+        const extension = extensionOf(String(question.type))
+        return report([...at, 'type'], `There is no question type "${String(question.type)}".${extension ? ` It comes from the extension "${extension}".` : ''}`, id)
+      }
       if (type.kind !== 'none') answerable++
       const settings = question.settings ?? {}
       if (!isRecord(settings)) return report([...at, 'settings'], 'The settings are not valid.', id)

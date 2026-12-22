@@ -1,11 +1,11 @@
 'use client'
 
-import { useCallback, useEffect, useMemo, useRef, useState, type ComponentType, type CSSProperties, type FormEvent } from 'react'
+import { useCallback, useContext, useEffect, useMemo, useRef, useState, type ComponentType, type CSSProperties, type FormEvent } from 'react'
 import {
-  createQuestionTypes, evaluateForm, fileEnding, getSteps, missingTypes, resolveText,
-  type AnswerError, type Answers, type Evaluation, type FormDefinition, type QuestionType,
+  checkAnswers, createQuestionTypes, evaluateForm, fileEnding, getSteps, missingTypes, resolveText,
+  type AnswerCheck, type AnswerError, type Answers, type Evaluation, type FormDefinition, type QuestionType,
 } from '../core/index.js'
-import { withVisitorExtensions, type VisitorExtension } from './extensions.js'
+import { SiteExtensions, withVisitorExtensions, type VisitorExtension } from './extensions.js'
 import type { FieldProps, FormContext } from './fields.js'
 import type { UploadFile } from './FileField.js'
 import { DoneAction, Frame, Screen, StepView } from './stage.js'
@@ -16,6 +16,8 @@ export interface FormToShow {
   version: number
   definition: FormDefinition
   maxFileBytes?: number
+  /** Which `answerChecks` the answers have to pass, by question id. */
+  checks?: Record<string, string[]>
 }
 export interface SendBody { version: number; key: string; answers: Answers; locale?: string; token?: string; trap?: string }
 export type SendResult = { ok: true } | { ok: false; error: string; answers?: Record<string, AnswerError> }
@@ -28,12 +30,14 @@ export interface PayloadFormProps {
   fallbackLocale?: string
   /** Your own words or translations, by the keys of `defaultTexts`. */
   messages?: Record<string, string>
-  /** The visitor's part of the extensions you gave the plugin. Your own props below win over theirs. */
+  /** The visitor's part of the extensions you gave the plugin. Better given once, to a `FormsProvider` around your site. */
   extensions?: readonly VisitorExtension[]
   /** The same question types you gave the plugin. */
   questionTypes?: readonly QuestionType[]
   /** How to show your own question types, or to replace a built-in one, by type name. */
   components?: Record<string, ComponentType<FieldProps>>
+  /** The same `answerChecks` you gave the plugin. Without them, visitors hear about a problem only when they send the form. */
+  answerChecks?: Readonly<Record<string, AnswerCheck>>
   /** More fonts, by the name used in the form: `{ brand: '"Inter", sans-serif' }`. */
   fonts?: Record<string, string>
   /** Where Payload runs, when it isn't the same site, such as `https://cms.example.com`. */
@@ -84,10 +88,14 @@ type Place = 'welcome' | 'closed' | 'done' | number
 
 /** A published form, ready to fill in. */
 export function PayloadForm({ extensions, ...props }: PayloadFormProps) {
-  const { form, serverURL = '', path = '/api/forms', questionTypes, components, fonts, messages } = props
-  const added = useMemo(() => withVisitorExtensions(extensions, { questionTypes, components, fonts, messages }), [extensions, questionTypes, components, fonts, messages])
+  const { form, serverURL = '', path = '/api/forms', questionTypes, components, answerChecks, fonts, messages } = props
+  const site = useContext(SiteExtensions)
+  const added = useMemo(
+    () => withVisitorExtensions([...site.filter(({ name }) => !extensions?.some((own) => own.name === name)), ...(extensions ?? [])], { questionTypes, components, answerChecks, fonts, messages }),
+    [site, extensions, questionTypes, components, answerChecks, fonts, messages],
+  )
   const missing = useMemo(() => missingTypes(form.definition, createQuestionTypes(added.questionTypes)).join(', '), [form.definition, added.questionTypes])
-  useEffect(() => { if (missing) console.error(`[payload-forms] This form can’t be shown, because these question types are missing: ${missing}. Pass them with \`questionTypes\` or \`extensions\`.`) }, [missing])
+  useEffect(() => { if (missing) console.error(`[payload-forms] This form can’t be shown, because these question types are missing: ${missing}. Pass them with \`questionTypes\`, or give their extension to a FormsProvider.`) }, [missing])
   if (missing) return <p role="status">{createTexts(added.messages)('loadFailed')}</p>
   // Another form starts from the beginning: answers, step and errors belong to one form.
   return <LiveForm key={`${serverURL}${path}/${form.id}`} {...props} {...added} />
@@ -95,7 +103,7 @@ export function PayloadForm({ extensions, ...props }: PayloadFormProps) {
 
 function LiveForm(props: Omit<PayloadFormProps, 'extensions'>) {
   const {
-    form, locale, fallbackLocale, messages, questionTypes, components, fonts, serverURL = '', path = '/api/forms',
+    form, locale, fallbackLocale, messages, questionTypes, components, answerChecks, fonts, serverURL = '', path = '/api/forms',
     getToken, onSent, fullPage, remember = true, styles, className, style, send, upload, onChange,
   } = props
   // Replaced when the form changes while someone is filling it in.
@@ -152,7 +160,7 @@ function LiveForm(props: Omit<PayloadFormProps, 'extensions'>) {
   /** What to focus after the next render. Nothing on load: the form may sit far down the page. */
   const focusNext = useRef<'step' | 'error' | undefined>(undefined)
 
-  const seen = useMemo(() => evaluateForm(definition, values, types), [definition, values, types])
+  const seen = useMemo(() => evaluateForm(definition, values, types, checkAnswers(live.checks, answerChecks)), [definition, values, types, live.checks, answerChecks])
   const steps = useMemo(() => getSteps(definition, seen), [definition, seen])
   const index = typeof place === 'number' ? Math.min(place, Math.max(steps.length - 1, 0)) : 0
   const step = steps[index]
@@ -233,7 +241,7 @@ function LiveForm(props: Omit<PayloadFormProps, 'extensions'>) {
   const refresh = async (): Promise<boolean> => {
     const next = await load.current()
     if (!next) return false
-    const evaluation = evaluateForm(next.definition, newest.current, types)
+    const evaluation = evaluateForm(next.definition, newest.current, types, checkAnswers(next.checks, answerChecks))
     showErrors(evaluation.errors, getSteps(next.definition, evaluation))
     return true
   }

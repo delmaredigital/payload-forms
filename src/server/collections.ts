@@ -6,6 +6,8 @@ import { idField } from './ids.js'
 import { createEndpoints, createResponseEndpoints } from './endpoints.js'
 import { planAutomatic } from './extensions.js'
 import { fileCollection } from './files.js'
+import { hideRestricted, noFilters, readFiles, restrictedFields, restrictedIn } from './restricted.js'
+import { outdated, upgradeDefinition, upgradeHooks, upgradeSettings } from './versions.js'
 import { latestVersion, type VersionDoc } from './live.js'
 import { claim, lockCollection, release } from './locks.js'
 import type { BuilderSettings, FormsContext } from './options.js'
@@ -29,7 +31,12 @@ export function createCollections(context: FormsContext): CollectionConfig[] {
   const actions = (options.followUps?.actions ?? []).map(({ name, label, description, inputs, hidden }) => ({ name, label, description, inputs, ...(hidden && { hidden }) }))
   const media = options.media === undefined ? undefined : [options.media].flat()
 
-  const custom = { payloadForms: { formURL: options.formURL, media, slugs, actions, encrypted: Boolean(encrypt), uploads: Boolean(options.uploads), extensions: extensions.filter(({ admin }) => admin).map(({ name }) => name) } satisfies BuilderSettings }
+  const custom = { payloadForms: { formURL: options.formURL, media, slugs, actions, encrypted: Boolean(encrypt), uploads: Boolean(options.uploads), restricted: Boolean(options.access?.readRestricted), extensions: extensions.filter(({ admin }) => admin).map(({ name }) => name) } satisfies BuilderSettings }
+
+  const encryption = encrypt ? encryptionHooks(encrypt) : undefined
+  const upgrades = (upgrade: typeof upgradeDefinition) => (extensions.length ? { hooks: upgradeHooks(extensions, upgrade) } : {})
+  const readUpgrades = (upgrade: typeof upgradeDefinition) => (extensions.length ? { hooks: { afterRead: upgradeHooks(extensions, upgrade).afterRead } } : {})
+  const otherVersion = (names: string[]) => `What ${names.map((name) => `“${name}”`).join(', ')} keeps on this form is from another version of it, and can’t be used here. Ask your developer.`
 
   const forms: CollectionConfig = {
     slug: slugs.forms,
@@ -52,11 +59,16 @@ export function createCollections(context: FormsContext): CollectionConfig[] {
     fields: [
       { name: 'title', type: 'text', required: true, admin: { description: 'For your team. Visitors don’t see it.' } },
       {
-        name: 'definition', type: 'json', required: true,
+        name: 'definition', type: 'json', required: true, ...upgrades(upgradeDefinition),
         // Payload skips this for drafts, so a half-built form can be saved but not published.
         validate: (value: unknown) => {
           const issues = validateDefinition(value, types)
-          if (!issues.length) return true
+          if (!issues.length) {
+            const old = outdated(extensions, value, undefined)
+            if (old.length) return otherVersion(old)
+            // Nobody could see the answers, and the editor would find out too late.
+            return !options.access?.readRestricted && restrictedIn(value as FormDefinition).length ? 'This site doesn’t say who may see restricted answers. Ask your developer to set `access.readRestricted`.' : true
+          }
           const more = issues.length > 5 ? ` And ${issues.length - 5} more.` : ''
           return issues.slice(0, 5).map(({ message }) => message).join(' ') + more
         },
@@ -79,11 +91,13 @@ export function createCollections(context: FormsContext): CollectionConfig[] {
       },
       {
         // What extensions keep on the form, by their names. As private as the follow-ups.
-        name: 'extensions', type: 'json', admin: { hidden: builder !== false },
+        name: 'extensions', type: 'json', admin: { hidden: builder !== false }, ...upgrades(upgradeSettings),
         validate: (value: unknown, { siblingData }: { siblingData: Partial<Record<string, unknown>> }) => {
           const definition = siblingData.definition as FormDefinition
           if (value !== undefined && value !== null && !isRecord(value)) return 'The settings of the extensions are not valid.'
           if (validateDefinition(definition, types).length) return true
+          const old = outdated(extensions, undefined, value)
+          if (old.length) return otherVersion(old)
           const problems = checkExtensions(extensions, value, definition, types).map(({ message }) => message)
           if (!problems.length) problems.push(...planAutomatic(options, { definition, extensions: value }, types, actions).problems)
           return problems.slice(0, 5).join(' ') || true
@@ -155,10 +169,10 @@ export function createCollections(context: FormsContext): CollectionConfig[] {
       // Not required, here and below, so that the database can delete the form first: see `remember`.
       { name: 'form', type: 'relationship', relationTo: slugs.forms, index: true },
       { name: 'number', type: 'number', required: true },
-      { name: 'definition', type: 'json', required: true },
+      { name: 'definition', type: 'json', required: true, ...readUpgrades(upgradeDefinition) },
       // Published with the form, and private. Later drafts don't change what happens to responses.
       { name: 'followUps', type: 'json' },
-      { name: 'extensions', type: 'json' },
+      { name: 'extensions', type: 'json', ...readUpgrades(upgradeSettings) },
       { name: 'automatic', type: 'json' },
       { name: 'keepDays', type: 'number', index: true },
     ],
@@ -182,9 +196,11 @@ export function createCollections(context: FormsContext): CollectionConfig[] {
       { name: 'form', type: 'relationship', relationTo: slugs.forms, required: true, index: true, ...sent, admin: { readOnly: true, position: 'sidebar' } },
       { name: 'version', type: 'relationship', relationTo: slugs.versions, required: true, ...sent, admin: { hidden: true } },
       {
-        name: 'answers', type: 'json', required: true, ...sent, ...(encrypt && { hooks: encryptionHooks(encrypt) }),
+        name: 'answers', type: 'json', required: true, access: { ...sent.access, ...(options.access?.readRestricted && { read: noFilters }) },
+        hooks: { beforeChange: encryption?.beforeChange, afterRead: [...(encryption?.afterRead ?? []), hideRestricted(context)] },
         admin: { readOnly: true, disableListColumn: true, disableListFilter: true, ...(builder !== false && { components: { Field: '@delmaredigital/payload-forms/admin#AnswersField' } }) },
       },
+      ...restrictedFields(context),
       {
         name: 'status', type: 'select', required: true, defaultValue: 'new', index: true, options: [{ value: 'new', label: 'New' }, { value: 'done', label: 'Done' }],
         admin: { position: 'sidebar' },
@@ -235,7 +251,7 @@ export function createCollections(context: FormsContext): CollectionConfig[] {
     indexes: [{ fields: ['status', 'nextAttemptAt'] }],
   }
 
-  const files = options.uploads ? { files: fileCollection(context, { create: nobody, read: manage, update: nobody, delete: nobody }) } : {}
+  const files = options.uploads ? { files: fileCollection(context, { create: nobody, read: readFiles(context, manage), update: nobody, delete: nobody }) } : {}
   const all: Partial<Record<keyof typeof slugs, CollectionConfig>> = { forms, versions, responses, deliveries, locks: lockCollection(slugs.locks), ...files }
   return (Object.entries(all) as [keyof typeof slugs, CollectionConfig][]).map(([name, collection]) => options.overrides?.[name]?.(collection) ?? collection)
 }

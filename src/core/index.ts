@@ -3,7 +3,7 @@ export { conditionHolds, evaluateForm, missingTypes, OPERATORS, type Evaluation 
 export { validateDefinition, type DefinitionIssue } from './validate.js'
 export { builtInTypes, createQuestionTypes, defaultQuestionTypes, formatAnswer, LIMITS, type Address } from './questionTypes.js'
 export { defaultMessages, errorMessage } from './messages.js'
-export { checkExtensions, extensionData, isExtensionName, type ExtensionCheck, type ExtensionCheckArgs, type ExtensionIssue } from './extensions.js'
+export { checkAnswers, checkExtensions, extensionData, extensionOf, fullName, isExtensionName, isShortName, VERSIONS, withFullNames, type ExtensionCheck, type ExtensionCheckArgs, type ExtensionIssue } from './extensions.js'
 export { isRecord, resolveText } from './util.js'
 export {
   contrast, CORNERS, DEFAULT_SHADE, defaultDesign, FONTS, isColor, isSafeUrl, LAYOUTS, mix, readableOn, textContrast, videoSource,
@@ -12,6 +12,6 @@ export {
 export { checkFile, FILE_KINDS, fileEnding, fileEndings, fileType, isUploading, MAX_FILES, type FileAnswer, type FileKind, type FileSettings } from './files.js'
 export { getSteps, type Step } from './steps.js'
 export {
-  answerText, fitsInput, isEmail, placeholdersIn, readAnswers, ruleHolds, validateFollowUps, writeEmail,
+  answerText, checksOf, fitsInput, isEmail, placeholdersIn, readAnswers, ruleHolds, validateFollowUps, writeEmail,
   type ActionFollowUp, type ActionInfo, type ActionInput, type AnsweredQuestion, type EmailFollowUp, type FollowUp, type FollowUpIssue,
 } from './followUps.js'

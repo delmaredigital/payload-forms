@@ -1,8 +1,8 @@
 import { commitTransaction, headersWithCors, initTransaction, killTransaction, type Endpoint, type Payload, type PayloadRequest, type Where } from 'payload'
-import { checkFile, evaluateForm, extensionData, fileType, missingTypes, readAnswers, type AnswerError, type FileSettings } from '../core/index.js'
+import { checkAnswers, checkFile, checksOf, evaluateForm, extensionData, fileType, missingTypes, readAnswers, ruleHolds, type AnswerError, type FileSettings } from '../core/index.js'
 import { isRecord } from '../core/util.js'
-import { findLive, toId, type FormLookup, type VersionDoc } from './live.js'
-import type { FormsContext, LiveForm, VerifyArgs } from './options.js'
+import { findLive, followUpsOf, forVisitors, toId, type FormLookup, type VersionDoc } from './live.js'
+import type { FormsContext, VerifyArgs } from './options.js'
 import { art } from './art.js'
 import { columns, heading, responseRow, row } from './csv.js'
 import { deleteExpired, deliver, deliverDue, planFollowUps } from './followUps.js'
@@ -11,6 +11,8 @@ import { safeMessage } from './log.js'
 import { newId } from './ids.js'
 import { cancel, complete, digestOf, findStarted, settleStarted, type StartedResponse, type Todo } from './responses.js'
 import { createMemoryStore } from './rateLimit.js'
+import { restrictedIn } from './restricted.js'
+import { outdated } from './versions.js'
 
 export type SubmitErrorCode =
   | 'badRequest' | 'tooLarge' | 'tooManyRequests' | 'notFound' | 'notAllowed'
@@ -35,6 +37,7 @@ export function createEndpoints(context: FormsContext): Endpoint[] {
     max: 30, windowSeconds: 600, store: createMemoryStore(), visitor: visitorAddress(options.submissions?.rateLimit?.proxies ?? 1), ...options.submissions?.rateLimit,
   }
   const mayRespond = options.access?.respond ?? (() => true)
+  const actions = options.followUps?.actions ?? []
 
   const refuse = (req: PayloadRequest, error: SubmitErrorCode, answers?: Record<string, AnswerError>) =>
     reply(req, { ok: false, error, ...(answers && { answers }) } satisfies SubmitResult, STATUS[error])
@@ -47,7 +50,7 @@ export function createEndpoints(context: FormsContext): Endpoint[] {
       if (!live) return refuse(req, 'notFound')
       if (!(await mayRespond({ req, form: live.form }))) return refuse(req, 'notAllowed')
       if (live.closed) return refuse(req, 'closed')
-      return reply(req, { id: live.form.id, version: live.latest.number, definition: live.latest.definition, maxFileBytes: maxFileBytes(context) } satisfies LiveForm, 200)
+      return reply(req, forVisitors(context, live), 200)
     },
   }
 
@@ -111,8 +114,11 @@ export function createEndpoints(context: FormsContext): Endpoint[] {
       const version = await usableVersion(req, form.id, latest, body.version as number)
       if (!version) return refuse(req, 'formChanged')
 
-      const seen = evaluateForm(version.definition, body.answers, types)
+      const seen = evaluateForm(version.definition, body.answers, types, checkAnswers(checksOf(followUpsOf(version), actions), options.answerChecks))
       if (Object.keys(seen.errors).length) return refuse(req, 'invalidAnswers', seen.errors)
+      // What only happens for some responses asks for something only of those. The browser wasn't told.
+      const { errors: late } = evaluateForm(version.definition, body.answers, types, checkAnswers(checksOf(followUpsOf(version), actions, ({ when }) => ruleHolds(when, seen)), options.answerChecks))
+      if (Object.keys(late).length) return refuse(req, 'invalidAnswers', late)
       const { answers, files, errors } = options.uploads ? await findFiles(context, req, form.id, version.definition, seen.answers) : { answers: seen.answers, files: [], errors: undefined }
       // The other copy of the same request may have used the files a moment ago.
       if (errors) return await repeated() ?? refuse(req, 'invalidAnswers', errors)
@@ -123,17 +129,18 @@ export function createEndpoints(context: FormsContext): Endpoint[] {
 
       const locale = toLocale(body.locale)
       const fileQuestions = new Set(version.definition.pages.flatMap(({ questions }) => questions).filter(({ type }) => type === 'file').map(({ id }) => id))
-      const todo: Todo = { files, followUps: planFollowUps(context, version, seen) }
+      const todo: Todo = { files, followUps: planFollowUps(version, seen) }
       const created: StartedResponse = { id: newId(), form: form.id, todo, state: files.length || todo.followUps.length ? 'open' : null }
       let ready: (number | string)[] | undefined
       // The response and what has to happen next are stored together, where the database has transactions.
       const own = await initTransaction(req)
       try {
-        const texts = options.responses?.encrypt ? [] : readAnswers(version.definition, answers, types, locale).filter(({ answer }) => typeof answer !== 'boolean').map(({ text }) => text)
+        const texts = options.responses?.encrypt ? [] : readAnswers(version.definition, answers, types, locale).filter(({ answer, restricted }) => !restricted && typeof answer !== 'boolean').map(({ text }) => text)
+        const restricted = restrictedIn(version.definition)
         await payload.create({
           collection: slugs.responses, depth: 0,
           data: {
-            id: created.id, form: form.id, version: version.id, answers, key, digest, locale, status: 'new', ...(created.state && { state: created.state, todo }),
+            id: created.id, form: form.id, version: version.id, answers, key, digest, locale, status: 'new', restricted, ...(created.state && { state: created.state, todo }),
             ...(texts.length > 0 && { summary: texts.slice(0, 2).join(', ').replace(/\s+/g, ' ').slice(0, 120), search: texts.join('\n').slice(0, 20_000) }),
           } as never,
           // Nobody may create responses directly. This is the checked way in.
@@ -235,7 +242,7 @@ export function createEndpoints(context: FormsContext): Endpoint[] {
       if (problem) return bad(problem)
       if (!contentFits(ending, data as Buffer)) return bad({ code: 'fileContent' })
       try {
-        return reply(req, { ok: true, file: await storeFile(context, req, { form: live.form.id, question: question.id, ending, data: data as Buffer }) } satisfies UploadResult, 200)
+        return reply(req, { ok: true, file: await storeFile(context, req, { form: live.form.id, question: question.id, restricted: question.restricted, ending, data: data as Buffer }) } satisfies UploadResult, 200)
       } catch (error) {
         payload.logger.error({ msg: `[payload-forms] could not store a file for form ${live.form.id}: ${safeMessage(error)}` })
         return refuse(req, 'unavailable')
@@ -254,7 +261,7 @@ export function createEndpoints(context: FormsContext): Endpoint[] {
       overrideAccess: true, req,
     })
     const [version, next] = docs as unknown as VersionDoc[]
-    if (!version || !next || version.number !== number || missingTypes(version.definition, types).length) return
+    if (!version || !next || version.number !== number || missingTypes(version.definition, types).length || outdated(options.extensions ?? [], version.definition, version.extensions).length) return
     return Date.now() - Date.parse(next.createdAt) <= graceMinutes * 60_000 ? version : undefined
   }
 
@@ -286,7 +293,7 @@ export function createEndpoints(context: FormsContext): Endpoint[] {
       const cols = columns(versions, types)
       const status = req.query?.status
       const where: Where = { and: [{ form: { equals: id } }, ...(status === 'new' || status === 'done' ? [{ status: { equals: status } }] : [])] }
-      interface Row { id: number | string; version: number | string; answers: unknown; createdAt: string; status?: string; note?: string; locale?: string }
+      interface Row { id: number | string; version: number | string; answers: unknown; withheld?: string[]; createdAt: string; status?: string; note?: string; locale?: string }
       const until = new Date().toISOString()
       // Continues after the last row and not at a page number: the list can change while it is read.
       const after = async (last: Row | undefined) => (await payload.find({

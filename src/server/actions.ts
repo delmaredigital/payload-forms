@@ -3,7 +3,7 @@ import { createHmac } from 'node:crypto'
 import type { CollectionSlug, Payload, PayloadRequest } from 'payload'
 import type { ActionInfo, AnsweredQuestion, Answers } from '../core/index.js'
 
-export interface ActionArgs {
+export interface ActionArgs<Settings = any> {
   payload: Payload
   /**
    * With `transaction: true`, pass this to Payload's operations: what they store
@@ -11,7 +11,7 @@ export interface ActionArgs {
    */
   req: PayloadRequest
   form: { id: number | string; title: string }
-  response: { id: number | string; createdAt: string; locale?: string; /** By question id. Choices are ids. */ answers: Answers; /** In the order of the form, with the wording the visitor saw. */ questions: AnsweredQuestion[] }
+  response: { id: number | string; createdAt: string; locale?: string; /** By question id. Choices are ids. Restricted answers are here too, and marked in `questions`. */ answers: Answers; /** In the order of the form, with the wording the visitor saw. */ questions: AnsweredQuestion[] }
   /**
    * The answers an editor connected to the action's inputs. Choices arrive as
    * their text, and a question without an answer is left out.
@@ -19,17 +19,17 @@ export interface ActionArgs {
   inputs: Record<string, unknown>
   /** The question behind each of the `inputs`. Everything else in `response.questions` is what the editor added to the form. */
   sources: Record<string, AnsweredQuestion>
-  /** What the extension this action belongs to keeps on the form. Undefined for actions of the site itself. */
-  settings?: any
+  /** What the extension this action belongs to keeps on the form, as it was when the response came in. Undefined for actions of the site itself, and until an editor sets something. */
+  settings: Settings | undefined
   /** The id stays the same when a delivery is tried again, so a receiver can tell. */
   delivery: { id: number | string; /** 1 for the first try. Counts every try, also those someone asked for. */ attempt: number }
 }
 
 /** Something a site lets editors do with responses. Throw to have it tried again later. */
-export interface FormAction extends ActionInfo {
+export interface FormAction<Settings = any> extends ActionInfo {
   /** For actions that only write to this site's database. Don't use it around slow requests to others. */
   transaction?: boolean
-  run: (args: ActionArgs) => Promise<void | { /** Linked from the response. */ record: { collection: string; id: number | string } }>
+  run: (args: ActionArgs<Settings>) => Promise<void | { /** Linked from the response. */ record: { collection: string; id: number | string } }>
 }
 
 export interface WebhookOptions {

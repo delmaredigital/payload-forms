@@ -2,12 +2,23 @@
 
 import { createContext, useContext, useEffect, useState, type ReactNode } from 'react'
 import { createTexts } from './texts.js'
+import { SiteExtensions, type VisitorExtension } from './extensions.js'
 import { PayloadForm, type FormToShow, type PayloadFormProps } from './PayloadForm.js'
 
 const Loaded = createContext<Readonly<Record<string, FormToShow>>>({})
 
-/** Hands forms loaded on the server to every `FormLoader` inside, so they show without waiting. */
-export const FormsProvider = ({ forms, children }: { forms: Readonly<Record<string, FormToShow>>; children: ReactNode }) => <Loaded value={forms}>{children}</Loaded>
+export interface FormsProviderProps {
+  /** Forms loaded on the server, by id, so every `FormLoader` inside shows them without waiting. */
+  forms?: Readonly<Record<string, FormToShow>>
+  /** The visitor's part of your extensions, for every form inside. Once around your site is enough. Keep the list outside your component. */
+  extensions?: readonly VisitorExtension[]
+  children: ReactNode
+}
+/** What all forms inside have in common. What is left out here comes from a provider further out. */
+export function FormsProvider({ forms, extensions, children }: FormsProviderProps) {
+  const [outerForms, outerExtensions] = [useContext(Loaded), useContext(SiteExtensions)]
+  return <SiteExtensions value={extensions ?? outerExtensions}><Loaded value={forms ?? outerForms}>{children}</Loaded></SiteExtensions>
+}
 
 export interface FormLoaderProps extends Omit<PayloadFormProps, 'form'> {
   id: string | number

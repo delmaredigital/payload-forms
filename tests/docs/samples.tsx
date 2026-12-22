@@ -55,7 +55,7 @@ export const newsletter: ServerExtension<Settings> = {
   name: 'newsletter', admin: '/forms/newsletter/admin#NewsletterAdmin', check,
   actions: [{
     name: 'subscribe', label: 'Add to the newsletter', hidden: true, inputs: [{ name: 'email', label: 'Email', required: true, types: ['email'] }],
-    run: async ({ inputs, settings, delivery }) => { await addToList(settings.list, inputs.email, { idempotencyKey: delivery.id }) },
+    run: async ({ inputs, settings, delivery }) => { if (settings?.list) await addToList(settings.list, inputs.email, { idempotencyKey: delivery.id }) },
   }],
   followUps: ({ definition, settings }) => {
     const email = definition.pages.flatMap((page) => page.questions).find(({ type }) => type === 'email')

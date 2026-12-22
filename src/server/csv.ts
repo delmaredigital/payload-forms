@@ -23,11 +23,11 @@ export function columns(versions: readonly { definition: FormDefinition }[], typ
   return [...found.values()]
 }
 
-export function responseRow(response: { answers: unknown }, cols: ReturnType<typeof columns>, definition: FormDefinition | undefined, types: QuestionTypes): string[] {
+export function responseRow(response: { answers: unknown; withheld?: string[] }, cols: ReturnType<typeof columns>, definition: FormDefinition | undefined, types: QuestionTypes): string[] {
   if (isEncrypted(response.answers)) return cols.map(() => 'Can’t be read')
   const answers: Answers = isRecord(response.answers) ? response.answers : {}
   // The wording of choices is the one of the version that was answered.
   const asked = new Map(definition?.pages.flatMap((page) => page.questions.map((question) => [question.id, question] as const)))
-  return cols.map(({ question }) => (Object.hasOwn(answers, question.id) ? answerText(asked.get(question.id) ?? question, answers[question.id], types) : ''))
+  return cols.map(({ question }) => (response.withheld?.includes(question.id) ? 'Restricted' : Object.hasOwn(answers, question.id) ? answerText(asked.get(question.id) ?? question, answers[question.id], types) : ''))
 }
 export const heading = ({ question, removed }: { question: Question; removed: boolean }) => `${resolveText(question.label) || question.id}${removed ? ' (removed)' : ''}`

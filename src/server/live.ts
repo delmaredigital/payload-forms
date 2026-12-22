@@ -1,6 +1,8 @@
 import type { Payload, PayloadRequest } from 'payload'
-import { missingTypes, type FormDefinition } from '../core/index.js'
-import type { FormsContext } from './options.js'
+import { checksOf, missingTypes, type FormDefinition } from '../core/index.js'
+import { maxFileBytes } from './files.js'
+import type { FormsContext, LiveForm } from './options.js'
+import { outdated } from './versions.js'
 
 export interface VersionDoc {
   id: number | string
@@ -43,10 +45,22 @@ export async function findLive(context: FormsContext, payload: Payload, rawId: u
   if (!latest) return
   // Nobody can answer such a question or check its answer. Better closed than broken.
   const missing = missingTypes(latest.definition, context.types)
+  const old = outdated(context.options.extensions ?? [], latest.definition, latest.extensions)
+  if (old.length) payload.logger.error({ msg: `[payload-forms] form ${form.id} is closed, because what these extensions keep on it is from another version: ${old.join(', ')}` })
   if (missing.length) payload.logger.error({ msg: `[payload-forms] form ${form.id} is closed, because it uses question types this site doesn’t have: ${missing.join(', ')}` })
-  const closed = missing.length > 0 || Boolean(context.options.disabled) || form.acceptingResponses === false
+  const closed = missing.length > 0 || old.length > 0 || Boolean(context.options.disabled) || form.acceptingResponses === false
     || Boolean(form.closesAt && Date.parse(form.closesAt) <= Date.now())
   return { form: { id: form.id, title: form.title }, latest, closed }
+}
+
+/** What the answers to a version have to be like for what happens afterwards. */
+export const followUpsOf = ({ followUps, automatic }: Pick<VersionDoc, 'followUps' | 'automatic'>): unknown[] => [followUps, automatic].flatMap((list) => (Array.isArray(list) ? list : []))
+
+/** The live form as visitors may see it: nothing about who gets an email or why. */
+export function forVisitors(context: FormsContext, { form, latest }: NonNullable<FormLookup>): LiveForm {
+  // Those that depend on a rule are left to the server, because the rule is nobody else's business.
+  const checks = checksOf(followUpsOf(latest), context.options.followUps?.actions ?? [])
+  return { id: form.id, version: latest.number, definition: latest.definition, maxFileBytes: maxFileBytes(context), ...(Object.keys(checks).length > 0 && { checks }) }
 }
 
 /** An id from a URL, in the one form the database uses, or undefined when it can't be an id. */

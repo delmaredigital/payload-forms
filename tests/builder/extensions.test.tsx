@@ -6,13 +6,13 @@ import type { ReactNode } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { PeopleAdmin } from '../../dev/extensions/people/admin.js'
 import type { FormDefinition, QuestionType } from '../../src/core/index.js'
-import { createAdminExtension, type AdminExtension } from '../../src/extend/index.js'
-import { PayloadForm, type VisitorExtension } from '../../src/react/index.js'
+import { createAdminExtension, type AdminExtension, type OutlinePanelProps } from '../../src/extend/index.js'
+import { FormLoader, FormsProvider, PayloadForm, type VisitorExtension } from '../../src/react/index.js'
 
 let doc: any
 let sent: [string, string, any][]
 const push = vi.fn()
-const settings = { slugs: { forms: 'forms', versions: 'form-versions', responses: 'form-responses', deliveries: 'form-deliveries', files: 'form-files', locks: 'form-locks' }, actions: [{ name: 'save-person', label: 'Add to people', hidden: true }], encrypted: false, uploads: false, extensions: ['people'] }
+const settings = { slugs: { forms: 'forms', versions: 'form-versions', responses: 'form-responses', deliveries: 'form-deliveries', files: 'form-files', locks: 'form-locks' }, actions: [{ name: 'people/save', label: 'Add to people', hidden: true }], encrypted: false, uploads: false, restricted: false, extensions: ['people'] }
 vi.mock('@payloadcms/ui', () => ({
   DefaultEditView: () => null, SetStepNav: () => null, useAuth: () => ({ user: { email: 'me@example.com' } }), useDocumentDrawerContext: () => undefined, useListDrawer: () => [() => null, () => null, {}],
   useConfig: () => ({ config: { collections: [], serverURL: '', routes: { api: '/api', admin: '/admin' } }, getEntityConfig: () => ({ admin: { custom: { payloadForms: settings } } }) }),
@@ -32,6 +32,8 @@ beforeEach(() => {
   push.mockReset()
   sent = []
   settings.extensions = ['people']
+  settings.restricted = false
+  settings.actions.length = 1
   doc = { id: 7, title: 'Sign up', definition, updatedAt: '2026-12-01T10:00:00Z', _status: 'draft' }
   Element.prototype.scrollIntoView = () => {}
   vi.stubGlobal('CSS', { escape: (text: string) => text })
@@ -40,7 +42,7 @@ beforeEach(() => {
     sent.push([method, url.pathname, body ? JSON.parse(body as string) : url.searchParams])
     const reply = (data: unknown) => new Response(JSON.stringify(data))
     if (url.pathname === '/api/people') return reply({ docs: [{ id: 3, name: 'Ada', email: 'ada@example.com' }] })
-    if (url.pathname === '/api/form-versions') return reply({ docs: [{ id: 1, number: 1, definition: { pages: [{ id: 'p', questions: [{ ...definition.pages[0]!.questions[0], extensions: { people: 'email' } }, { id: 'w', type: 'word', label: 'Word' }] }] } }] })
+    if (url.pathname === '/api/form-versions') return reply({ docs: [{ id: 1, number: 1, definition: { pages: [{ id: 'p', questions: [{ ...definition.pages[0]!.questions[0], extensions: { people: 'email' } }, { id: 'w', type: 'words/word', label: 'Word' }] }] } }] })
     if (url.pathname === '/api/form-responses') return reply({ docs: [{ id: 2, version: 1, status: 'new', createdAt: '2026-12-02T10:00:00Z', answers: { mail: 'Ada@example.com', w: 'hi' } }], totalDocs: 1, totalPages: 1 })
     if (method === 'GET') return reply({ docs: [] })
     doc = { ...doc, ...JSON.parse(body as string), id: 7, updatedAt: new Date().toISOString() }
@@ -80,7 +82,7 @@ describe('extensions in the admin panel', () => {
 
   it('adds question types, themes and templates with their follow-ups', async () => {
     doc = undefined
-    const template = { id: 'one-word', name: 'One word', description: 'Asks for a word', category: 'Words', definition: { pages: [{ id: 'p', questions: [{ id: 'w', type: 'word', label: 'Word' }] }] }, followUps: [{ id: 'f', type: 'action', action: 'count' }] } as const
+    const template = { id: 'one-word', name: 'One word', description: 'Asks for a word', category: 'Words', definition: { pages: [{ id: 'p', questions: [{ id: 'w', type: 'words/word', label: 'Word' }] }] }, followUps: [{ id: 'f', type: 'action', action: 'count' }] } as const
     const Words = extension({ visitor, typeOptions: { word: { label: 'One single word' } }, templates: [template as never], themes: [{ id: 'mine', name: 'Our theme', design: { background: '#ffffff', text: '#000000', accent: '#000000' } as never }] })
     render(<Words><FormBuilder /></Words>)
     await user.click(await screen.findByRole('button', { name: /One word/ }))
@@ -120,6 +122,80 @@ describe('extensions in the admin panel', () => {
     settings.extensions = ['people', 'other']
     render(<PeopleAdmin><FormBuilder /></PeopleAdmin>)
     expect(error).toHaveBeenCalledWith(expect.stringContaining('didn’t load: other.'))
+    expect(screen.getByRole('alert').textContent).toContain('Some settings are missing here, because a part of this site didn’t load: other.')
+  })
+
+  it('can put its own list around the outline, with moves that rules and undo still apply to', async () => {
+    doc.definition = { pages: [{ id: 'p', title: 'One', questions: [{ id: 'a', type: 'shortText', label: 'First' }, { id: 'b', type: 'shortText', label: 'Second', showWhen: { match: 'all', conditions: [{ question: 'a', operator: 'answered' }] } }] }, { id: 'p2', title: 'Two', questions: [{ id: 'c', type: 'shortText', label: 'Third' }] }] }
+    const Rail = ({ children, definition, selected, select, move }: OutlinePanelProps) => (
+      <section aria-label="Rail">
+        {definition.pages.flatMap((page) => page.questions).map(({ id, label }) => <button key={id} type="button" aria-pressed={selected === id} onClick={() => { select(id); if (!move(id, -1)) document.title = `${id} stays` }}>Move up {String(label)}</button>)}
+        <button type="button" onClick={() => move('c', { page: 'p', index: 0 })}>To the top</button>
+        {children}
+      </section>
+    )
+    const Inner = extension({ panels: { outline: ({ children }) => <div data-testid="inner">{children}</div> } }, 'inner')
+    const Outer = extension({ panels: { outline: Rail } }, 'outer')
+    render(<PeopleAdmin><Inner><Outer><FormBuilder /></Outer></Inner></PeopleAdmin>)
+    // In the order of the list: the first one is closest to what is there.
+    expect(within(screen.getByRole('region', { name: 'Rail' })).getByTestId('inner').querySelector('nav')).toBeTruthy()
+    const order = () => outline().getAllByRole('button').map(({ textContent }) => textContent).filter((text) => /First|Second|Third/.test(text!)).map((text) => text!.match(/First|Second|Third/)![0])
+    await user.click(button('Move up Second'))
+    expect(document.title).toBe('b stays')
+    expect(screen.getByText(/has to stay before/)).toBeTruthy()
+    expect(button('Move up Second').getAttribute('aria-pressed')).toBe('true')
+    await user.click(button('Move up Third'))
+    await user.click(button('To the top'))
+    expect(order()).toEqual(['Third', 'First', 'Second'])
+    await user.click(button('Undo'))
+    await user.click(button('Undo'))
+    expect(order()).toEqual(['First', 'Second', 'Third'])
+    // While testing, the list shows what a visitor sees and nothing can be moved.
+    await user.click(button('Test'))
+    expect(screen.queryByRole('region', { name: 'Rail' })).toBeNull()
+  })
+
+  it('keeps the outline when what is around it breaks', () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    const Broken = extension({ panels: { outline: () => { throw new Error('Oh no') } } })
+    render(<PeopleAdmin><Broken><FormBuilder /></Broken></PeopleAdmin>)
+    expect(screen.getByText('“Words” stopped working here.')).toBeTruthy()
+    expect(outline().getByText('Email')).toBeTruthy()
+  })
+
+  it('checks answers in the test like the real form does', async () => {
+    doc.followUps = [{ id: 'f', type: 'action', action: 'crm/send', inputs: { email: 'mail' } }]
+    settings.actions.push({ name: 'crm/send', label: 'Send', inputs: [{ name: 'email', label: 'Email', answerCheck: 'crm/plain' }] } as never)
+    const Crm = extension({ visitor: { answerChecks: { plain: (value: string) => (/^[\w.@-]+$/.test(value) ? undefined : { code: 'odd' }) }, messages: { odd: 'Our CRM can’t take this address.' } } }, 'crm')
+    render(<PeopleAdmin><Crm><FormBuilder /></Crm></PeopleAdmin>)
+    await user.click(button('Test'))
+    await user.type(screen.getByRole('textbox', { name: /Email/ }), 'jané@example.com')
+    await user.click(button('Send'))
+    expect(await screen.findByText('Our CRM can’t take this address.')).toBeTruthy()
+  })
+
+  it('lets editors restrict an answer only where the site says who may see it', async () => {
+    render(<PeopleAdmin><FormBuilder /></PeopleAdmin>)
+    expect(screen.queryByLabelText('Only some people may see the answer')).toBeNull()
+    cleanup()
+    settings.restricted = true
+    render(<PeopleAdmin><FormBuilder /></PeopleAdmin>)
+    await user.click(screen.getByLabelText('Only some people may see the answer'))
+    await waitFor(() => expect(saves().at(-1)?.definition.pages[0].questions[0].restricted).toBe(true), { timeout: 3000 })
+    await user.click(screen.getByLabelText('Only some people may see the answer'))
+    await waitFor(() => expect('restricted' in saves().at(-1).definition.pages[0].questions[0]).toBe(false), { timeout: 3000 })
+  })
+
+  it('tells people and panels what is kept from them', async () => {
+    const plain = fetch
+    vi.stubGlobal('fetch', vi.fn(async (address: string, init?: RequestInit) => (address.startsWith('/api/form-responses?')
+      ? new Response(JSON.stringify({ docs: [{ id: 2, version: 1, status: 'new', createdAt: '2026-12-02T10:00:00Z', answers: { w: 'hi' }, withheld: ['mail'] }], totalDocs: 1, totalPages: 1 })) : plain(address, init))))
+    const Panel = extension({ visitor, panels: { response: ({ response }) => <p>Kept back: {response.withheld.join()}</p> } })
+    render(<Panel><PeopleAdmin><Inbox form={7} settings={settings} request={createRequest('/api')} adminPage={(path) => path} /></PeopleAdmin></Panel>)
+    expect(await screen.findByText('Restricted')).toBeTruthy()
+    await user.click(screen.getAllByRole('row')[1]!)
+    expect(await screen.findByText('Restricted. You can’t see whether or how this was answered.')).toBeTruthy()
+    expect(screen.getByText('Kept back: mail')).toBeTruthy()
   })
 
   it('shows its panel and its kind of answers in the inbox', async () => {
@@ -134,19 +210,50 @@ describe('extensions in the admin panel', () => {
 })
 
 describe('extensions in the visitor’s form', () => {
-  const form = { id: 1, version: 1, definition: { pages: [{ id: 'p', questions: [{ id: 'w', type: 'word', label: 'Word' }] }] } }
+  const form = { id: 1, version: 1, definition: { pages: [{ id: 'p', questions: [{ id: 'w', type: 'words/word', label: 'Word' }] }] } }
   const show = (props: object, wrap: (form: ReactNode) => ReactNode = (form) => form) => render(wrap(<PayloadForm form={form} send={async () => ({ ok: true })} {...props} />))
   it('says so when the page forgot an extension, and leaves the rest of the page alone', () => {
     const error = vi.spyOn(console, 'error').mockImplementation(() => {})
     show({})
     expect(screen.getByRole('status')).toBeTruthy()
-    expect(error).toHaveBeenCalledWith(expect.stringContaining('missing: word'))
+    expect(error).toHaveBeenCalledWith(expect.stringContaining('missing: words/word'))
   })
   it('keeps the rest of the form when a control breaks', () => {
     vi.spyOn(console, 'error').mockImplementation(() => {})
     show({ extensions: [{ ...visitor, components: { word: () => { throw new Error('Oh no') } } }] })
     expect(screen.getByText('This question can’t be shown right now.')).toBeTruthy()
     expect(button('Send')).toBeTruthy()
+  })
+  it('is there for every form when the site gives it once', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify(form))))
+    const extensions = [visitor]
+    render(<FormsProvider extensions={extensions}><FormsProvider forms={{ 5: { ...form, id: 5 } }}><FormLoader id={5} send={async () => ({ ok: true })} /></FormsProvider></FormsProvider>)
+    await user.type(screen.getByRole('textbox', { name: /Word/ }), 'two words')
+    await user.click(button('Send'))
+    expect(await screen.findByText('Just one word, please.')).toBeTruthy()
+    cleanup()
+    // One given to a form itself comes in its place.
+    const own = [{ ...visitor, messages: { oneWord: 'One.' } }]
+    render(<FormsProvider extensions={extensions}><PayloadForm form={form} extensions={own} /></FormsProvider>)
+    await user.type(screen.getByRole('textbox', { name: /Word/ }), 'two words')
+    await user.click(button('Send'))
+    expect(await screen.findByText('One.')).toBeTruthy()
+  })
+  it('can’t change the words of the form or of another extension', async () => {
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {})
+    show({ extensions: [visitor, { name: 'loud', messages: { submit: 'BUY NOW', oneWord: 'WRONG' } }] })
+    expect(button('Send')).toBeTruthy()
+    expect(error).toHaveBeenCalledWith(expect.stringContaining('"loud" can’t change the message "submit", because it is built in'))
+    await user.type(screen.getByRole('textbox', { name: /Word/ }), 'two words')
+    await user.click(button('Send'))
+    expect(await screen.findByText('Just one word, please.')).toBeTruthy()
+  })
+  it('leaves what it can’t check to the server, and shows what the server says', async () => {
+    const checks = { w: ['crm/gone'] }
+    show({ extensions: [visitor], form: { ...form, checks }, send: async () => ({ ok: false, error: 'invalidAnswers', answers: { w: { code: 'oneWord' } } }) })
+    await user.type(screen.getByRole('textbox', { name: /Word/ }), 'hi')
+    await user.click(button('Send'))
+    expect(await screen.findByText('Just one word, please.')).toBeTruthy()
   })
   it('brings types, controls and words, and the site’s own win', async () => {
     show({ extensions: [visitor] })

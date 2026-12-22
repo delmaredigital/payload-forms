@@ -11,4 +11,10 @@
 - A responses inbox with search, status, notes, CSV export, automatic deletion and optional encryption.
 - File questions, with checked content and private storage, when `uploads` is on.
 - Extensions: one package that adds question types, actions, automatic follow-ups, checks, and panels in the builder and the inbox.
+  - What an extension adds is stored under its own name, such as `newsletter/subscribe`, so it can't change the site's forms or take over another extension's work.
+  - `version` and `migrate` bring what an older version kept up to date when it is read.
+  - `answerChecks` let an action ask more of an answer, only on forms that use it.
+  - The list of pages and questions in the builder can be replaced or added to.
+  - `FormsProvider` takes the visitor's part once for the whole site.
+- Restricted questions: `access.readRestricted` says who sees their answers. They are left out of the API, the inbox, exports, search, emails and files for everyone else.
 - `fromFormBuilder`, to move forms from `@payloadcms/plugin-form-builder`.

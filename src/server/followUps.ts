@@ -1,14 +1,14 @@
 import { commitTransaction, initTransaction, killTransaction, type Payload, type PayloadRequest } from 'payload'
-import { extensionData, isRecord, readAnswers, ruleHolds, writeEmail, type AnsweredQuestion, type Answers, type Evaluation, type FileAnswer, type FollowUp, type FormDefinition } from '../core/index.js'
+import { extensionOf, isRecord, readAnswers, ruleHolds, writeEmail, type AnsweredQuestion, type Answers, type Evaluation, type FileAnswer, type FollowUp, type FormDefinition } from '../core/index.js'
 import { own } from '../core/util.js'
 import type { FormAction } from './actions.js'
 import { isEncrypted } from './encrypt.js'
-import { ownerOf, type AutomaticFollowUp } from './extensions.js'
 import { newId } from './ids.js'
-import { latestVersion, type VersionDoc } from './live.js'
+import { followUpsOf, latestVersion, type VersionDoc } from './live.js'
 import { PlainError, withoutAnswers } from './log.js'
 import type { FormsContext } from './options.js'
 import { updateIf } from './updateIf.js'
+import { keepSettings, readSettings } from './versions.js'
 
 type Id = number | string
 export interface DeliveryDoc {
@@ -18,7 +18,7 @@ export interface DeliveryDoc {
   response: Id
   /** What to do, copied when the response came in, so a later change to the form can't alter it. */
   followUp: FollowUp
-  /** What the extension behind it kept on the form at that moment, for the same reason. */
+  /** What the extension behind it kept on the form at that moment, for the same reason. See `KeptSettings`. */
   settings?: unknown
   /** `sending` counts only until `nextAttemptAt`. After that, whoever was at it has stopped. */
   status: 'waiting' | 'sending' | 'sent' | 'failed'
@@ -35,17 +35,17 @@ const inMinutes = (minutes: number) => new Date(Date.now() + minutes * 60_000).t
 
 export interface PlannedFollowUp { id: string; followUp: FollowUp; settings?: unknown }
 /** What has to happen for a response: what an editor added, and what extensions did. */
-export function planFollowUps({ options }: FormsContext, version: Pick<VersionDoc, 'followUps' | 'automatic' | 'extensions'>, seen: Evaluation): PlannedFollowUp[] {
-  const listOf = <T>(value: unknown) => (Array.isArray(value) ? value : []) as T[]
-  const all: { followUp: FollowUp; extension?: string }[] = [
-    ...listOf<FollowUp>(version.followUps).map((followUp) => ({ followUp, extension: followUp?.type === 'action' ? ownerOf(options, followUp.action) : undefined })),
-    ...listOf<AutomaticFollowUp>(version.automatic),
-  ]
-  return all.filter(({ followUp }) => {
+export function planFollowUps(version: Pick<VersionDoc, 'followUps' | 'automatic' | 'extensions'>, seen: Evaluation): PlannedFollowUp[] {
+  return (followUpsOf(version) as FollowUp[]).filter((followUp) => {
     if (!isRecord(followUp) || !ruleHolds(followUp.when, seen)) return false
     // Someone who left their address empty can't get an email.
     return !(followUp.type === 'email' && 'question' in followUp.to && seen.answers[followUp.to.question] === undefined)
-  }).map(({ followUp, extension }) => ({ id: newId(), followUp, ...(extension && { settings: extensionData(version.extensions, extension) ?? null }) }))
+  }).map((followUp) => {
+    // Kept with its version, so that a retry after an update of the extension still understands it.
+    const extension = followUp.type === 'action' ? extensionOf(followUp.action) : undefined
+    const settings = extension && keepSettings(version.extensions, extension)
+    return { id: newId(), followUp, ...(settings && { settings }) }
+  })
 }
 
 /** Writes the plan down, and may be repeated. Returns the ids of the deliveries. */
@@ -148,7 +148,7 @@ async function run(context: FormsContext, payload: Payload, { id, form: formId, 
     const toVisitor = 'question' in followUp.to
     const to = 'question' in followUp.to ? own(answers, followUp.to.question) : followUp.to.addresses
     if (typeof to !== 'string' && !Array.isArray(to)) throw new PlainError('There is no address to send this to.')
-    const replyTo = followUp.replyTo && own(answers, followUp.replyTo)
+    const replyTo = followUp.replyTo && !questions.find(({ id }) => id === followUp.replyTo)?.restricted && own(answers, followUp.replyTo)
     const content = writeEmail(followUp, questions, { locale: toVisitor ? locale : undefined, toVisitor })
     await payload.sendEmail({ to, ...content, ...(typeof replyTo === 'string' && { replyTo }), ...(options.followUps?.from && { from: options.followUps.from }) })
     return
@@ -159,8 +159,10 @@ async function run(context: FormsContext, payload: Payload, { id, form: formId, 
     return source ? [[name, source]] : []
   }))
   const inputs = Object.fromEntries(Object.entries(sources).map(([name, source]) => [name, plainValue(source, version.definition, locale)]))
+  const extension = extensionOf(action.name)
+  const kept = readSettings(options.extensions?.find(({ name }) => name === extension), settings)
   return action.run({
-    payload, req, form: { id: form.id, title: form.title }, inputs, sources, settings: settings ?? undefined, delivery: { id, attempt },
+    payload, req, form: { id: form.id, title: form.title }, inputs, sources, settings: kept, delivery: { id, attempt },
     response: { id: response.id, createdAt: response.createdAt, locale, answers, questions },
   })
 

@@ -54,6 +54,8 @@ export function fileCollection({ slugs, options }: FormsContext, access: Collect
       idField,
       { name: 'form', type: 'relationship', relationTo: slugs.forms, index: true },
       { name: 'question', type: 'text', required: true },
+      // Set when only some people may see the answer it belongs to.
+      { name: 'restricted', type: 'checkbox', defaultValue: false },
       // Known only to the browser that sent the file, so nobody else can use it in a response.
       { name: 'token', type: 'text', required: true, index: true, hidden: true },
       // Empty until the form is sent.
@@ -79,10 +81,10 @@ export async function tooManyWaiting({ slugs, options }: FormsContext, req: Payl
 }
 
 /** Keeps a checked file until the form is sent. Returns the token that stands for it. */
-export async function storeFile({ slugs }: FormsContext, req: PayloadRequest, { form, question, ending, data }: { form: Id; question: string; ending: string; data: Buffer }): Promise<string> {
+export async function storeFile({ slugs }: FormsContext, req: PayloadRequest, { form, question, restricted = false, ending, data }: { form: Id; question: string; restricted?: boolean; ending: string; data: Buffer }): Promise<string> {
   const token = randomBytes(24).toString('base64url')
   await req.payload.create({
-    collection: slugs.files, depth: 0, data: { form, question, token } as never,
+    collection: slugs.files, depth: 0, data: { form, question, restricted, token } as never,
     // The name can't be guessed and says nothing about the visitor.
     file: { data, size: data.byteLength, mimetype: fileType(ending)!, name: `${randomBytes(16).toString('hex')}.${ending}` },
     // Nobody may create files directly. This is the checked way in.

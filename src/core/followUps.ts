@@ -49,9 +49,27 @@ export interface ActionInput {
   required?: boolean
   /** The question types that fit, such as `['date']`. Default: every type. */
   types?: string[]
+  /**
+   * The name of one of the `answerChecks`. The visitor then hears right away that
+   * an answer can't be used for this, and only on forms that use the action.
+   */
+  answerCheck?: string
 }
 /** Whether a question can fill an input. */
 export const fitsInput = ({ types }: ActionInput, question: Question): boolean => !types || types.includes(question.type)
+
+/** The checks the answers have to pass because of what they are used for, by question id. `applies` says which follow-ups count. */
+export function checksOf(followUps: unknown, actions: readonly ActionInfo[], applies: (followUp: ActionFollowUp) => boolean = ({ when }) => !when): Record<string, string[]> {
+  const found: Record<string, string[]> = {}
+  for (const followUp of (Array.isArray(followUps) ? followUps : []) as FollowUp[]) {
+    if (!isRecord(followUp) || followUp.type !== 'action' || !applies(followUp)) continue
+    for (const { name, answerCheck } of actions.find(({ name }) => name === followUp.action)?.inputs ?? []) {
+      const question = answerCheck && own(followUp.inputs ?? {}, name)
+      if (question && !found[question]?.includes(answerCheck)) (found[question] ??= []).push(answerCheck)
+    }
+  }
+  return found
+}
 export interface FollowUpIssue { id?: string; message: string }
 
 const PLACEHOLDER = /\{\{\s*([A-Za-z0-9_-]+)\s*\}\}/g
@@ -106,6 +124,8 @@ export function validateFollowUps(input: unknown, definition: FormDefinition, ty
         else if (!textsOf(text).some((part) => part.trim())) add(`write a ${name}.`)
       }
       if (replyTo !== undefined && asked(replyTo)?.type !== 'email') add('choose an email question for replies.')
+      // The address would be in every email.
+      else if (replyTo !== undefined && asked(replyTo)?.restricted) add('replies can’t go to an answer that only some people may see.')
       if ([...placeholdersIn(subject), ...placeholdersIn(message)].some((id) => !asked(id))) add('the text uses an answer to a question that is no longer in the form.')
     } else if (followUp.type === 'action') {
       const action = actions.find(({ name }) => name === followUp.action)
@@ -146,6 +166,8 @@ export interface AnsweredQuestion {
   answer: unknown
   /** The answer as people read it. */
   text: string
+  /** Only some people may see this answer. Think twice before passing it on. */
+  restricted?: true
 }
 
 /** The answers in the order of the form, with the wording the visitor saw. */
@@ -153,7 +175,7 @@ export function readAnswers(definition: FormDefinition, answers: Answers, types:
   return definition.pages.flatMap((page) => page.questions).flatMap((question) => {
     const answer = own(answers, question.id)
     if (answer === undefined) return []
-    return [{ id: question.id, type: question.type, question: resolveText(question.label, locale), answer, text: answerText(question, answer, types, locale, yesNo) }]
+    return [{ id: question.id, type: question.type, question: resolveText(question.label, locale), answer, text: answerText(question, answer, types, locale, yesNo), ...(question.restricted && { restricted: true as const }) }]
   })
 }
 export const answerText = (question: Question, answer: unknown, types: QuestionTypes, locale?: string, [yes, no]: readonly [string, string] = ['Yes', 'No']): string =>
@@ -179,11 +201,13 @@ export interface EmailContent { subject: string; text: string; html: string }
  *
  * `toVisitor` leaves out typed answers that contain a link or another email
  * address: anybody can enter someone else's address, and the site must not send
- * that person a stranger's link.
+ * that person a stranger's link. Restricted answers are never written out.
  */
 export function writeEmail(followUp: EmailFollowUp, answered: readonly AnsweredQuestion[], { locale, toVisitor }: { locale?: string; toVisitor?: boolean } = {}): EmailContent {
   const recipient = 'question' in followUp.to ? followUp.to.question : undefined
-  const safe = ({ id, type, text }: AnsweredQuestion) => {
+  const safe = ({ id, type, text, restricted }: AnsweredQuestion) => {
+    // Emails get forwarded, and nobody can take them back.
+    if (restricted) return '•••'
     // File names look like web addresses to mail programs.
     if (toVisitor && type === 'file') return '✓'
     const known = ['radio', 'dropdown', 'checkboxes'].includes(type) || (id === recipient && isEmail(text))

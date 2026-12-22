@@ -1,6 +1,7 @@
 import { beforeAll, describe, expect, it, vi } from 'vitest'
 import { people } from '../../dev/extensions/people/index.js'
 import { formsPlugin, type FormAction, type FormDefinition, type QuestionType, type ServerExtension } from '../../src/index.js'
+import { applyExtensions } from '../../src/server/extensions.js'
 import { createSite, definition, relabeled, type Site } from './fixture.js'
 
 const action = (name: string, run: FormAction['run'] = async () => {}): FormAction => ({ name, label: name, run })
@@ -18,13 +19,31 @@ describe('setting up extensions', () => {
     ['a name that can’t be a key', [{ name: 'My Extension' }], /can't be the name of an extension/],
     ['a name every object has', [{ name: '__proto__' }], /can't be the name of an extension/],
     ['the same one twice', [{ name: 'a' }, { name: 'a' }], /"a" is there twice/],
-    ['one question type from two', [{ name: 'a', questionTypes: [word] }, { name: 'b', questionTypes: [word] }], /"a" and "b" both add the question type "word"/],
-    ['one action from two', [{ name: 'a', actions: [action('x')] }, { name: 'b', actions: [action('x')] }], /"a" and "b" both add the action "x"/],
-    ['a config that gets lost', [{ name: 'a', config: () => undefined as never }], /`config` of the extension "a" has to return the config/],
+    ['the same question type twice', [{ name: 'a', questionTypes: [word, word] }], /"a" adds the question type "word" twice/],
+    ['the same action twice', [{ name: 'a', actions: [action('x'), action('x')] }], /"a" adds the action "x" twice/],
+    ['a name that belongs to another', [{ name: 'a', actions: [action('b/x')] }], /"b\/x" can't be the name of the action of the extension "a"/],
+    ['a version that can’t count up', [{ name: 'a', version: 0 }], /`version` of the extension "a" must be a whole number/],
+    ['a check that isn’t there', [{ name: 'a', actions: [{ ...action('x'), inputs: [{ name: 'i', label: 'I', answerCheck: 'gone' }] }] }], /"a\/x" asks for the answer check "a\/gone"/],
+    ['a collection that is there', [{ name: 'a', collections: [{ slug: 'forms', fields: [] }] }], /"a" adds the collection "forms", which is there already/],
+    ['a collection from two', [{ name: 'a', collections: [{ slug: 'x', fields: [] }] }, { name: 'b', collections: [{ slug: 'x', fields: [] }] }], /"b" adds the collection "x"/],
   ])('refuses %s', (_, extensions, message) => { expect(() => start(...extensions)).toThrow(message) })
 
-  it('refuses an action the site has too', () => {
-    expect(() => formsPlugin({ extensions: [{ name: 'a', actions: [action('x')] }], followUps: { actions: [action('x')] } })({} as never)).toThrow(/in your own options and in the extension "a"/)
+  it('keeps the same short name apart for two extensions, the site and what is built in', () => {
+    const email = { ...word, name: 'email' }
+    const { extensions, questionTypes, followUps } = applyExtensions({ extensions: [{ name: 'a', questionTypes: [email], actions: [{ ...action('x'), inputs: [{ name: 'i', label: 'I', types: ['email', 'date'] }] }] }, { name: 'b', actions: [action('x')] }], followUps: { actions: [action('x')] } })
+    expect(followUps?.actions?.map(({ name }) => name)).toEqual(['a/x', 'b/x', 'x'])
+    // Its own type of that name. The other one is built in.
+    expect(followUps?.actions?.[0]?.inputs?.[0]?.types).toEqual(['a/email', 'date'])
+    expect(questionTypes?.map(({ name }) => name)).toEqual(['a/email'])
+    expect(extensions?.map(({ name }) => name)).toEqual(['a', 'b'])
+  })
+
+  it('lets only the site replace a question type', () => {
+    const mine = { ...word, name: 'a/word' }
+    expect(applyExtensions({ extensions: [{ name: 'a', questionTypes: [word] }], questionTypes: [mine] }).questionTypes?.at(-1)).toBe(mine)
+    expect(() => applyExtensions({ questionTypes: [mine] })).toThrow(/No extension adds the question type "a\/word"/)
+    expect(() => applyExtensions({ followUps: { actions: [action('a/x')] } })).toThrow(/can't have a slash/)
+    expect(() => applyExtensions({ answerChecks: { 'a/x': () => undefined } })).toThrow(/can't have a slash/)
   })
 
   it('puts the admin parts around the panel, after what is there', () => {
@@ -36,7 +55,7 @@ describe('setting up extensions', () => {
 
   it('lets extensions change collections in turn, and the site last', () => {
     const label = (text: string) => (collection: any) => ({ ...collection, labels: { singular: `${collection.labels.singular} ${text}` } })
-    const config = formsPlugin({ extensions: [{ name: 'a', collections: { forms: label('a') } }, { name: 'b', collections: { forms: label('b') } }], overrides: { forms: label('site') } })({} as never) as any
+    const config = formsPlugin({ extensions: [{ name: 'a', overrides: { forms: label('a') } }, { name: 'b', overrides: { forms: label('b') } }], overrides: { forms: label('site') } })({} as never) as any
     expect(config.collections[0].labels.singular).toBe('Form a b site')
   })
 })
@@ -50,7 +69,7 @@ describe('an extension at work', () => {
     site = await createSite({
       extensions: [
         { name: 'crm', verify, actions: [action('note', async ({ settings, inputs }) => { seen(settings, inputs) })], check: ({ settings }) => (settings?.list === 'broken' ? [{ message: 'Choose another list.' }] : []) },
-        { name: 'words', questionTypes: [word, broken], followUps: ({ settings }) => { if (settings === 'fail') throw new Error('Oh no'); if (settings === 'crm') return [{ id: 'n', type: 'action', action: 'note' }]; if (settings === 'fickle' && plans++) return [{ id: 'x', type: 'email' } as never]; return settings === 'odd' ? [{ id: 'x', type: 'action', action: 'gone' }] : [] } },
+        { name: 'words', questionTypes: [word, broken], followUps: ({ settings }) => { if (settings === 'fail') throw new Error('Oh no'); if (settings === 'crm') return [{ id: 'n', type: 'action', action: 'crm/note' }]; if (settings === 'fickle' && plans++) return [{ id: 'x', type: 'email' } as never]; return settings === 'odd' ? [{ id: 'x', type: 'action', action: 'gone' }] : [] } },
         people(),
       ],
     })
@@ -59,7 +78,7 @@ describe('an extension at work', () => {
   const inbox = async (form: number | string) => (await site.payload.find({ collection: 'form-deliveries' as never, where: { form: { equals: form } }, depth: 0, overrideAccess: true })).docs as any[]
 
   it('gets what it keeps on the form, and visitors don’t', async () => {
-    const form = await site.createForm({ extensions: { crm: { list: 'secret-list' } }, followUps: [{ id: 'f', type: 'action', action: 'note' }] })
+    const form = await site.createForm({ extensions: { crm: { list: 'secret-list' } }, followUps: [{ id: 'f', type: 'action', action: 'crm/note' }] })
     const live = await site.request('GET', `/forms/${form.id}/live`)
     expect(live.status).toBe(200)
     expect(JSON.stringify(live.body)).not.toContain('secret-list')
@@ -70,7 +89,7 @@ describe('an extension at work', () => {
   })
 
   it('tries again with the settings from when the response came in', async () => {
-    const form = await site.createForm({ extensions: { crm: { list: 'A' } }, followUps: [{ id: 'f', type: 'action', action: 'note' }] })
+    const form = await site.createForm({ extensions: { crm: { list: 'A' } }, followUps: [{ id: 'f', type: 'action', action: 'crm/note' }] })
     seen.mockImplementationOnce(() => { throw new Error('Down') })
     await site.submit(form.id, { answers: { email: 'a@example.com' } })
     await site.payload.update({ collection: 'forms' as never, id: form.id, data: { extensions: { crm: { list: 'B' } }, _status: 'published' } as never, overrideAccess: true })
@@ -85,7 +104,7 @@ describe('an extension at work', () => {
 
   it('gives an action its own extension’s settings, whoever asked for it', async () => {
     const form = await site.createForm({ extensions: { crm: { list: 'mine' }, words: 'crm' } })
-    expect((await versions(form.id))[0].automatic).toEqual([{ extension: 'crm', followUp: { id: 'n', type: 'action', action: 'note' } }])
+    expect((await versions(form.id))[0].automatic).toEqual([{ id: 'n', type: 'action', action: 'crm/note' }])
     await site.submit(form.id, { answers: { email: 'a@example.com' } })
     expect(seen).toHaveBeenLastCalledWith({ list: 'mine' }, {})
   })
@@ -97,17 +116,17 @@ describe('an extension at work', () => {
   it('shows what couldn’t be done when it is gone, instead of nothing', async () => {
     const form = await site.createForm()
     const [version] = await versions(form.id)
-    await site.payload.update({ collection: 'form-versions' as never, id: version.id, data: { automatic: [{ extension: 'gone', followUp: { id: 'x', type: 'action', action: 'gone' } }] } as never, overrideAccess: true })
+    await site.payload.update({ collection: 'form-versions' as never, id: version.id, data: { automatic: [{ id: 'x', type: 'action', action: 'gone/it' }] } as never, overrideAccess: true })
     expect((await site.submit(form.id, { answers: { email: 'a@example.com' } })).status).toBe(200)
-    expect(await inbox(form.id)).toMatchObject([{ status: 'waiting', attempts: 1, error: 'This site no longer offers this action.', followUp: { action: 'gone' } }])
+    expect(await inbox(form.id)).toMatchObject([{ status: 'waiting', attempts: 1, error: 'This site no longer offers this action.', followUp: { action: 'gone/it' } }])
   })
 
   it('keeps hidden actions to itself', async () => {
-    await expect(site.createForm({ followUps: [{ id: 'f', type: 'action', action: 'save-person', inputs: { email: 'email' } }] })).rejects.toThrow()
+    await expect(site.createForm({ followUps: [{ id: 'f', type: 'action', action: 'people/save', inputs: { email: 'email' } }] })).rejects.toThrow()
   })
 
   it('takes a response even when it can’t be written out nicely', async () => {
-    const form = await site.createForm({ definition: { pages: [{ id: 'p', questions: [{ id: 'b', type: 'broken', label: 'B' }] }] } })
+    const form = await site.createForm({ definition: { pages: [{ id: 'p', questions: [{ id: 'b', type: 'words/broken', label: 'B' }] }] } })
     expect((await site.submit(form.id, { answers: { b: 'word' } })).body).toEqual({ ok: true })
   })
 
@@ -127,9 +146,9 @@ describe('an extension at work', () => {
   it('keeps settings with the published version, without making a new one', async () => {
     const form = await site.createForm({ extensions: { crm: { list: 'one' } } })
     await site.payload.update({ collection: 'forms' as never, id: form.id, data: { extensions: { crm: { list: 'two' } }, _status: 'published' } as never, overrideAccess: true })
-    expect((await versions(form.id)).map(({ number, extensions }) => [number, extensions])).toEqual([[1, { crm: { list: 'two' } }]])
+    expect((await versions(form.id)).map(({ number, extensions }) => [number, extensions])).toEqual([[1, { crm: { list: 'two' }, $versions: { crm: 1 } }]])
     await site.payload.update({ collection: 'forms' as never, id: form.id, draft: true, data: { extensions: { crm: { list: 'three' } }, _status: 'draft' } as never, overrideAccess: true })
-    expect((await versions(form.id))[0].extensions).toEqual({ crm: { list: 'two' } })
+    expect((await versions(form.id))[0].extensions).toMatchObject({ crm: { list: 'two' } })
   })
 
   it('stops a form from being published, but not from being saved', async () => {
@@ -159,7 +178,7 @@ describe('an extension at work', () => {
   })
 
   it('adds its question types', async () => {
-    const form = await site.createForm({ definition: { pages: [{ id: 'p', questions: [{ id: 'w', type: 'word', label: 'One word' }] }] } })
+    const form = await site.createForm({ definition: { pages: [{ id: 'p', questions: [{ id: 'w', type: 'words/word', label: 'One word' }] }] } })
     expect((await site.submit(form.id, { answers: { w: 'two words' } })).body.answers).toEqual({ w: { code: 'oneWord' } })
     expect((await site.submit(form.id, { answers: { w: 'word' } })).body).toEqual({ ok: true })
   })

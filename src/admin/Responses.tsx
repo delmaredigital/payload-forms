@@ -11,11 +11,12 @@ import { builderStyles } from '../builder/styles.js'
 import { Check, Confirm, IconButton, Segments, TextRow } from '../builder/ui.js'
 import { answerText, createQuestionTypes, isRecord, type QuestionTypes, type Answers, type FileAnswer, type FollowUp, type FormDefinition, type Question } from '../core/index.js'
 import { AdminExtensions, PanelBoundary } from '../extend/context.js'
+import { typesOf } from '../react/extensions.js'
 import type { BuilderSettings } from '../server/options.js'
 
 type Id = number | string
 interface Version { id: Id; number: number; definition: FormDefinition }
-interface Response_ { id: Id; version: Id; answers: Answers | { encrypted: string }; status: 'new' | 'done'; note?: string | null; createdAt: string; locale?: string | null }
+interface Response_ { id: Id; version: Id; answers: Answers | { encrypted: string }; status: 'new' | 'done'; withheld?: string[] | null; note?: string | null; createdAt: string; locale?: string | null }
 interface Delivery { id: Id; followUp: FollowUp; status: 'waiting' | 'sending' | 'sent' | 'failed'; attempts: number; error?: string | null; nextAttemptAt?: string | null; record?: { collection: string; id: Id } | null }
 
 const PAGE = 25
@@ -26,7 +27,7 @@ const labelOf = (question: Question) => plain(question.label) || 'Untitled'
 /** The built-in question types and those of the extensions, so the inbox can show every answer the way it is meant. */
 function useTypes(): QuestionTypes {
   const extensions = useContext(AdminExtensions)
-  return useMemo(() => createQuestionTypes(extensions.flatMap(({ visitor }) => visitor?.questionTypes ?? [])), [extensions])
+  return useMemo(() => createQuestionTypes(typesOf(extensions.map(({ name, visitor }) => ({ name, ...visitor })))), [extensions])
 }
 
 /** The questions to show: the newest version's first, then those that were removed. */
@@ -39,13 +40,14 @@ function questionsOf(versions: readonly Version[], types: QuestionTypes) {
 }
 
 /** One response, with the wording of the version that was answered. */
-function AnswerList({ definition, answers, files }: { definition: FormDefinition; answers: Answers; /** Where the files of visitors are. */ files: string }) {
+function AnswerList({ definition, answers, withheld, files }: { definition: FormDefinition; answers: Answers; withheld: readonly string[]; /** Where the files of visitors are. */ files: string }) {
   const types = ops.typesFor(definition, useTypes())
-  const answered = ops.listQuestions(definition).filter(({ question }) => question.id in answers)
+  const answered = ops.listQuestions(definition).filter(({ question }) => question.id in answers || withheld.includes(question.id))
   if (!answered.length) return <p style={{ color: 'var(--mut)' }}>No answers.</p>
   return (
     <dl className="pfb-answers">
       {answered.map(({ question }) => {
+        if (withheld.includes(question.id)) return <div key={question.id}><dt>{labelOf(question)}</dt><dd style={{ color: 'var(--mut)' }}>Restricted. You can’t see whether or how this was answered.</dd></div>
         const text = answerText(question, answers[question.id], types)
         return <div key={question.id}><dt>{labelOf(question)}</dt><dd>{question.type === 'email' ? <a href={`mailto:${encodeURIComponent(text)}`}>{text}</a> : question.type === 'file' && Array.isArray(answers[question.id]) ? <ul className="pfb-files">{(answers[question.id] as FileAnswer[]).map(({ id, name }) => <li key={id}><a href={`${files}/${id}/open`} download={name}>{name}</a></li>)}</ul> : question.type === 'phone' ? <a href={`tel:${text.replace(/[^\d+]/g, '')}`}>{text}</a> : text}</dd></div>
       })}
@@ -181,7 +183,7 @@ export function Inbox({ form, settings: { slugs, actions, encrypted }, request, 
                       <td><input type="checkbox" aria-label={`Select the response of ${when(doc.createdAt)}`} checked={picked.has(doc.id)} onChange={() => setPicked((old) => { const next = new Set(old); if (!next.delete(doc.id)) next.add(doc.id); return next })} /></td>
                       <td><button type="button" className="pfb-link" onClick={() => setOpen(doc.id)}>{when(doc.createdAt)}</button></td>
                       <td>{doc.status === 'done' ? 'Done' : 'New'}</td>
-                      {columns.map(({ question }) => <td key={question.id}>{question.id in answers ? answerText(asked.get(question.id) ?? question, answers[question.id], ops.typesFor(definition ?? versions[0]!.definition, types)) : ''}</td>)}
+                      {columns.map(({ question }) => <td key={question.id}>{doc.withheld?.includes(question.id) ? <span style={{ color: 'var(--mut)' }}>Restricted</span> : question.id in answers ? answerText(asked.get(question.id) ?? question, answers[question.id], ops.typesFor(definition ?? versions[0]!.definition, types)) : ''}</td>)}
                     </tr>
                   )
                 })}
@@ -254,7 +256,7 @@ function Detail({ form, response, definition, request, slugs, actions, adminPage
         </div>
       </div>
       <Check label="Done" checked={response.status === 'done'} onChange={(done) => void onChange({ status: done ? 'done' : 'new' })} />
-      {locked ? <p className="pfb-problem">These answers can’t be read with the current key.</p> : definition && <AnswerList definition={definition} answers={answersOf(response)} files={request.url(`/${slugs.files}`)} />}
+      {locked ? <p className="pfb-problem">These answers can’t be read with the current key.</p> : definition && <AnswerList definition={definition} answers={answersOf(response)} withheld={response.withheld ?? []} files={request.url(`/${slugs.files}`)} />}
       {deliveries.length > 0 && (
         <div>
           <h3>What happened next</h3>
@@ -270,7 +272,7 @@ function Detail({ form, response, definition, request, slugs, actions, adminPage
       )}
       {definition && extensions.map(({ name, label, panels }) => panels?.response && (
         <PanelBoundary key={name} label={label}>
-          <panels.response form={form} response={{ id: response.id, status: response.status, createdAt: response.createdAt, locale: response.locale, answers: answersOf(response) }} definition={definition} request={request} adminURL={adminPage} />
+          <panels.response form={form} response={{ id: response.id, status: response.status, createdAt: response.createdAt, locale: response.locale, answers: answersOf(response), withheld: response.withheld ?? [] }} definition={definition} request={request} adminURL={adminPage} />
         </PanelBoundary>
       ))}
       <div onBlur={() => unsaved.current()}><TextRow label="Note" lines={3} value={note} placeholder="Only your team sees this" onChange={setNote} /></div>
@@ -282,6 +284,7 @@ function Detail({ form, response, definition, request, slugs, actions, adminPage
 export function AnswersField({ path }: { path: string }) {
   const { value } = useField<Answers | { encrypted: string }>({ path })
   const version = useFormFields(([fields]) => fields?.version?.value) as Id | { id: Id } | undefined
+  const withheld = useFormFields(([fields]) => fields?.withheld?.value) as string[] | undefined
   const { collectionSlug } = useDocumentInfo()
   const { settings, request } = useSettings(collectionSlug)
   const id = isRecord(version) ? (version as { id: Id }).id : version
@@ -293,7 +296,7 @@ export function AnswersField({ path }: { path: string }) {
   return (
     <div className="pfb pfb-inbox">
       <style href="payload-forms-builder" precedence="medium">{builderStyles}</style>
-      {definition && value && (typeof (value as { encrypted?: unknown }).encrypted === 'string' ? <p className="pfb-problem">These answers can’t be read with the current key.</p> : <AnswerList definition={definition} answers={value as Answers} files={request.url(`/${settings?.slugs.files}`)} />)}
+      {definition && value && (typeof (value as { encrypted?: unknown }).encrypted === 'string' ? <p className="pfb-problem">These answers can’t be read with the current key.</p> : <AnswerList definition={definition} answers={value as Answers} withheld={Array.isArray(withheld) ? withheld : []} files={request.url(`/${settings?.slugs.files}`)} />)}
     </div>
   )
 }

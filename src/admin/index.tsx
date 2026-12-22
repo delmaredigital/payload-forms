@@ -8,7 +8,7 @@ import { useCallback, useContext, useEffect, useMemo, useRef, useState, type Com
 import { Builder, withArt, type BuilderExtensions, type SaveResult } from '../builder/Builder.js'
 import { TemplatePicker, type TemplateRest } from '../builder/TemplatePicker.js'
 import type { Draft } from '../builder/useDraft.js'
-import { defaultDesign, isRecord, type FollowUp, type FormDefinition, type FormImage } from '../core/index.js'
+import { defaultDesign, isRecord, withFullNames, type FollowUp, type FormDefinition, type FormImage } from '../core/index.js'
 import { AdminExtensions } from '../extend/context.js'
 import type { AdminExtension } from '../extend/types.js'
 import { withVisitorExtensions } from '../react/extensions.js'
@@ -34,22 +34,22 @@ const isDefinition = (value: unknown): value is FormDefinition =>
 const visitorParts = (extensions: readonly AdminExtension[]) => extensions.map(({ name, visitor }) => ({ name, ...visitor }))
 
 /** What the extensions of this site add, with what was given to the builder itself on top. */
-function useAdditions({ questionTypes, components, typeOptions, fonts, themes, templates, messages }: FormBuilderProps) {
+function useAdditions({ questionTypes, components, answerChecks, typeOptions, fonts, themes, templates, messages }: FormBuilderProps) {
   const extensions = useContext(AdminExtensions)
   return useMemo(() => {
     const visitor = visitorParts(extensions)
-    const { fonts: _, ...added } = withVisitorExtensions(visitor, { questionTypes, components, messages })
+    const { fonts: _, ...added } = withVisitorExtensions(visitor, { questionTypes, components, answerChecks, messages })
     return {
       extensions,
       templates: [...(templates ?? []), ...extensions.flatMap((extension) => extension.templates ?? [])],
       additions: {
         ...added,
-        typeOptions: Object.assign({}, ...extensions.map((extension) => extension.typeOptions), typeOptions),
-        fonts: Object.assign({}, ...visitor.map((extension) => extension.fonts), fonts),
+        typeOptions: Object.assign({}, ...extensions.map((extension) => withFullNames(extension.name, extension.typeOptions)), typeOptions),
+        fonts: Object.assign({}, ...visitor.map((extension) => withFullNames(extension.name, extension.fonts)), fonts),
         themes: [...(themes ?? []), ...extensions.flatMap((extension) => extension.themes ?? [])],
       } satisfies BuilderExtensions,
     }
-  }, [extensions, questionTypes, components, typeOptions, fonts, themes, templates, messages])
+  }, [extensions, questionTypes, components, answerChecks, typeOptions, fonts, themes, templates, messages])
 }
 
 /** The builder, as the edit view of the forms collection. */
@@ -75,21 +75,24 @@ export function FormBuilder(props: FormBuilderProps) {
   const request = useMemo(() => createRequest(api), [api])
   const open = useCallback((form: FormDoc) => router.push(formatAdminURL({ adminRoute: routes.admin, path: `/collections/${slug}/${form.id}` })), [router, routes.admin, slug])
 
+  // Without it, an editor would look for settings that aren't there, and never know why.
+  const incomplete = missing ? <p role="alert" style={{ padding: '0 24px 12px', color: 'var(--theme-error-600)' }}>Some settings are missing here, because a part of this site didn’t load: {missing}. Ask your developer to run “payload generate:importmap” and to check that both parts have the same name.</p> : null
+
   if (!doc) {
     return (
-      <Start
+      <>{incomplete}<Start
         slug={slug} request={request} templates={[...templates, ...builtInTemplates]} artBase={artBase} additions={additions} origin={serverURL}
         // In a drawer there's no page to go to, so the builder opens in place.
         onCreated={(form) => { if (drawer?.drawerSlug) { setCreated(form); void drawer.onSave?.({ doc: form, operation: 'create', result: form }) } else open(form) }}
-      />
+      /></>
     )
   }
   return (
-    <Edit
+    <>{incomplete}<Edit
       key={doc.id} doc={doc} request={request} settings={settings} extensions={extensions} additions={additions} artBase={artBase} readOnly={!hasSavePermission || isTrashed === true} hasPublished={!created && hasPublishedDoc}
       slug={slug} onTitle={setDocumentTitle} canDelete={hasDeletePermission === true && !drawer?.drawerSlug} open={open} onSaved={(form) => void drawer?.onSave?.({ doc: form, operation: 'update', result: form })}
       onDeleted={() => router.push(formatAdminURL({ adminRoute: routes.admin, path: `/collections/${slug}` }))}
-    />
+    /></>
   )
 }
 
@@ -194,7 +197,7 @@ function Edit({ doc, request, settings, extensions, additions, artBase, readOnly
         {...additions} extensions={extensions} initial={initial} published={hasPublished} changed={doc._status !== 'published'} readOnly={readOnly} save={save} publish={publish} unpublish={unpublish}
         onDuplicate={() => void duplicate()} onDelete={canDelete ? () => void remove() : undefined} onTitle={onTitle}
         liveURL={settings.formURL?.replace(':id', String(id))} locales={locales} defaultLocale={localization ? localization.defaultLocale : undefined} origin={serverURL || undefined}
-        actions={settings.actions} uploads={settings.uploads} me={user?.email}
+        actions={settings.actions} uploads={settings.uploads} canRestrict={settings.restricted} me={user?.email}
         openLibrary={collections.length ? openLibrary : undefined} art={art}
       />
       {collections.length > 0 && <ListDrawer onSelect={onSelect} />}

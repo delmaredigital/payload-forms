@@ -133,7 +133,7 @@ export function checkDesign(value: unknown, checkAlt: (alt: unknown) => string |
   for (const key of ['background', 'text', 'accent']) if (!isColor(value[key])) problems.push([key, `The ${key} color must look like #1f6feb.`])
   if (value.display !== undefined && value.display !== 'page' && value.display !== 'question') problems.push(['display', 'Show the form by page or by question.'])
   // A site can add fonts of its own, so only the shape of the name is checked.
-  for (const key of ['headingFont', 'bodyFont']) if (value[key] !== undefined && !(typeof value[key] === 'string' && /^[\w-]{1,40}$/.test(value[key] as string))) problems.push([key, 'The font name is not valid.'])
+  for (const key of ['headingFont', 'bodyFont']) if (value[key] !== undefined && !(typeof value[key] === 'string' && /^([a-z][a-z0-9-]{0,49}\/)?[\w-]{1,40}$/.test(value[key] as string))) problems.push([key, 'The font name is not valid.'])
   if (value.corners !== undefined && !(CORNERS as readonly unknown[]).includes(value.corners)) problems.push(['corners', 'There is no such corner style.'])
   const logo = value.logo === undefined ? undefined : checkImage(value.logo, checkAlt)
   if (logo) problems.push(['logo', `The logo ${logo}.`])

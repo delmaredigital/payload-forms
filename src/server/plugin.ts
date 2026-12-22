@@ -2,9 +2,9 @@ import type { Payload, Plugin, PayloadRequest } from 'payload'
 import { createQuestionTypes } from '../core/index.js'
 import { createCollections } from './collections.js'
 import { applyExtensions } from './extensions.js'
-import { deleteAbandonedFiles, maxFileBytes } from './files.js'
+import { deleteAbandonedFiles } from './files.js'
 import { deleteExpired, deliverDue } from './followUps.js'
-import { findLive } from './live.js'
+import { findLive, forVisitors } from './live.js'
 import { release } from './locks.js'
 import { settleStarted } from './responses.js'
 import type { FormsContext, FormsPluginOptions, LiveForm } from './options.js'
@@ -36,16 +36,15 @@ export const formsPlugin = (given: FormsPluginOptions = {}): Plugin => (config) 
   const extensions = options.extensions ?? []
   // Their panels reach the builder and the inbox through a provider each, so Payload finds them like any other component.
   const providers = options.builder === false ? [] : extensions.flatMap(({ admin }) => admin ?? [])
-  let next: typeof config = {
-    ...config,
-    collections: [...(config.collections ?? []), ...createCollections(context)],
+  const collections = [...(config.collections ?? []), ...createCollections(context)]
+  for (const { name, collections: added } of extensions) for (const collection of added ?? []) {
+    if (collections.some(({ slug }) => slug === collection.slug)) throw new Error(`[payload-forms] The extension "${name}" adds the collection "${collection.slug}", which is there already.`)
+    collections.push(collection)
+  }
+  return {
+    ...config, collections, custom: { ...config.custom, [MARK]: mark },
     ...(providers.length > 0 && { admin: { ...config.admin, components: { ...config.admin?.components, providers: [...(config.admin?.components?.providers ?? []), ...providers] } } }),
   }
-  for (const extension of extensions) {
-    if (extension.config) next = extension.config(next)
-    if (!next || !Array.isArray(next.collections)) throw new Error(`[payload-forms] \`config\` of the extension "${extension.name}" has to return the config.`)
-  }
-  return { ...next, custom: { ...next.custom, [MARK]: mark } }
 }
 
 /**
@@ -75,6 +74,6 @@ function contextOf(payload: Payload): FormsContext {
 export async function getLiveForm(payload: Payload, id: number | string, req?: PayloadRequest): Promise<LiveForm | null> {
   const context = contextOf(payload)
   const live = await findLive(context, payload, id, req)
-  return live && !live.closed ? { id: live.form.id, version: live.latest.number, definition: live.latest.definition, maxFileBytes: maxFileBytes(context) } : null
+  return live && !live.closed ? forVisitors(context, live) : null
 }
 

@@ -25,7 +25,7 @@ export const typeInfo: readonly TypeInfo[] = [
   { name: 'video', icon: 'video', label: 'Video', group: 'Content' },
 ]
 export const infoFor = (type: string, options: Record<string, { label?: string }> = {}): Omit<TypeInfo, 'group'> => {
-  const known = typeInfo.find(({ name }) => name === type) ?? { name: type, icon: 'custom' as const, label: type }
+  const known = typeInfo.find(({ name }) => name === type) ?? { name: type, icon: 'custom' as const, label: type.slice(type.indexOf('/') + 1) }
   return { ...known, label: options[type]?.label ?? known.label }
 }
 

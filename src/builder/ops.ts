@@ -149,7 +149,7 @@ export function changeType(definition: FormDefinition, id: string, type: string,
   const bothMissing = next.checkSettings?.(settings)
   return pruneRules(updateQuestion(definition, id, {
     type, settings: Object.keys(settings).length && !bothMissing ? settings : Object.keys(fresh).length ? fresh : undefined,
-    ...(next.kind === 'none' && { required: undefined }),
+    ...(next.kind === 'none' && { required: undefined, restricted: undefined }),
   }), types, new Set([id]))
 }
 

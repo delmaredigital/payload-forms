@@ -14,17 +14,17 @@ export const people = ({ admin }: { admin?: string } = {}): ServerExtension<Sett
   name: NAME,
   admin,
   check,
-  config: (config) => ({
-    ...config,
-    collections: [...(config.collections ?? []), {
-      slug: 'people', admin: { useAsTitle: 'name' }, access: { create: () => false, read: team, update: team, delete: team },
-      fields: [{ name: 'name', type: 'text' }, 
-        // Text, because Payload's own email field refuses some addresses the form has accepted.
-        { name: 'email', type: 'text', required: true, unique: true }, { name: 'phone', type: 'text' }],
-    }],
-  }),
+  collections: [{
+    slug: 'people', admin: { useAsTitle: 'name' }, access: { create: () => false, read: team, update: team, delete: team },
+    fields: [
+      { name: 'name', type: 'text' },
+      // Text, because Payload's own email field refuses some addresses the form has accepted.
+      { name: 'email', type: 'text', required: true, unique: true },
+      { name: 'phone', type: 'text' },
+    ],
+  }],
   actions: [{
-    name: 'save-person', label: 'Add to people', hidden: true, transaction: true,
+    name: 'save', label: 'Add to people', hidden: true, transaction: true,
     inputs: [{ name: 'name', label: 'Name' }, { name: 'email', label: 'Email', required: true }, { name: 'phone', label: 'Phone' }],
     run: async ({ payload, req, inputs }) => {
       const email = String(inputs.email).toLowerCase()
@@ -42,7 +42,7 @@ export const people = ({ admin }: { admin?: string } = {}): ServerExtension<Sett
     const roles = rolesOf(definition)
     const email = roles.find(({ role }) => role === 'email')!.question.id
     return [{
-      id: 'save-person', type: 'action', action: 'save-person', inputs: Object.fromEntries(roles.map(({ role, question }) => [role, question.id])),
+      id: 'save', type: 'action', action: 'save', inputs: Object.fromEntries(roles.map(({ role, question }) => [role, question.id])),
       when: { match: 'all', conditions: [{ question: email, operator: 'answered' }] },
     }]
   },

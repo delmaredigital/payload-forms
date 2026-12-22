@@ -1,0 +1,33 @@
+import { readdirSync, readFileSync } from 'node:fs'
+import { dirname, join, relative, resolve } from 'node:path'
+import { expect, it } from 'vitest'
+
+const src = resolve(import.meta.dirname, '../../src')
+/** Every package a part of the plugin pulls in, through all files it imports. Types don't count: they are gone when it runs. */
+function packages(part: string): string[] {
+  const [seen, found] = [new Set<string>(), new Set<string>()]
+  const visit = (file: string) => {
+    if (seen.has(file)) return
+    seen.add(file)
+    const code = readFileSync(file, 'utf8')
+    for (const [, clause, from] of code.matchAll(/^(?:import|export)\s+(?:([^'"]*?)\s+from\s+)?['"]([^'"]+)['"]/gms)) {
+      if (clause?.startsWith('type ') || (clause?.startsWith('{') && clause.slice(1, -1).split(',').every((name) => !name.trim() || name.trim().startsWith('type ')))) continue
+      if (!from!.startsWith('.')) { found.add(from!); continue }
+      const target = resolve(dirname(file), from!.replace(/\.js$/, ''))
+      visit([`${target}.ts`, `${target}.tsx`].find((path) => { try { return readFileSync(path) } catch { return false } })!)
+    }
+  }
+  for (const file of readdirSync(join(src, part), { recursive: true }) as string[]) if (/\.tsx?$/.test(file)) visit(join(src, part, file))
+  expect([...seen].map((file) => relative(src, file))).toContain(`${part}/${part === 'builder' ? 'Builder.tsx' : 'index.ts'}`)
+  return [...found].sort()
+}
+
+// So that an app with its own storage and its own screens can use these without Payload.
+it.each([
+  ['core', []],
+  ['react', ['react']],
+  ['templates', []],
+  ['builder', ['@dnd-kit/core', '@dnd-kit/sortable', 'react']],
+])('%s needs neither Payload nor Next.js', (part, expected) => {
+  expect(packages(part)).toEqual(expected)
+})

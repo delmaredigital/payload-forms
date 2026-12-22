@@ -1,5 +1,5 @@
 import type { Access, CollectionConfig, CollectionSlug, PayloadRequest } from 'payload'
-import type { ActionInfo, Answers, FormDefinition, QuestionType, QuestionTypes } from '../core/index.js'
+import type { ActionInfo, AnswerCheck, Answers, FormDefinition, QuestionType, QuestionTypes } from '../core/index.js'
 import type { FormAction } from './actions.js'
 import type { ServerExtension } from './extensions.js'
 import type { RateLimitStore } from './rateLimit.js'
@@ -28,16 +28,24 @@ export interface FormsPluginOptions {
   formURL?: string
   /** The upload collection pictures are chosen from. Default: every upload collection. */
   media?: string | string[]
-  /** Packages of question types, actions, settings and panels. Your own options below win over theirs. */
+  /** Packages of question types, actions, settings and panels. */
   extensions?: readonly ServerExtension[]
-  /** Question types to add, or to replace built-in ones. */
+  /** Question types to add, or to replace built-in ones and those of extensions (`seats/seatRow`). */
   questionTypes?: readonly QuestionType[]
+  /** What an answer has to be like to be used for one of your actions. An input asks for one with `answerCheck`. Give the visitor's form the same ones. */
+  answerChecks?: Readonly<Record<string, AnswerCheck>>
   slugs?: Partial<Slugs>
   access?: {
     /** Who builds forms and reads responses. Default: users of the admin panel. */
     manage?: Access
     /** Who may open and answer a published form. Default: everyone. */
     respond?: (args: { req: PayloadRequest; form: { id: number | string; title: string } }) => boolean | Promise<boolean>
+    /**
+     * Who sees answers to restricted questions. With this, editors can restrict a
+     * question, and everyone else who reads responses is told that there is
+     * something they can't see. It covers the API, the inbox, exports and files.
+     */
+    readRestricted?: (args: { req: PayloadRequest }) => boolean | Promise<boolean>
   }
   /** Last say over the collections, for extra fields, hooks or admin settings. */
   overrides?: Partial<Record<keyof Slugs, (collection: CollectionConfig) => CollectionConfig>>
@@ -127,6 +135,8 @@ export interface LiveForm {
   definition: FormDefinition
   /** Only when the site takes files. */
   maxFileBytes?: number
+  /** The names of the `answerChecks` that answers have to pass here, by question id. */
+  checks?: Record<string, string[]>
 }
 
 /** What the builder needs to know, passed through the admin's client config. */
@@ -137,6 +147,8 @@ export interface BuilderSettings {
   actions: ActionInfo[]
   encrypted: boolean
   uploads: boolean
+  /** Whether the site says who sees restricted answers. */
+  restricted?: boolean
   /** The names of the extensions that have a part in the admin panel. */
   extensions?: string[]
 }

@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { checkExtensions, createQuestionTypes, evaluateForm, extensionData, validateDefinition, validateFollowUps, type ActionInfo, type Evaluation, type FormDefinition, type FormImage, type QuestionType } from '../core/index.js'
+import { checkExtensions, checksOf, createQuestionTypes, evaluateForm, extensionData, validateDefinition, validateFollowUps, type ActionInfo, type AnswerCheck, type Evaluation, type FormDefinition, type FormImage, type QuestionType } from '../core/index.js'
 import { PanelBoundary } from '../extend/context.js'
-import type { AdminExtension } from '../extend/types.js'
+import type { AdminExtension, OutlinePanelProps } from '../extend/types.js'
+import { Boundary } from '../react/Boundary.js'
 import type { FieldProps, FormContext } from '../react/fields.js'
 import { fontStacks } from '../react/look.js'
 import { PayloadForm } from '../react/PayloadForm.js'
@@ -31,6 +32,8 @@ const noExtensions: readonly AdminExtension[] = []
 export interface BuilderExtensions {
   questionTypes?: readonly QuestionType[]
   components?: FormContext['components'] & Record<string, React.ComponentType<FieldProps>>
+  /** What answers have to be like for some of your actions, for the test of the form. */
+  answerChecks?: Readonly<Record<string, AnswerCheck>>
   /** Names, starting settings and settings panels for your question types, by type name. */
   typeOptions?: Record<string, TypeOptions>
   /** `{ brand: { label: 'Our font', stack: '"Inter", sans-serif' } }` */
@@ -68,6 +71,8 @@ export interface BuilderProps extends BuilderExtensions {
   extensions?: readonly AdminExtension[]
   /** Whether the site has a place for visitors' files. */
   uploads?: boolean
+  /** Whether the site says who sees restricted answers, so that editors can restrict questions. */
+  canRestrict?: boolean
   /** The person working on the form, as a first address for emails. */
   me?: string
 }
@@ -76,7 +81,7 @@ type Mode = 'build' | 'design' | 'test' | 'settings'
 const MODES = [{ value: 'build', label: 'Build' }, { value: 'design', label: 'Design' }, { value: 'test', label: 'Test' }, { value: 'settings', label: 'Settings' }]
 
 export function Builder(props: BuilderProps) {
-  const { initial, save, publish, unpublish, uploads = false, questionTypes, typeOptions = noOptions, extensions = noExtensions, messages, components, fonts: ownFonts, themes, locales, defaultLocale, origin, art = [] } = props
+  const { initial, save, publish, unpublish, uploads = false, questionTypes, typeOptions = noOptions, extensions = noExtensions, messages, components, answerChecks, fonts: ownFonts, themes, locales, defaultLocale, origin, art = [] } = props
   const { draft, change, undo, redo, canUndo, canRedo } = useDraft(initial)
   const { definition } = draft
   const [mode, setMode] = useState<Mode>('build')
@@ -135,18 +140,22 @@ export function Builder(props: BuilderProps) {
   const editor = useMemo<Editor>(() => {
     const words = { definition, types, locale, fallback: defaultLocale }
     return {
-      definition, types, typeOptions, words, context, fonts, selected, select, edit, art, extensions, readOnly: props.readOnly === true, openLibrary: props.openLibrary, notify: setNotice,
+      definition, types, typeOptions, words, context, fonts, selected, select, edit, art, extensions, readOnly: props.readOnly === true, canRestrict: props.canRestrict === true, openLibrary: props.openLibrary, notify: setNotice,
       move: (moved) => {
-        if (!moved) return
+        if (!moved) return false
         if ('blocked' in moved) {
           const { question, target, targetIsPage } = moved.blocked
           const name = (text: typeof target) => plain(text, locale, defaultLocale) || 'Untitled'
           setNotice(`“${name(question)}” has to stay before ${targetIsPage ? 'the page ' : ''}“${name(target)}”, because a rule there depends on it.`)
-        } else { setNotice(''); edit(() => moved.definition) }
+          return false
+        }
+        setNotice('')
+        edit(() => moved.definition)
+        return !props.readOnly
       },
       read: (text) => ops.readText(text, locale, defaultLocale), write: (text, value) => ops.writeText(text, value, locale, defaultLocale),
     }
-  }, [definition, types, typeOptions, context, fonts, selected, edit, art, extensions, props.readOnly, props.openLibrary, locale, defaultLocale])
+  }, [definition, types, typeOptions, context, fonts, selected, edit, art, extensions, props.readOnly, props.canRestrict, props.openLibrary, locale, defaultLocale])
   // After undo, what was open may be gone.
   const exists = selected === 'confirmation' || (selected === 'welcome' ? Boolean(definition.welcome) : Boolean(ops.findPage(definition, selected) ?? ops.findQuestion(definition, selected)))
   useEffect(() => { if (!exists) select(definition.pages[0]!.id) }, [exists, definition])
@@ -207,6 +216,14 @@ export function Builder(props: BuilderProps) {
     setMode(name)
   }
   const { published, changed } = status
+  const around: Omit<OutlinePanelProps, 'children'> = {
+    definition, locale, readOnly: props.readOnly === true, selected, select,
+    move: (id, to) => editor.move(typeof to === 'number' ? ops.stepQuestion(definition, id, to) : ops.findQuestion(definition, id) && ops.moveQuestion(definition, id, to.page, to.index)),
+  }
+  // The first extension is closest to the list. If one breaks, what is inside it is still there.
+  const outline = extensions.reduce<React.ReactNode>((children, { name, label, panels }) => (panels?.outline
+    ? <Boundary key={name} fallback={<><p role="alert" className="pfb-problem">“{label}” stopped working here.</p>{children}</>}><panels.outline {...around}>{children}</panels.outline></Boundary>
+    : children), <Outline />)
 
   return (
     <EditorContext value={editor}>
@@ -284,7 +301,7 @@ export function Builder(props: BuilderProps) {
           </div>
         ) : (
           <div className="pfb-body">
-            <aside className="pfb-side" aria-label={mode === 'design' ? 'Themes' : 'Outline'}>{mode === 'design' ? <Themes themes={[...(themes ?? []), ...builtInThemes]} /> : <Outline seen={mode === 'test' ? seen : undefined} />}</aside>
+            <aside className="pfb-side" aria-label={mode === 'design' ? 'Themes' : 'Outline'}>{mode === 'design' ? <Themes themes={[...(themes ?? []), ...builtInThemes]} /> : mode === 'test' ? <Outline seen={seen} /> : outline}</aside>
             <main className="pfb-stage">
               {mode === 'build' && <Canvas />}
               {mode === 'design' && <DesignStage page={pageOfSelected} onPage={select} />}
@@ -293,7 +310,7 @@ export function Builder(props: BuilderProps) {
                 <div className="pfb-stage__tools" style={{ justifyContent: 'flex-end' }}><Segments label="Screen size" value={device} options={DEVICES} onChange={setDevice} /></div>
                 <Device device={device}>
                   <PayloadForm
-                    key={attempt} form={{ id: 'test', version: 1, definition }} locale={locale} fallbackLocale={defaultLocale} questionTypes={allTypes} components={components} fonts={stacks} messages={messages}
+                    key={attempt} form={{ id: 'test', version: 1, definition, checks: checksOf(draft.followUps, props.actions ?? []) }} answerChecks={answerChecks} locale={locale} fallbackLocale={defaultLocale} questionTypes={allTypes} components={components} fonts={stacks} messages={messages}
                     serverURL={origin} remember={false} send={async () => ({ ok: true })} upload={async () => ({ file: 'test' + Math.random().toString(36).slice(2) })} onChange={(_, evaluation) => setSeen(evaluation)}
                   />
                 </Device>

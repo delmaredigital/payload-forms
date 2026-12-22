@@ -59,9 +59,10 @@ export const missingTypes = (definition: FormDefinition, types: QuestionTypes): 
 /**
  * Works out what a visitor sees and checks their answers, in one pass from top
  * to bottom. The browser and the server run this same function. Expects a
- * definition that `validateDefinition` accepts.
+ * definition that `validateDefinition` accepts. `check` can refuse an answer that
+ * its question type has accepted: see `checkAnswers`.
  */
-export function evaluateForm(definition: FormDefinition, input: unknown, types: QuestionTypes = defaultQuestionTypes): Evaluation {
+export function evaluateForm(definition: FormDefinition, input: unknown, types: QuestionTypes = defaultQuestionTypes, check?: (question: Question, value: unknown) => AnswerError | undefined): Evaluation {
   const raw = isRecord(input) ? input : {}
   const result: Evaluation = { pages: new Set(), questions: new Set(), answers: {}, errors: {} }
   const { answers, errors } = result
@@ -87,8 +88,9 @@ export function evaluateForm(definition: FormDefinition, input: unknown, types: 
       return
     }
     const parsed = type.parse(value, question.settings ?? {})
-    if ('error' in parsed) {
-      errors[question.id] = parsed.error
+    const problem = 'error' in parsed ? parsed.error : check?.(question, parsed.value)
+    if (problem || 'error' in parsed) {
+      errors[question.id] = problem!
       invalid.add(question.id)
       return
     }

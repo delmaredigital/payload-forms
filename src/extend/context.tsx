@@ -11,7 +11,7 @@ export const AdminExtensions = createContext<readonly AdminExtension[]>([])
  * Makes the component you name as `admin` in the server part of your extension.
  * Payload puts it around the admin panel, where the builder and the inbox find it.
  */
-export function createAdminExtension(extension: AdminExtension) {
+export function createAdminExtension<Settings = any, Value = any>(extension: AdminExtension<Settings, Value>) {
   return function FormsExtension({ children }: { children?: ReactNode }) {
     const others = useContext(AdminExtensions)
     // Payload can put a provider in twice, for example when two plugins name it.
