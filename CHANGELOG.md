@@ -9,4 +9,5 @@
 - `PayloadForm` and `FormLoader` to show forms with React, and a Puck block.
 - Follow-ups: emails, signed webhooks and new records, with retries and a log.
 - A responses inbox with search, status, notes, CSV export, automatic deletion and optional encryption.
+- File questions, with checked content and private storage, when `uploads` is on.
 - `fromFormBuilder`, to move forms from `@payloadcms/plugin-form-builder`.

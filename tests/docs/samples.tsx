@@ -24,13 +24,14 @@ export const a = (
 )
 export const b = <><PayloadForm form={form} questionTypes={[seatRow]} components={{ seatRow: SeatRow }} /><FormLoader id={3} /></>
 export const plugin = formsPlugin({
-  questionTypes: [seatRow], responses: { encrypt: true }, builder: '/forms/Builder#Builder', formURL: '/forms/:id',
+  questionTypes: [seatRow], responses: { encrypt: true }, builder: '/forms/Builder#Builder', formURL: '/forms/:id', uploads: { maxBytes: 20_000_000 },
+  submissions: { verify: async ({ token, sending }) => sending === 'response' || Boolean(token) },
   followUps: {
     from: { name: 'Example', address: 'forms@example.com' }, background: (work) => after(work),
     actions: [
-      createRecord({ name: 'lead', label: 'Create a lead', collection: 'leads' as never, fields: [{ name: 'email', label: 'Email', required: true }], data: (inputs, { form }) => ({ ...inputs, source: form.title }) }),
+      createRecord({ name: 'lead', label: 'Create a lead', collection: 'leads' as never, fields: [{ name: 'email', label: 'Email', required: true }], deliveryField: 'delivery', data: (inputs, { form }) => ({ ...inputs, source: form.title }) }),
       webhook({ name: 'crm', label: 'Send to the CRM', url: 'https://crm.example.com/hooks/forms', secret: process.env.CRM_WEBHOOK_SECRET }),
-      { name: 'newsletter', label: 'Add', inputs: [{ name: 'email', label: 'Email', required: true }], run: async ({ inputs, delivery }) => { console.log(inputs.email, delivery.id) } },
+      { name: 'newsletter', label: 'Add', transaction: true, inputs: [{ name: 'email', label: 'Email', required: true }], run: async ({ inputs, delivery }) => { console.log(inputs.email, delivery.id) } },
     ],
   },
 })
