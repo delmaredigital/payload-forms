@@ -13,6 +13,16 @@ export interface VerifyArgs {
 export interface FormsPluginOptions {
   /** Keeps the collections, so the database schema stays the same, but accepts no responses. */
   disabled?: boolean
+  /**
+   * The screen for building forms in the admin panel. `false` leaves Payload's
+   * own fields. To add your own question types, fonts or themes to it, pass the
+   * path of your component, such as `/forms/Builder#Builder`.
+   */
+  builder?: false | string
+  /** Where a published form can be seen, for a link in the builder: `/forms/:id`. */
+  formURL?: string
+  /** The upload collection pictures are chosen from. Default: every upload collection. */
+  media?: string | string[]
   /** Question types to add, or to replace built-in ones. */
   questionTypes?: readonly QuestionType[]
   slugs?: Partial<Slugs>
@@ -66,4 +76,11 @@ export interface LiveForm {
   id: number | string
   version: number
   definition: FormDefinition
+}
+
+/** What the builder needs to know, passed through the admin's client config. */
+export interface BuilderSettings {
+  formURL?: string
+  media?: string[]
+  responses: string
 }

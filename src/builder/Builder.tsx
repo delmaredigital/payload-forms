@@ -1,0 +1,290 @@
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { createQuestionTypes, defaultQuestionTypes, evaluateForm, validateDefinition, type Evaluation, type FormDefinition, type FormImage, type QuestionType } from '../core/index.js'
+import type { FieldProps, FormContext } from '../react/fields.js'
+import { fontStacks } from '../react/look.js'
+import { PayloadForm } from '../react/PayloadForm.js'
+import { createTexts } from '../react/texts.js'
+import { themes as builtInThemes, type Theme } from '../templates/index.js'
+import { Canvas } from './Canvas.js'
+import { DesignPanel, DesignStage, Device, DEVICES, Themes } from './Design.js'
+import { EditorContext, type Editor, type Selection } from './editor.js'
+import { Inspector } from './Inspector.js'
+import { plain } from './meta.js'
+import * as ops from './ops.js'
+import { Outline } from './Outline.js'
+import { builderStyles } from './styles.js'
+import { TestPanel } from './TestPanel.js'
+import { Check, Confirm, IconButton, Menu, Row, Segments, Select } from './ui.js'
+import { useAutosave, useDraft, type Draft } from './useDraft.js'
+
+const FONT_LABELS: Record<string, string> = {
+  inherit: 'Same as your site', sans: 'Sans serif', humanist: 'Humanist', geometric: 'Geometric', serif: 'Serif', oldStyle: 'Old style', slab: 'Slab', condensed: 'Condensed', rounded: 'Rounded', mono: 'Monospace',
+}
+
+/** What a site can add to the builder. Give the visitor's form the same types, components and fonts. */
+export interface BuilderExtensions {
+  questionTypes?: readonly QuestionType[]
+  components?: FormContext['components'] & Record<string, React.ComponentType<FieldProps>>
+  /** `{ brand: { label: 'Our font', stack: '"Inter", sans-serif' } }` */
+  fonts?: Record<string, { label: string; stack: string }>
+  /** Shown before the built-in themes. */
+  themes?: readonly Theme[]
+}
+
+export type SaveResult = { ok: true } | { ok: false; conflict?: boolean; message?: string }
+
+export interface BuilderProps extends BuilderExtensions {
+  initial: Draft
+  /** Whether visitors can see a version of this form, and whether there are changes they can't see yet. */
+  published: boolean
+  changed: boolean
+  save: (draft: Draft) => Promise<SaveResult>
+  publish: (draft: Draft) => Promise<SaveResult>
+  unpublish?: () => Promise<SaveResult>
+  onDuplicate?: () => void
+  onDelete?: () => void
+  /** Where the published form can be seen. */
+  liveURL?: string
+  readOnly?: boolean
+  locales?: { code: string; label: string }[]
+  defaultLocale?: string
+  /** Where Payload runs, when the admin is on another origin. */
+  origin?: string
+  openLibrary?: (onPick: (image: FormImage) => void) => void
+  art?: readonly { name: string; url: string }[]
+  onTitle?: (title: string) => void
+  /** Extra sections under Settings. */
+  settings?: ReactNode
+}
+
+type Mode = 'build' | 'design' | 'test' | 'settings'
+const MODES = [{ value: 'build', label: 'Build' }, { value: 'design', label: 'Design' }, { value: 'test', label: 'Test' }, { value: 'settings', label: 'Settings' }]
+
+export function Builder(props: BuilderProps) {
+  const { initial, save, publish, unpublish, questionTypes, components, fonts: ownFonts, themes, locales, defaultLocale, origin, art = [] } = props
+  const { draft, change, undo, redo, canUndo, canRedo } = useDraft(initial)
+  const { definition } = draft
+  const [mode, setMode] = useState<Mode>('build')
+  const [selected, setSelected] = useState<Selection>(() => initial.definition.pages[0]?.questions[0]?.id ?? initial.definition.pages[0]!.id)
+  const panel = useRef<HTMLElement>(null)
+  const select = useCallback((id: Selection) => {
+    setSelected(id)
+    // On a narrow screen the settings are below the outline, and could be out of sight.
+    if (typeof matchMedia === 'function' && matchMedia('(max-width: 960px)').matches) requestAnimationFrame(() => panel.current?.scrollIntoView({ block: 'start' }))
+  }, [])
+  const [locale, setLocale] = useState(defaultLocale)
+  const [notice, setNotice] = useState('')
+  const [status, setStatus] = useState({ published: props.published, changed: props.changed })
+  const [publishing, setPublishing] = useState(false)
+  const [problems, setProblems] = useState<{ message: string; id?: string }[]>([])
+  const [asking, setAsking] = useState<'unpublish' | 'delete'>()
+  const [full, setFull] = useState(false)
+  const [device, setDevice] = useState('desktop')
+  const [attempt, setAttempt] = useState(0)
+  const [seen, setSeen] = useState<Evaluation>()
+
+  const root = useRef<HTMLDivElement>(null)
+
+  /* Saving */
+  const failure = useRef('')
+  const autosave = useAutosave(useCallback(async (next: Draft) => {
+    const result = await save(next)
+    failure.current = result.ok ? '' : result.message ?? ''
+    return result.ok ? 'ok' : result.conflict ? 'conflict' : 'failed'
+  }, [save]))
+  const known = useRef(draft)
+  const { schedule } = autosave
+  useEffect(() => {
+    if (known.current === draft || props.readOnly) return
+    known.current = draft
+    setStatus((status) => ({ ...status, changed: true }))
+    schedule(draft)
+  }, [draft, schedule, props.readOnly])
+  const { isWaiting, flush } = autosave
+  useEffect(() => {
+    const warn = (event: BeforeUnloadEvent) => { if (isWaiting()) event.preventDefault() }
+    window.addEventListener('beforeunload', warn)
+    // Leaving through a link inside the admin doesn't unload the page, so save what's left.
+    return () => { window.removeEventListener('beforeunload', warn); if (isWaiting()) void flush() }
+  }, [])
+  const { onTitle } = props
+  useEffect(() => onTitle?.(draft.title), [draft.title, onTitle])
+
+  /* Editing */
+  const types = useMemo(() => ops.typesFor(definition, questionTypes ? createQuestionTypes(questionTypes) : defaultQuestionTypes), [definition, questionTypes])
+  const allTypes = useMemo(() => [...types.values()], [types])
+  const fonts = useMemo(() => ({ ...ownFonts, ...Object.fromEntries(Object.entries(fontStacks).map(([name, stack]) => [name, { label: FONT_LABELS[name] ?? name, stack }])) }), [ownFonts])
+  const stacks = useMemo(() => Object.fromEntries(Object.entries(fonts).map(([name, { stack }]) => [name, stack])), [fonts])
+  const context = useMemo<FormContext>(() => ({ locale, fallbackLocale: defaultLocale, texts: createTexts(), origin, types, components }), [locale, defaultLocale, origin, types, components])
+  const edit = useCallback<Editor['edit']>((update, tag) => { if (!props.readOnly) change((draft) => ({ definition: update(draft.definition) }), tag) }, [change, props.readOnly])
+  const editor = useMemo<Editor>(() => {
+    const words = { definition, types, locale, fallback: defaultLocale }
+    return {
+      definition, types, words, context, fonts, selected, select, edit, art, openLibrary: props.openLibrary, notify: setNotice,
+      move: (moved) => {
+        if (!moved) return
+        if ('blocked' in moved) {
+          const { question, target, targetIsPage } = moved.blocked
+          const name = (text: typeof target) => plain(text, locale, defaultLocale) || 'Untitled'
+          setNotice(`“${name(question)}” has to stay before ${targetIsPage ? 'the page ' : ''}“${name(target)}”, because a rule there depends on it.`)
+        } else { setNotice(''); edit(() => moved.definition) }
+      },
+      read: (text) => ops.readText(text, locale, defaultLocale), write: (text, value) => ops.writeText(text, value, locale, defaultLocale),
+    }
+  }, [definition, types, context, fonts, selected, edit, art, props.openLibrary, locale, defaultLocale])
+  // After undo, what was open may be gone.
+  const exists = selected === 'confirmation' || (selected === 'welcome' ? Boolean(definition.welcome) : Boolean(ops.findPage(definition, selected) ?? ops.findQuestion(definition, selected)))
+  useEffect(() => { if (!exists) select(definition.pages[0]!.id) }, [exists, definition])
+  const pageOfSelected = selected === 'welcome' || selected === 'confirmation' ? selected : ops.findQuestion(definition, selected)?.page.id ?? selected
+
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent) => {
+      if (!(event.metaKey || event.ctrlKey) || event.key.toLowerCase() !== 'z' || mode === 'test') return
+      const at = event.target as HTMLElement
+      if (at !== document.body && !root.current?.contains(at)) return
+      // Undo inside a field would be the browser's own, which knows nothing about the form.
+      event.preventDefault()
+      if (event.shiftKey) redo()
+      else undo()
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [undo, redo, mode])
+
+  const onPublish = async () => {
+    const issues = [
+      ...(draft.title.trim() ? [] : [{ message: 'Give the form a name first. Only your team sees it.' }]),
+      ...validateDefinition(definition, types).map(({ message, id }) => ({ message, id })),
+    ]
+    setProblems(issues)
+    if (issues.length) return
+    setPublishing(true)
+    setNotice('')
+    try {
+      autosave.stop()
+      if (!(await flush())) return
+      const result = await publish(draft)
+      if (result.ok) {
+        setStatus({ published: true, changed: false })
+        setNotice(status.published ? 'Your changes are live.' : 'Your form is live.')
+      } else setProblems([{ message: result.message ?? 'The form couldn’t be published. Try again.' }])
+    } finally { setPublishing(false) }
+  }
+  const nameOfProblem = (id?: string) => {
+    if (id === 'welcome' || id === 'confirmation') return id === 'welcome' ? 'Welcome page' : 'Thank-you page'
+    const place = id ? ops.findQuestion(definition, id) : undefined
+    const page = id ? ops.findPage(definition, id) : undefined
+    return place ? plain(place.question.label, locale, defaultLocale) || `Question ${place.index + 1} on page ${place.pageIndex + 1}` : page ? `Page ${definition.pages.indexOf(page) + 1}` : ''
+  }
+
+  const saveTexts: Record<typeof autosave.state, string> = { saved: 'Saved', waiting: 'Saving…', saving: 'Saving…', failed: 'Not saved.', conflict: '' }
+  const start = (name: Mode) => {
+    if (name === 'test') { setSeen(evaluateForm(definition, {}, types)); setAttempt((count) => count + 1) }
+    setMode(name)
+  }
+  const { published, changed } = status
+
+  return (
+    <EditorContext value={editor}>
+      <style href="payload-forms-builder" precedence="medium">{builderStyles}</style>
+      <div ref={root} className={`pfb${full ? ' pfb--full' : ''}`}>
+        <div className="pfb-bar">
+          <input className="pfb-bar__title" aria-label="Name of the form" title="Only your team sees this name" placeholder="Name this form" value={draft.title} readOnly={props.readOnly} onChange={(event) => change({ title: event.target.value }, 'title')} />
+          <span role="status" className={`pfb-status${autosave.state === 'failed' ? ' pfb-status--bad' : ''}`}>
+            {props.readOnly ? 'You can look, but not change this form.' : saveTexts[autosave.state]}
+            {autosave.state === 'failed' && <> {failure.current} <button type="button" className="pfb-link" onClick={() => void flush()}>Try again</button></>}
+          </span>
+          {locales && locales.length > 1 && <div style={{ width: 130 }}><Select aria-label="Language you’re editing" value={locale ?? ''} options={locales.map(({ code, label }) => ({ value: code, label }))} onChange={setLocale} /></div>}
+          <IconButton className="pfb-iconbutton--line" icon="undo" label="Undo" disabled={!canUndo} onClick={undo} />
+          <IconButton className="pfb-iconbutton--line" icon="redo" label="Redo" disabled={!canRedo} onClick={redo} />
+          <Segments label="Mode" value={mode} options={MODES} onChange={(value) => start(value as Mode)} />
+          <IconButton className="pfb-iconbutton--line" icon={full ? 'shrink' : 'expand'} label={full ? 'Leave full screen' : 'Full screen'} onClick={() => setFull(!full)} />
+          <Menu
+            label="More" icon="more" items={[
+              ...(props.liveURL && published ? [{ label: 'Open the live form', onClick: () => window.open(props.liveURL, '_blank', 'noopener') }] : []),
+              ...(props.onDuplicate ? [{ label: 'Duplicate this form', onClick: props.onDuplicate }] : []),
+              ...(unpublish && published ? [{ label: 'Take it offline', onClick: () => setAsking('unpublish') }] : []),
+              ...(props.onDelete ? [{ label: 'Delete this form', danger: true, onClick: () => setAsking('delete') }] : []),
+            ]}
+          />
+          {!props.readOnly && <button type="button" className="pfb-button pfb-button--main" disabled={publishing || (published && !changed)} onClick={() => void onPublish()}>{publishing ? 'Publishing…' : !published ? 'Publish' : changed ? 'Publish changes' : 'Published'}</button>}
+        </div>
+        {autosave.state === 'conflict' && (
+          <div role="alert" className="pfb-note pfb-note--bad"><span>Someone else changed this form, so your last changes weren’t saved. Reload to see theirs.</span><button type="button" className="pfb-link" onClick={() => location.reload()}>Reload</button></div>
+        )}
+        {notice && <div role="status" className="pfb-note"><span>{notice}</span><button type="button" className="pfb-link" onClick={() => setNotice('')}>Dismiss</button></div>}
+        {problems.length > 0 && (
+          <ul className="pfb-problems" role="alert" aria-label="Fix these before publishing">
+            {problems.map(({ message, id }, index) => {
+              const name = nameOfProblem(id)
+              return <li key={index}><span>{message}</span>{id && name && <button type="button" className="pfb-link" onClick={() => { select(id); setMode('build') }}>{name}</button>}</li>
+            })}
+          </ul>
+        )}
+
+        {mode === 'settings' ? (
+          <div className="pfb-stage" style={{ flex: 1, overflowY: 'auto', background: 'var(--bg)', padding: 0 }}>
+            <div className="pfb-settings">
+              <section>
+                <h2>Taking responses</h2>
+                <div className="pfb-stack">
+                  <Check label="This form takes responses" checked={draft.acceptingResponses} onChange={(acceptingResponses) => change({ acceptingResponses })} hint="Turn it off and publish to close the form. Visitors see that it’s closed." />
+                  <Row label="Close it by itself on" hint="In your own time zone. Leave it empty to keep the form open.">
+                    {(id, describedBy) => <input id={id} aria-describedby={describedBy} className="pfb-input" style={{ maxWidth: 260 }} type="datetime-local" value={toLocalInput(draft.closesAt)} onChange={(event) => change({ closesAt: event.target.value ? new Date(event.target.value).toISOString() : null }, 'closesAt')} />}
+                  </Row>
+                </div>
+              </section>
+              <section>
+                <h2>Template</h2>
+                <Check label="Offer this form as a template" checked={draft.template === true} onChange={(template) => change({ template })} hint="Your team can start new forms from it. Changes here don’t touch forms already made." />
+              </section>
+              {props.settings}
+            </div>
+          </div>
+        ) : (
+          <div className="pfb-body">
+            <aside className="pfb-side" aria-label={mode === 'design' ? 'Themes' : 'Outline'}>{mode === 'design' ? <Themes themes={[...(themes ?? []), ...builtInThemes]} /> : <Outline seen={mode === 'test' ? seen : undefined} />}</aside>
+            <main className="pfb-stage">
+              {mode === 'build' && <Canvas />}
+              {mode === 'design' && <DesignStage page={pageOfSelected} onPage={select} />}
+              {mode === 'test' && (
+                <>
+                <div className="pfb-stage__tools" style={{ justifyContent: 'flex-end' }}><Segments label="Screen size" value={device} options={DEVICES} onChange={setDevice} /></div>
+                <Device device={device}>
+                  <PayloadForm
+                    key={attempt} form={{ id: 'test', version: 1, definition }} locale={locale} fallbackLocale={defaultLocale} questionTypes={allTypes} components={components} fonts={stacks}
+                    serverURL={origin} remember={false} send={async () => ({ ok: true })} onChange={(_, evaluation) => setSeen(evaluation)}
+                  />
+                </Device>
+                </>
+              )}
+            </main>
+            <aside ref={panel} className={`pfb-panel${mode === 'build' ? ' pfb-panel--early' : ''}`} aria-label={mode === 'test' ? 'What’s happening' : 'Settings'}>
+              {mode === 'build' && <Inspector />}
+              {mode === 'design' && <DesignPanel page={pageOfSelected} />}
+              {mode === 'test' && seen && <TestPanel seen={seen} onRestart={() => start('test')} />}
+            </aside>
+          </div>
+        )}
+        {asking === 'unpublish' && (
+          <Confirm title="Take this form offline?" action="Take it offline" onClose={() => setAsking(undefined)} onConfirm={async () => {
+            const result = await unpublish!()
+            if (result.ok) { setStatus({ published: false, changed: true }); setNotice('The form is offline. Its responses are still here.') } else setProblems([{ message: result.message ?? 'That didn’t work. Try again.' }])
+          }}>Visitors can’t open it anymore. Its responses stay, and you can publish it again.</Confirm>
+        )}
+        {asking === 'delete' && <Confirm title="Delete this form?" action="Delete" onClose={() => setAsking(undefined)} onConfirm={props.onDelete!}>This can’t be undone. A form that already has responses can’t be deleted until they are.</Confirm>}
+      </div>
+    </EditorContext>
+  )
+}
+
+/** A stored time as the browser's own date field wants it. */
+function toLocalInput(value: string | null | undefined): string {
+  if (!value) return ''
+  const date = new Date(value)
+  return new Date(date.getTime() - date.getTimezoneOffset() * 60_000).toISOString().slice(0, 16)
+}
+
+/** Points the plugin's own pictures at the API of this site. */
+export const withArt = (definition: FormDefinition, from: string, to: string): FormDefinition =>
+  from === to ? definition : (JSON.parse(JSON.stringify(definition).replaceAll(JSON.stringify(from).slice(1, -1), JSON.stringify(to).slice(1, -1))) as FormDefinition)

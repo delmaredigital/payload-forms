@@ -1,0 +1,79 @@
+import { useLayoutEffect, useRef, useState } from 'react'
+import { createQuestionTypes, defaultQuestionTypes, evaluateForm, getSteps, resolveText, type FormDefinition, type QuestionType } from '../core/index.js'
+import type { FormContext } from '../react/fields.js'
+import { Frame, Screen, StepView } from '../react/stage.js'
+import { createTexts } from '../react/texts.js'
+import type { Template } from '../templates/index.js'
+import * as ops from './ops.js'
+import { builderStyles } from './styles.js'
+import { Select } from './ui.js'
+
+/** The first thing a visitor would see, drawn small. */
+function Cover({ definition, context, fonts }: { definition: FormDefinition; context: FormContext; fonts: Record<string, string> }) {
+  const box = useRef<HTMLSpanElement>(null)
+  useLayoutEffect(() => {
+    const element = box.current!
+    const fit = () => element.style.setProperty('--pfb-scale', String(element.clientWidth / 960))
+    fit()
+    if (typeof ResizeObserver === 'undefined') return
+    const observer = new ResizeObserver(fit)
+    observer.observe(element)
+    return () => observer.disconnect()
+  }, [])
+  const { welcome, design } = definition
+  const step = getSteps(definition, evaluateForm(definition, {}, context.types))[0]
+  return (
+    <span className="pfb-card__cover" ref={box} aria-hidden="true">
+      <div inert>
+        <Frame design={design} look={welcome ?? step?.page} context={context} fonts={fonts} className="pfb-cover">
+          {welcome ? <Screen screen={welcome} context={context} action={<span className="pf__button">{resolveText(welcome.button) || context.texts('start')}</span>} />
+            : step && <StepView step={step} display={design?.display} values={{}} errors={{}} onAnswer={() => {}} context={context} />}
+        </Frame>
+      </div>
+    </span>
+  )
+}
+
+export interface TemplatePickerProps {
+  templates: readonly Template[]
+  /** Forms the team saved as templates. */
+  own?: readonly { id: string | number; name: string; definition: FormDefinition }[]
+  onPick: (name: string, definition: FormDefinition) => void
+  busy?: boolean
+  error?: string
+  origin?: string
+  questionTypes?: readonly QuestionType[]
+  fonts: Record<string, string>
+}
+
+export function TemplatePicker({ templates, own = [], onPick, busy, error, origin, questionTypes, fonts }: TemplatePickerProps) {
+  const [search, setSearch] = useState('')
+  const [category, setCategory] = useState('')
+  const cards = [
+    ...own.map(({ id, name, definition }) => ({ key: `own:${id}`, name, description: 'Saved by your team', category: 'Your team’s', definition })),
+    ...templates.map((template) => ({ key: template.id, ...template })),
+  ].filter((card) => (!category || card.category === category) && `${card.name} ${card.description} ${card.category}`.toLowerCase().includes(search.trim().toLowerCase()))
+  const categories = [...(own.length ? ['Your team’s'] : []), ...new Set(templates.map((template) => template.category as string))]
+  const context = (definition: FormDefinition): FormContext => ({ origin, texts: createTexts(), types: ops.typesFor(definition, questionTypes ? createQuestionTypes(questionTypes) : defaultQuestionTypes) })
+  return (
+    <div className="pfb pfb-start">
+      <style href="payload-forms-builder" precedence="medium">{builderStyles}</style>
+      <div className="pfb-start__head">
+        <div><h2>Start a form</h2><p>Pick the closest one. You can change everything about it.</p></div>
+        <div className="pfb-start__tools">
+          <input className="pfb-input" type="search" aria-label="Search templates" placeholder="Search templates" value={search} onChange={(event) => setSearch(event.target.value)} />
+          <Select aria-label="Category" value={category} options={[{ value: '', label: 'All categories' }, ...categories.map((name) => ({ value: name, label: name }))]} onChange={setCategory} />
+        </div>
+      </div>
+      {error && <p role="alert" className="pfb-problem" style={{ marginBottom: 16 }}>{error}</p>}
+      <div className="pfb-cards">
+        {cards.map((card) => (
+          <button key={card.key} type="button" className="pfb-card" disabled={busy} onClick={() => onPick(card.key === 'blank' ? '' : card.name, card.definition)}>
+            <Cover definition={card.definition} context={context(card.definition)} fonts={fonts} /><b>{card.name}</b><span className="pfb-card__text">{card.description}</span>
+          </button>
+        ))}
+      </div>
+      {!cards.length && <p role="status">No template matches. Try another word, or start with a blank form.</p>}
+    </div>
+  )
+}

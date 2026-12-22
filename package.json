@@ -18,6 +18,10 @@
       "types": "./dist/react/index.d.ts",
       "default": "./dist/react/index.js"
     },
+    "./admin": {
+      "types": "./dist/admin/index.d.ts",
+      "default": "./dist/admin/index.js"
+    },
     "./templates": {
       "types": "./dist/templates/index.d.ts",
       "default": "./dist/templates/index.js"
@@ -30,6 +34,7 @@
   "scripts": {
     "build": "tsc -p tsconfig.build.json && node scripts/write-css.mjs",
     "dev": "node scripts/dev.mjs",
+    "dev:importmap": "PAYLOAD_CONFIG_PATH=dev/payload.config.ts payload generate:importmap",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "test:watch": "vitest",
@@ -37,7 +42,10 @@
     "test:payload-4": "PAYLOAD_MAJOR=4 PAYLOAD_DISABLE_DEPENDENCY_CHECKER=true vitest run"
   },
   "peerDependencies": {
-    "payload": "^3.97.0"
+    "@payloadcms/ui": "^3.97.0",
+    "next": ">=15.2.9 <17",
+    "payload": "^3.97.0",
+    "react": "^19.0.0"
   },
   "devDependencies": {
     "@payloadcms/db-postgres": "3.97.0",
@@ -85,5 +93,13 @@
   "dependencies": {
     "@dnd-kit/core": "6.3.1",
     "@dnd-kit/sortable": "10.0.0"
+  },
+  "peerDependenciesMeta": {
+    "@payloadcms/ui": {
+      "optional": true
+    },
+    "next": {
+      "optional": true
+    }
   }
 }

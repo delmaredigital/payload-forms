@@ -1,0 +1,31 @@
+import { formatAnswer, type Evaluation } from '../core/index.js'
+import { useEditor } from './editor.js'
+import { explain, nameOf, plain } from './meta.js'
+import * as ops from './ops.js'
+
+/** What the rules did with the answers so far, and what sending them would store. */
+export function TestPanel({ seen, onRestart }: { seen: Evaluation; onRestart: () => void }) {
+  const { definition, words, types } = useEditor()
+  const log = definition.pages.flatMap((page, index) => [
+    ...(page.showWhen ? [{ id: page.id, name: plain(page.title, words.locale, words.fallback) || `Page ${index + 1}`, shown: seen.pages.has(page.id), rule: page.showWhen }] : []),
+    ...page.questions.flatMap((question) => (question.showWhen ? [{ id: question.id, name: nameOf(question, words), shown: seen.questions.has(question.id), rule: question.showWhen }] : [])),
+  ])
+  const stored = ops.listQuestions(definition).filter(({ question }) => question.id in seen.answers)
+  return (
+    <>
+      <div className="pfb-panel__head"><h2>What’s happening</h2><button type="button" className="pfb-link" onClick={onRestart}>Start over</button></div>
+      <p style={{ color: 'var(--mut)', margin: '4px 0 16px' }}>Answer the form as a visitor would. Nothing is sent or stored.</p>
+      {log.map(({ id, name, shown, rule }) => (
+        <div key={id} className="pfb-log" data-rule={shown}>
+          <div className="pfb-log__top"><span>{name}</span><span>{shown ? 'Shown' : 'Hidden'}</span></div>
+          <p>{explain(rule, shown, seen, words)}</p>
+        </div>
+      ))}
+      {!log.length && <p className="pfb-log">This form has no rules, so everyone sees every question.</p>}
+      <h3 style={{ marginTop: 24 }}>What would be stored</h3>
+      {stored.length ? (
+        <dl className="pfb-stored">{stored.map(({ question }) => <div key={question.id}><dt>{nameOf(question, words)}</dt><dd>{typeof seen.answers[question.id] === 'boolean' ? (seen.answers[question.id] ? 'Yes' : 'No') : formatAnswer(types.get(question.type), seen.answers[question.id], question.settings, words.locale)}</dd></div>)}</dl>
+      ) : <p style={{ color: 'var(--mut)' }}>No answers yet.</p>}
+    </>
+  )
+}

@@ -1,9 +1,9 @@
 export * from './types.js'
-export { evaluateForm, OPERATORS, type Evaluation } from './evaluate.js'
+export { conditionHolds, evaluateForm, OPERATORS, type Evaluation } from './evaluate.js'
 export { validateDefinition, type DefinitionIssue } from './validate.js'
 export { builtInTypes, createQuestionTypes, defaultQuestionTypes, formatAnswer, LIMITS, type Address } from './questionTypes.js'
 export { defaultMessages, errorMessage } from './messages.js'
-export { resolveText } from './util.js'
+export { isRecord, resolveText } from './util.js'
 export {
   contrast, CORNERS, DEFAULT_SHADE, defaultDesign, FONTS, isColor, isSafeUrl, LAYOUTS, mix, readableOn, textContrast, videoSource,
   type Confirmation, type FormDesign, type FormImage, type FormScreen, type Layout, type PageLook,

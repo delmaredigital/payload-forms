@@ -99,3 +99,12 @@ export function evaluateForm(definition: FormDefinition, input: unknown, types: 
   }
   return result
 }
+
+/** Whether one condition is met, so that a form can explain itself. Matches what `evaluateForm` decided. */
+export function conditionHolds({ questions, answers, errors }: Evaluation, condition: Condition): boolean {
+  const { question } = condition
+  if (!questions.has(question)) return false
+  const answer = own(answers, question)
+  if (answer === undefined && errors[question] && errors[question].code !== 'required') return false
+  return holds(condition, answer)
+}

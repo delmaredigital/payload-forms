@@ -49,6 +49,41 @@ describe('publishing', () => {
     expect(await getLiveForm(site.payload, id)).toBeNull()
   })
 
+  it('refuses a save that started from an older version, whichever way it was changed', async () => {
+    const { id } = await site.createForm()
+    const editor = { as: site.tokens.editor }
+    const patch = (seen: string, title: string, query = 'draft=true&builder=true') => site.request('PATCH', `/forms/${id}?${query}&seen=${encodeURIComponent(seen)}`, { title }, editor)
+    const start = (await site.request('GET', `/forms/${id}?draft=true`, undefined, editor)).body.updatedAt
+    const mine = await patch(start, 'Mine')
+    expect(mine.status).toBe(200)
+    expect(mine.body.doc.updatedAt).not.toBe(start)
+    expect(await patch(start, 'Theirs')).toMatchObject({ status: 409 })
+    expect((await patch(start, 'Theirs', 'draft=false')).status).toBe(409)
+    const again = await patch(mine.body.doc.updatedAt, 'Mine again')
+    expect(again.status).toBe(200)
+    expect((await site.request('GET', `/forms/${id}?draft=true`, undefined, editor)).body.title).toBe('Mine again')
+    // Saves that don't say where they started keep working.
+    expect((await site.request('PATCH', `/forms/${id}`, { title: 'From a script' }, editor)).status).toBe(200)
+  })
+
+  it('thins out what the builder saves by itself, and nothing else', async () => {
+    const { id } = await site.createForm()
+    const titles = async () => (await site.payload.findVersions({ collection: 'forms', where: { parent: { equals: id } }, sort: '-createdAt', limit: 20, overrideAccess: true } as never)).docs.map((doc: any) => doc.version.title)
+    const save = (title: string, query = 'draft=true&builder=true') => site.request('PATCH', `/forms/${id}?${query}`, { title, _status: 'draft' }, { as: site.tokens.editor })
+    const [first] = await titles()
+    for (const title of ['a', 'ab', 'abc']) expect((await save(title)).status).toBe(200)
+    expect(await titles()).toEqual(['abc', first])
+    await save('By hand', 'draft=true')
+    for (const title of ['b', 'bc']) await save(title)
+    expect(await titles()).toEqual(['bc', 'By hand', 'abc', first])
+    // What the form was like before a break stays.
+    vi.useFakeTimers({ toFake: ['Date'], now: Date.now() + 11 * 60_000 })
+    try {
+      for (const title of ['after lunch', 'x', 'xy', 'xyz']) { await save(title); vi.setSystemTime(Date.now() + 1000) }
+    } finally { vi.useRealTimers() }
+    expect(await titles()).toEqual(['xyz', 'after lunch', 'bc', 'By hand', 'abc', first])
+  })
+
   it('repairs a publish that stopped halfway', async () => {
     const { id } = await site.createForm()
     const { docs } = await all('form-versions', id)

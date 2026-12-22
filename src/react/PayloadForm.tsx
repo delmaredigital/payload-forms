@@ -111,9 +111,10 @@ export function PayloadForm(props: PayloadFormProps) {
     } catch { /* see above */ }
   }, [remember, storageKey])
 
-  const told = useRef(onChange)
-  told.current = onChange
-  useEffect(() => told.current?.(values, seen), [values, seen])
+  // Only for new answers or a new form: a parent that keeps the result in its state would otherwise render forever.
+  const latest = useRef({ onChange, seen })
+  latest.current = { onChange, seen }
+  useEffect(() => latest.current.onChange?.(values, latest.current.seen), [values, definition])
 
   useEffect(() => {
     const wanted = focusNext.current

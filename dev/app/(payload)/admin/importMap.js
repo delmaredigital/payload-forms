@@ -1,1 +1,10 @@
-export const importMap = {}
+import { FormBuilder as FormBuilder_ef12de6071539a8bd68965369a53c98b } from '@delmaredigital/payload-forms/admin'
+import { FormDetails as FormDetails_ef12de6071539a8bd68965369a53c98b } from '@delmaredigital/payload-forms/admin'
+import { CollectionCards as CollectionCards_f9c02e79a4aed9a3924487c0cd4cafb1 } from '@payloadcms/next/rsc'
+
+/** @type import('payload').ImportMap */
+export const importMap = {
+  "@delmaredigital/payload-forms/admin#FormBuilder": FormBuilder_ef12de6071539a8bd68965369a53c98b,
+  "@delmaredigital/payload-forms/admin#FormDetails": FormDetails_ef12de6071539a8bd68965369a53c98b,
+  "@payloadcms/next/rsc#CollectionCards": CollectionCards_f9c02e79a4aed9a3924487c0cd4cafb1
+}

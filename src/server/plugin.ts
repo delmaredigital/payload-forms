@@ -4,7 +4,10 @@ import { createCollections } from './collections.js'
 import { findLive } from './live.js'
 import type { FormsContext, FormsPluginOptions, LiveForm } from './options.js'
 
-const contexts = new WeakMap<object, FormsContext>()
+const CONTEXTS = Symbol.for('@delmaredigital/payload-forms/contexts')
+// On globalThis, because Next.js can load this file more than once while all copies share one Payload.
+const shared = globalThis as { [CONTEXTS]?: WeakMap<object, FormsContext> }
+const contexts = (shared[CONTEXTS] ??= new WeakMap())
 const MARK = '@delmaredigital/payload-forms'
 
 export const formsPlugin = (options: FormsPluginOptions = {}): Plugin => (config) => {

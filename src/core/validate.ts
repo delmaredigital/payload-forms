@@ -139,7 +139,7 @@ export function validateDefinition(input: unknown, types: QuestionTypes = defaul
   return issues
 }
 
-function valueFits(type: QuestionType, settings: Record<string, unknown>, operator: string, value: unknown): boolean {
+export function valueFits(type: QuestionType, settings: Record<string, unknown>, operator: string, value: unknown): boolean {
   if (NO_VALUE.has(operator)) return value === undefined
   if (type.kind === 'choice' || type.kind === 'choices') {
     const choices = new Set((Array.isArray(settings.choices) ? settings.choices : []).map((choice: Choice) => choice?.id))

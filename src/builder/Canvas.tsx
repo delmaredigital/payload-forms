@@ -1,0 +1,81 @@
+import { useEffect, useRef, useState } from 'react'
+import { resolveText, type Confirmation } from '../core/index.js'
+import { DoneAction, Frame, Screen, StepView } from '../react/stage.js'
+import { useEditor } from './editor.js'
+import { nameOf, sayRule, startChoices, startLabels, typeInfo, infoFor } from './meta.js'
+import * as ops from './ops.js'
+import { Icon } from './ui.js'
+
+export function TypePicker({ onPick }: { onPick: (type: string) => void }) {
+  const { types } = useEditor()
+  const custom = [...types.keys()].filter((name) => !typeInfo.some((info) => info.name === name))
+  const groups = [...new Set(typeInfo.map(({ group }) => group))].map((group) => ({ group: group as string, names: typeInfo.filter((info) => info.group === group).map(({ name }) => name) }))
+  if (custom.length) groups.push({ group: 'Your own', names: custom })
+  return groups.map(({ group, names }) => (
+    <div key={group} className="pfb-types__group">
+      <h3>{group}</h3>
+      <div className="pfb-types__grid">{names.map((name) => <button key={name} type="button" onClick={() => onPick(name)}><Icon name={infoFor(name).icon} />{infoFor(name).label}</button>)}</div>
+    </div>
+  ))
+}
+
+/** The page being edited, looking as it will for visitors. Clicking a question opens its settings. */
+export function Canvas() {
+  const { definition, context, words, fonts, selected, select, edit } = useEditor()
+  const [adding, setAdding] = useState(false)
+  const addButton = useRef<HTMLButtonElement>(null)
+  const place = ops.findQuestion(definition, selected)
+  const page = place?.page ?? ops.findPage(definition, selected) ?? definition.pages[0]!
+  const stacks = Object.fromEntries(Object.entries(fonts).map(([name, { stack }]) => [name, stack]))
+  const root = useRef<HTMLDivElement>(null)
+  useEffect(() => { root.current?.querySelector('.pfb-q[data-on=true]')?.scrollIntoView({ block: 'nearest' }) }, [selected])
+
+  if (selected === 'welcome' || selected === 'confirmation') {
+    const screen: Confirmation = definition[selected] ?? {}
+    const texts = context.texts
+    return (
+      <div className="pfb-canvas" ref={root}>
+        <Frame design={definition.design} look={screen} context={context} fonts={stacks}>
+          <div inert>
+            {selected === 'welcome'
+              ? <Screen screen={screen} context={context} action={<span className="pf__button">{resolveText(screen.button, context.locale, context.fallbackLocale) || texts('start')}</span>} />
+              : <Screen screen={screen} context={context} title={texts('thanksTitle')} message={screen.title ? undefined : texts('thanksMessage')} action={<DoneAction screen={screen} context={context} />} />}
+          </div>
+        </Frame>
+      </div>
+    )
+  }
+
+  const rule = place?.question.showWhen ?? (place ? undefined : page.showWhen)
+  const sources = new Set(rule?.conditions.map(({ question }) => question))
+  const add = (type: string) => {
+    const question = ops.startQuestion(type, startLabels[type] ?? 'New question', startChoices)
+    // After the selected question, or at the end when the page itself is selected.
+    edit((form) => ops.addQuestion(form, question, page.id, place && place.page.id === page.id ? place.index + 1 : undefined))
+    select(question.id)
+    setAdding(false)
+  }
+  return (
+    <div className="pfb-canvas" ref={root}>
+      <Frame design={definition.design && { ...definition.design, display: 'page' }} look={page} context={context} fonts={stacks}>
+        {page.showWhen && <div><button type="button" className="pfb-tag" style={{ border: 0 }} onClick={() => select(page.id)}>Page shows when {sayRule(page.showWhen, words)}</button></div>}
+        <StepView
+          step={{ page, questions: page.questions }} values={{}} errors={{}} onAnswer={() => {}} context={context}
+          wrap={(question, field) => (
+            <div key={question.id} className="pfb-q" data-half={question.width === 'half'} data-on={question.id === selected} data-source={sources.has(question.id)}>
+              {question.showWhen && <div className="pfb-tag">Shows when {sayRule(question.showWhen, words)}</div>}
+              {sources.has(question.id) && <div className="pfb-tag">This answer decides</div>}
+              <div inert>{field}</div>
+              <button type="button" className="pfb-q__pick" aria-label={`Edit “${nameOf(question, words)}”`} aria-pressed={question.id === selected} onClick={() => select(question.id)} />
+            </div>
+          )}
+        />
+        {!page.questions.length && <p className="pf__help" style={{ marginTop: 20 }}>This page is empty. Visitors skip it until you add a question.</p>}
+      </Frame>
+      <div className="pfb-types">
+        <button type="button" ref={addButton} className="pfb-add" aria-expanded={adding} onClick={() => setAdding(!adding)}>{place ? 'Add a question after this one' : 'Add a question'}</button>
+        {adding && <TypePicker onPick={add} />}
+      </div>
+    </div>
+  )
+}

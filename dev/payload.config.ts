@@ -13,7 +13,7 @@ export default buildConfig({
   sharp,
   typescript: { autoGenerate: false },
   db: sqliteAdapter({ client: { url: `file:${path.join(dir, '.data/dev.db')}` } }),
-  admin: { user: 'users', importMap: { baseDir: dir }, autoLogin: { email: 'dev@example.com', password: 'dev-password' } },
+  admin: { user: 'users', importMap: { baseDir: dir, importMapFile: path.join(dir, 'app/(payload)/admin/importMap.js') }, autoLogin: { email: 'dev@example.com', password: 'dev-password' } },
   collections: [
     { slug: 'users', auth: true, fields: [] },
     { slug: 'media', upload: { staticDir: path.join(dir, '.data/media') }, access: { read: () => true }, fields: [{ name: 'alt', type: 'text' }] },

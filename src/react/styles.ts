@@ -10,6 +10,7 @@ export const formStyles = `
 .pf__picture img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;display:block}
 .pf__view[data-layout=top] .pf__picture{height:clamp(150px,32cqi,340px)}
 .pf__view[data-layout=left] .pf__picture,.pf__view[data-layout=right] .pf__picture{height:clamp(150px,44cqi,260px)}
+.pf__view[data-layout=background]:has(>.pf__picture){--pf-muted:var(--pf-text)}
 .pf__view[data-layout=background] .pf__picture{position:absolute;inset:0;z-index:-1}
 .pf__view[data-layout=background] .pf__picture::after{content:"";position:absolute;inset:0;background:var(--pf-bg);opacity:var(--pf-shade)}
 .pf__main{display:flex;flex-direction:column;min-width:0;padding:clamp(24px,5cqi,56px) clamp(20px,6cqi,72px)}

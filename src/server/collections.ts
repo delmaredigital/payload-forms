@@ -3,7 +3,7 @@ import { validateDefinition } from '../core/index.js'
 import { isRecord, stableStringify } from '../core/util.js'
 import { createEndpoints } from './endpoints.js'
 import { latestVersion } from './live.js'
-import type { FormsContext } from './options.js'
+import type { BuilderSettings, FormsContext } from './options.js'
 
 /** Sites often have customer logins too, so being signed in is not enough. */
 const isAdminUser: Access = ({ req }) => Boolean(req.user) && req.user?.collection === req.payload.config.admin.user
@@ -13,11 +13,23 @@ export function createCollections(context: FormsContext): CollectionConfig[] {
   const { options, slugs, types } = context
   const manage = options.access?.manage ?? isAdminUser
   const group = 'Forms'
+  const { builder } = options
+  const media = options.media === undefined ? undefined : [options.media].flat()
 
   const forms: CollectionConfig = {
     slug: slugs.forms,
     labels: { singular: 'Form', plural: 'Forms' },
-    admin: { group, useAsTitle: 'title', defaultColumns: ['title', '_status', 'updatedAt'] },
+    admin: {
+      group, useAsTitle: 'title', defaultColumns: ['title', '_status', 'updatedAt'],
+      ...(builder !== false && {
+        components: { views: { edit: {
+          default: { Component: builder ?? '@delmaredigital/payload-forms/admin#FormBuilder' },
+          // Payload's own fields, for fields a site added and for looking at the JSON.
+          details: { Component: '@delmaredigital/payload-forms/admin#FormDetails', path: '/details', tab: { label: 'Details', href: '/details', order: 50, condition: () => Boolean(options.overrides?.forms) } },
+        } } },
+        custom: { payloadForms: { formURL: options.formURL, media, responses: slugs.responses } satisfies BuilderSettings },
+      }),
+    },
     access: { create: manage, read: manage, readVersions: manage, update: manage, delete: manage },
     versions: { drafts: true },
     fields: [
@@ -37,12 +49,26 @@ export function createCollections(context: FormsContext): CollectionConfig[] {
         admin: { position: 'sidebar', description: 'Publish the form for a change here to take effect.' },
       },
       { name: 'closesAt', type: 'date', admin: { position: 'sidebar', date: { pickerAppearance: 'dayAndTime' } } },
+      { name: 'template', type: 'checkbox', index: true, admin: { position: 'sidebar', description: 'Offer this form as a starting point for new ones.' } },
+      // Marks versions the builder saved by itself, so that they can be thinned out.
+      { name: 'autosaved', type: 'checkbox', hidden: true, admin: { disableBulkEdit: true, disableListColumn: true, disableListFilter: true } },
     ],
     endpoints: createEndpoints(context),
     hooks: {
+      beforeChange: [
+        ({ data, originalDoc, operation, req }) => {
+          // The builder says which version it started from, so two people can't undo each other's work unseen.
+          const seen = req.query?.seen
+          if (operation === 'update' && typeof seen === 'string' && originalDoc?.updatedAt && Date.parse(seen) !== Date.parse(originalDoc.updatedAt as string)) {
+            throw new APIError('Someone else changed this form in the meantime.', 409, null, true)
+          }
+          return { ...data, autosaved: savedByBuilder(req) && data._status !== 'published' }
+        },
+      ],
       afterChange: [
         async ({ doc, req }) => {
           if (doc._status === 'published') await saveVersion(context, req, doc)
+          else if (savedByBuilder(req)) await thinVersions(slugs.forms, req, doc.id)
           return doc
         },
       ],
@@ -118,4 +144,25 @@ async function saveVersion(context: FormsContext, req: PayloadRequest, form: { i
     // Nobody may write versions directly. The user was allowed to publish the form.
     overrideAccess: true,
   })
+}
+
+const savedByBuilder = (req: PayloadRequest) => req.query?.builder === 'true'
+const CHECKPOINT = 10 * 60_000
+
+/**
+ * The builder saves while someone types. Without this, a few minutes of work
+ * would push every useful version out of the history. Payload's own autosave
+ * can't be used: it also creates an empty form whenever someone opens "new".
+ *
+ * A save replaces the one before it while both are within ten minutes of the
+ * version before those. What is left is a checkpoint about every ten minutes,
+ * including what the form was like before a break.
+ */
+async function thinVersions(slug: string, req: PayloadRequest, id: number | string) {
+  // The user was just allowed to save this form, and only versions the builder made are removed.
+  const { docs } = await req.payload.findVersions({ collection: slug as never, where: { parent: { equals: id } }, sort: '-createdAt', limit: 3, depth: 0, req, overrideAccess: true, showHiddenFields: true })
+  const [newest, previous, before] = docs as unknown as { id: number | string; createdAt: string; version: { autosaved?: boolean; _status?: string } }[]
+  if (!previous?.version.autosaved || previous.version._status !== 'draft') return
+  if (!before || Date.parse(newest!.createdAt) - Date.parse(before.createdAt) >= CHECKPOINT) return
+  await req.payload.db.deleteVersions({ collection: slug as never, where: { id: { equals: previous.id } }, req })
 }

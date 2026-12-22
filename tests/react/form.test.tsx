@@ -2,6 +2,7 @@
 import { cleanup, render, screen, waitFor } from '@testing-library/react'
 import { userEvent } from '@testing-library/user-event'
 import axe from 'axe-core'
+import { useState } from 'react'
 import { renderToString } from 'react-dom/server'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { PayloadForm, type SendBody, type SendResult } from '../../src/react/index.js'
@@ -143,6 +144,19 @@ describe('PayloadForm', () => {
     await user.type(screen.getByLabelText('Color'), '#abc')
     await user.click(button('Send'))
     await waitFor(() => expect(send.mock.calls[0]![0].answers).toEqual({ c: '#abc' }))
+  })
+
+  it('reports answers without looping when the parent renders on every report', async () => {
+    let renders = 0
+    function Parent() {
+      const [, set] = useState<unknown>()
+      renders++
+      return <PayloadForm form={form} questionTypes={[]} onChange={(values) => set({ ...values })} />
+    }
+    render(<Parent />)
+    await user.click(button('Begin'))
+    await user.type(box(/Name/), 'Ana')
+    expect(renders).toBeLessThan(10)
   })
 
   it('renders on the server', () => {
