@@ -119,7 +119,7 @@ export function createEndpoints(context: FormsContext): Endpoint[] {
       if (errors) return await repeated() ?? refuse(req, 'invalidAnswers', errors)
 
       // Last, because most services accept a token only once.
-      const refused = await check({ req, form, answers, token: typeof body.token === 'string' ? body.token : undefined, sending: 'response' }, version.extensions)
+      const refused = await check({ req, form, answers, token: typeof body.token === 'string' ? body.token : undefined, sending: 'response' }, latest.extensions)
       if (refused) return refuse(req, refused)
 
       const locale = toLocale(body.locale)
@@ -181,7 +181,10 @@ export function createEndpoints(context: FormsContext): Endpoint[] {
     else await Promise.race([quietly(), new Promise((done) => setTimeout(done, 5000).unref())])
   }
 
-  /** Asks the extensions and the site's own spam check. */
+  /**
+   * Asks the extensions and the site's own spam check. `data` is always what the live version says: a visitor
+   * chooses which version they answer, and must not get around a stricter check by choosing an older one.
+   */
   async function check(args: VerifyArgs, data: unknown): Promise<SubmitErrorCode | undefined> {
     try {
       for (const extension of options.extensions ?? []) {
@@ -223,7 +226,7 @@ export function createEndpoints(context: FormsContext): Endpoint[] {
         return refuse(req, 'unavailable')
       }
       // Before the file is read, so that programs can't make the server do the work.
-      const refused = await check({ req, form: live.form, answers: {}, token: req.headers.get('x-form-token') ?? undefined, sending: 'file' }, version.extensions)
+      const refused = await check({ req, form: live.form, answers: {}, token: req.headers.get('x-form-token') ?? undefined, sending: 'file' }, live.latest.extensions)
       if (refused) return refuse(req, refused)
 
       const bad = (problem: AnswerError) => reply(req, { ok: false, error: 'badFile', problem } satisfies UploadResult, STATUS.badFile)

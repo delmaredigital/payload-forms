@@ -1,7 +1,7 @@
 import { beforeAll, describe, expect, it, vi } from 'vitest'
 import { people } from '../../dev/extensions/people/index.js'
 import { formsPlugin, type FormAction, type FormDefinition, type QuestionType, type ServerExtension } from '../../src/index.js'
-import { createSite, definition, type Site } from './fixture.js'
+import { createSite, definition, relabeled, type Site } from './fixture.js'
 
 const action = (name: string, run: FormAction['run'] = async () => {}): FormAction => ({ name, label: name, run })
 const word: QuestionType<string> = { name: 'word', kind: 'text', parse: (value) => (typeof value === 'string' && !value.includes(' ') ? { value } : { error: { code: 'oneWord' } }) }
@@ -73,6 +73,13 @@ describe('an extension at work', () => {
     expect(await site.submit(form.id, { answers: { email: 'a@example.com' } })).toMatchObject({ status: 403, body: { error: 'verificationFailed' } })
   })
 
+  it('is always asked with the live settings, also about an older version', async () => {
+    const form = await site.createForm({ extensions: { crm: { strict: false } } })
+    await site.payload.update({ collection: 'forms' as never, id: form.id, data: { definition: relabeled('Your email'), extensions: { crm: { strict: true } }, _status: 'published' } as never, overrideAccess: true })
+    expect((await site.submit(form.id, { version: 1, answers: { email: 'a@example.com' } })).status).toBe(200)
+    expect(verify).toHaveBeenLastCalledWith(expect.objectContaining({ settings: { strict: true } }))
+  })
+
   it('keeps settings with the published version, without making a new one', async () => {
     const form = await site.createForm({ extensions: { crm: { list: 'one' } } })
     await site.payload.update({ collection: 'forms' as never, id: form.id, data: { extensions: { crm: { list: 'two' } }, _status: 'published' } as never, overrideAccess: true })
@@ -106,11 +113,14 @@ describe('an extension at work', () => {
     withPerson.pages[0]!.questions.push({ id: 'who', type: 'shortText', label: 'Name', extensions: { people: 'name' } })
     await expect(site.createForm({ extensions: { people: { save: true } } })).rejects.toThrow()
     const form = await site.createForm({ definition: withPerson, extensions: { people: { save: true } } })
-    await site.submit(form.id, { answers: { email: 'Ada@example.com', who: 'Ada' } })
-    await site.submit(form.id, { answers: { email: 'ada@example.com', who: 'Ada L.' } })
+    await site.submit(form.id, { answers: { email: 'Ada@example.com' } })
+    await site.submit(form.id, { answers: { email: 'ada@example.com', who: 'Ada' } })
+    await site.submit(form.id, { answers: { email: 'ada@example.com', who: 'Someone else' } })
     const { docs } = await site.payload.find({ collection: 'people' as never, overrideAccess: true })
-    expect(docs).toMatchObject([{ email: 'ada@example.com', name: 'Ada L.' }])
-    expect(await inbox(form.id)).toMatchObject([{ status: 'sent', record: { collection: 'people' } }, { status: 'sent' }])
+    expect(docs).toMatchObject([{ email: 'ada@example.com', name: 'Ada' }])
+    expect((await site.request('GET', '/people', undefined, { as: site.tokens.customer })).status).toBe(403)
+    expect((await site.request('GET', '/people', undefined, { as: site.tokens.editor })).body.totalDocs).toBe(1)
+    expect(await inbox(form.id)).toMatchObject([{ status: 'sent', record: { collection: 'people' } }, { status: 'sent' }, { status: 'sent' }])
     const quiet = await site.createForm({ definition: withPerson })
     await site.submit(quiet.id, { answers: { email: 'b@example.com' } })
     expect(await inbox(quiet.id)).toEqual([])
