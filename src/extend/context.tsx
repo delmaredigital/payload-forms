@@ -1,6 +1,7 @@
 'use client'
 
-import { Component, createContext, useContext, useMemo, type ReactNode } from 'react'
+import { createContext, useContext, useMemo, type ReactNode } from 'react'
+import { Boundary } from '../react/Boundary.js'
 import type { AdminExtension } from './types.js'
 
 /** Every extension that is part of this admin panel. */
@@ -20,10 +21,5 @@ export function createAdminExtension(extension: AdminExtension) {
 }
 
 /** Keeps a mistake in one extension from taking the whole screen down. */
-export class PanelBoundary extends Component<{ label: string; children: ReactNode }, { broken: boolean }> {
-  override state = { broken: false }
-  static getDerivedStateFromError() { return { broken: true } }
-  override render() {
-    return this.state.broken ? <p role="alert" className="pfb-problem">“{this.props.label}” stopped working here. Everything else still works.</p> : this.props.children
-  }
-}
+export const PanelBoundary = ({ label, children }: { label: string; children: ReactNode }) =>
+  <Boundary fallback={<p role="alert" className="pfb-problem">“{label}” stopped working here. Everything else still works.</p>}>{children}</Boundary>

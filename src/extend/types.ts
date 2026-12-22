@@ -28,7 +28,7 @@ export interface FormPanelProps<Value = any> extends Editing {
 /** Beside an open response in the inbox. */
 export interface ResponsePanelProps {
   form: number | string
-  response: { id: number | string; status: 'new' | 'done'; createdAt: string; locale?: string | null; /** By question id. Empty while they can't be decrypted. */ answers: Answers }
+  response: { id: number | string; /** `new` or `done` now. There may be more later. */ status: string; createdAt: string; locale?: string | null; /** By question id. Empty while they can't be decrypted. */ answers: Answers }
   /** The version of the form that was answered. */
   definition: FormDefinition
   /** Calls the site's API as the signed-in user: `request('/people?limit=1')`. Never throws. */

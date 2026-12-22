@@ -1,3 +1,4 @@
+import { Boundary } from './Boundary.js'
 import { useEffect, useId, useState, type ComponentType, type ReactNode } from 'react'
 import {
   defaultQuestionTypes, errorMessage, resolveText, videoSource,
@@ -250,8 +251,9 @@ export function Field({ question, value, error, onChange, context }: FieldViewPr
       </div>
     )
   }
-  const Control = context.components?.[question.type] ?? CONTROLS[question.type]
-  const control = Control ? <Control {...props} /> : <p className="pf__help">{question.type}</p>
+  const Own = context.components?.[question.type]
+  const Control = CONTROLS[question.type]
+  const control = Own ? <Boundary fallback={<p className="pf__help">{context.texts('questionFailed')}</p>}><Own {...props} /></Boundary> : Control ? <Control {...props} /> : <p className="pf__help">{question.type}</p>
   return GROUPS.has(question.type) && !context.components?.[question.type] ? (
     <fieldset className={`pf__item${half}`} data-question={question.id} aria-describedby={describedBy} aria-invalid={error ? true : undefined}>
       <legend className="pf__label" id={props.labelId}>{name}</legend>

@@ -10,6 +10,7 @@ export interface VersionDoc {
   followUps?: unknown
   keepDays?: number | null
   extensions?: unknown
+  automatic?: unknown
   createdAt: string
 }
 

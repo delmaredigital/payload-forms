@@ -172,7 +172,7 @@ export function Builder(props: BuilderProps) {
       ...validateDefinition(definition, types).map(({ message, id }) => ({ message, id })),
     ]
     // A broken form can make a follow-up look broken too, so its own problems come first.
-    if (!issues.length) issues.push(...validateFollowUps(draft.followUps, definition, types, props.actions).map(({ message }) => ({ message, id: 'followUps' })))
+    if (!issues.length) issues.push(...validateFollowUps(draft.followUps, definition, types, props.actions?.filter(({ hidden }) => !hidden)).map(({ message }) => ({ message, id: 'followUps' })))
     if (!issues.length) issues.push(...checkExtensions(extensions, draft.extensions, definition, types).map(({ message, id = 'followUps' }) => ({ message, id })))
     setProblems(issues)
     if (issues.length) return

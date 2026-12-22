@@ -97,6 +97,16 @@ describe('extensions in the admin panel', () => {
     expect(await screen.findByText('Just one word, please.')).toBeTruthy()
   })
 
+  it('starts from a team template with all it does', async () => {
+    const own = { ...doc, template: true, title: 'Our intake', followUps: [{ id: 'f', type: 'action', action: 'count' }], extensions: { people: { save: true } } }
+    doc = undefined
+    const plain = fetch
+    vi.stubGlobal('fetch', vi.fn(async (address: string, init?: RequestInit) => (address.includes('where[template]') ? new Response(JSON.stringify({ docs: [own] })) : plain(address, init))))
+    render(<PeopleAdmin><FormBuilder /></PeopleAdmin>)
+    await user.click(await screen.findByRole('button', { name: /Our intake/ }))
+    await waitFor(() => expect(sent.find(([method]) => method === 'POST')?.[2]).toMatchObject({ title: 'Our intake', followUps: own.followUps, extensions: own.extensions }))
+  })
+
   it('keeps working when a panel breaks', async () => {
     vi.spyOn(console, 'error').mockImplementation(() => {})
     const Broken = extension({ panels: { question: () => { throw new Error('Oh no') } } })
@@ -131,6 +141,12 @@ describe('extensions in the visitor’s form', () => {
     show({})
     expect(screen.getByRole('status')).toBeTruthy()
     expect(error).toHaveBeenCalledWith(expect.stringContaining('missing: word'))
+  })
+  it('keeps the rest of the form when a control breaks', () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    show({ extensions: [{ ...visitor, components: { word: () => { throw new Error('Oh no') } } }] })
+    expect(screen.getByText('This question can’t be shown right now.')).toBeTruthy()
+    expect(button('Send')).toBeTruthy()
   })
   it('brings types, controls and words, and the site’s own win', async () => {
     show({ extensions: [visitor] })

@@ -1,5 +1,5 @@
 import { useLayoutEffect, useRef, useState } from 'react'
-import { createQuestionTypes, defaultQuestionTypes, evaluateForm, getSteps, resolveText, type FollowUp, type FormDefinition, type QuestionType } from '../core/index.js'
+import { createQuestionTypes, defaultQuestionTypes, evaluateForm, getSteps, resolveText, type FormDefinition, type QuestionType } from '../core/index.js'
 import type { FormContext } from '../react/fields.js'
 import { Frame, Screen, StepView } from '../react/stage.js'
 import { createTexts } from '../react/texts.js'
@@ -34,11 +34,14 @@ function Cover({ definition, context, fonts }: { definition: FormDefinition; con
   )
 }
 
+/** What a template brings besides what visitors see. */
+export type TemplateRest = Pick<Template, 'followUps' | 'extensions'>
+
 export interface TemplatePickerProps {
   templates: readonly Template[]
   /** Forms the team saved as templates. */
-  own?: readonly { id: string | number; name: string; definition: FormDefinition }[]
-  onPick: (name: string, definition: FormDefinition, followUps?: readonly FollowUp[]) => void
+  own?: readonly { id: string | number; name: string; definition: FormDefinition; rest?: TemplateRest }[]
+  onPick: (name: string, definition: FormDefinition, rest?: TemplateRest) => void
   busy?: boolean
   error?: string
   origin?: string
@@ -51,8 +54,8 @@ export function TemplatePicker({ templates, own = [], onPick, busy, error, origi
   const [search, setSearch] = useState('')
   const [category, setCategory] = useState('')
   const cards = [
-    ...own.map(({ id, name, definition }) => ({ key: `own:${id}`, name, description: 'Saved by your team', category: 'Your team’s', definition, followUps: undefined })),
-    ...templates.map((template) => ({ ...template, key: template.id, followUps: template.followUps })),
+    ...own.map(({ id, name, definition, rest }) => ({ key: `own:${id}`, name, description: 'Saved by your team', category: 'Your team’s', definition, rest })),
+    ...templates.map((template) => ({ ...template, key: template.id, rest: { followUps: template.followUps, extensions: template.extensions } as TemplateRest })),
   ].filter((card) => (!category || card.category === category) && `${card.name} ${card.description} ${card.category}`.toLowerCase().includes(search.trim().toLowerCase()))
   const categories = [...(own.length ? ['Your team’s'] : []), ...new Set(templates.map((template) => template.category as string))]
   const context = (definition: FormDefinition): FormContext => ({ origin, components, texts: createTexts(), types: ops.typesFor(definition, questionTypes ? createQuestionTypes(questionTypes) : defaultQuestionTypes) })
@@ -69,7 +72,7 @@ export function TemplatePicker({ templates, own = [], onPick, busy, error, origi
       {error && <p role="alert" className="pfb-problem" style={{ marginBottom: 16 }}>{error}</p>}
       <div className="pfb-cards">
         {cards.map((card) => (
-          <button key={card.key} type="button" className="pfb-card" disabled={busy} onClick={() => onPick(card.key === 'blank' ? '' : card.name, card.definition, card.followUps)}>
+          <button key={card.key} type="button" className="pfb-card" disabled={busy} onClick={() => onPick(card.key === 'blank' ? '' : card.name, card.definition, card.rest)}>
             <Cover definition={card.definition} context={context(card.definition)} fonts={fonts} /><b>{card.name}</b><span className="pfb-card__text">{card.description}</span>
           </button>
         ))}

@@ -6,7 +6,7 @@ import type { ClientCollectionConfig, Data } from 'payload'
 import { formatAdminURL } from 'payload/shared'
 import { useCallback, useContext, useEffect, useMemo, useRef, useState, type ComponentProps } from 'react'
 import { Builder, withArt, type BuilderExtensions, type SaveResult } from '../builder/Builder.js'
-import { TemplatePicker } from '../builder/TemplatePicker.js'
+import { TemplatePicker, type TemplateRest } from '../builder/TemplatePicker.js'
 import type { Draft } from '../builder/useDraft.js'
 import { defaultDesign, isRecord, type FollowUp, type FormDefinition, type FormImage } from '../core/index.js'
 import { AdminExtensions } from '../extend/context.js'
@@ -98,22 +98,22 @@ function Start({ slug, request, templates, artBase, additions, origin, onCreated
 }) {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
-  const [own, setOwn] = useState<{ id: string | number; name: string; definition: FormDefinition }[]>([])
+  const [own, setOwn] = useState<{ id: string | number; name: string; definition: FormDefinition; rest: TemplateRest }[]>([])
   useEffect(() => {
     let gone = false
     // Drafts too: a template is for the team, so it never has to be published.
     void request<{ docs: FormDoc[] }>('?draft=true&depth=0&limit=100&sort=title&where[template][equals]=true').then((result) => {
       // Without them, the built-in templates are still there.
       if (gone || !result.ok) return
-      setOwn(result.data.docs.flatMap((form) => (isDefinition(form.definition) ? [{ id: form.id, name: form.title || 'Untitled form', definition: form.definition }] : [])))
+      setOwn(result.data.docs.flatMap((form) => (isDefinition(form.definition) ? [{ id: form.id, name: form.title || 'Untitled form', definition: form.definition, rest: { followUps: Array.isArray(form.followUps) ? form.followUps : undefined, extensions: isRecord(form.extensions) ? form.extensions : undefined } }] : [])))
     })
     return () => { gone = true }
   }, [request])
   const ready = useMemo(() => templates.map((template) => ({ ...template, definition: withArt(template.definition, ART_PREFIX, artBase) })), [templates, artBase])
-  const pick = async (name: string, definition: FormDefinition, followUps?: readonly FollowUp[]) => {
+  const pick = async (name: string, definition: FormDefinition, { followUps, extensions }: TemplateRest = {}) => {
     setBusy(true)
     setError('')
-    const result = await request<{ doc: FormDoc }>('?draft=true&depth=0', 'POST', { title: name || 'Untitled form', definition, followUps: followUps ?? null, acceptingResponses: true, _status: 'draft' })
+    const result = await request<{ doc: FormDoc }>('?draft=true&depth=0', 'POST', { title: name || 'Untitled form', definition, followUps: followUps ?? null, extensions: extensions ?? null, acceptingResponses: true, _status: 'draft' })
     if (result.ok) return onCreated(result.data.doc)
     setError(result.message ?? 'The form couldn’t be created. Try again.')
     setBusy(false)

@@ -10,6 +10,7 @@ const asking = (extensions?: Record<string, unknown>): FormDefinition => {
   copy.pages[0]!.questions[0]!.extensions = extensions
   return copy
 }
+const broken: QuestionType<string> = { ...word, name: 'broken', format: () => { throw new Error('Older shape') } }
 const start = (...extensions: ServerExtension[]) => formsPlugin({ extensions })({ collections: [] } as never) as any
 
 describe('setting up extensions', () => {
@@ -48,13 +49,13 @@ describe('an extension at work', () => {
     site = await createSite({
       extensions: [
         { name: 'crm', verify, actions: [action('note', async ({ settings, inputs }) => { seen(settings, inputs) })], check: ({ settings }) => (settings?.list === 'broken' ? [{ message: 'Choose another list.' }] : []) },
-        { name: 'words', questionTypes: [word], followUps: ({ settings }) => { if (settings === 'fail') throw new Error('Oh no'); return settings === 'odd' ? [{ id: 'x', type: 'action', action: 'gone' }] : [] } },
+        { name: 'words', questionTypes: [word, broken], followUps: ({ settings }) => { if (settings === 'fail') throw new Error('Oh no'); return settings === 'odd' ? [{ id: 'x', type: 'action', action: 'gone' }] : [] } },
         people(),
       ],
     })
   })
   const versions = async (form: number | string) => (await site.payload.find({ collection: 'form-versions' as never, where: { form: { equals: form } }, overrideAccess: true })).docs as any[]
-  const inbox = async (form: number | string) => (await site.payload.find({ collection: 'form-deliveries' as never, where: { form: { equals: form } }, overrideAccess: true })).docs as any[]
+  const inbox = async (form: number | string) => (await site.payload.find({ collection: 'form-deliveries' as never, where: { form: { equals: form } }, depth: 0, overrideAccess: true })).docs as any[]
 
   it('gets what it keeps on the form, and visitors don’t', async () => {
     const form = await site.createForm({ extensions: { crm: { list: 'secret-list' } }, followUps: [{ id: 'f', type: 'action', action: 'note' }] })
@@ -65,6 +66,37 @@ describe('an extension at work', () => {
     expect((await site.submit(form.id, { answers: { email: 'a@example.com' }, token: 't' })).body).toEqual({ ok: true })
     expect(verify).toHaveBeenLastCalledWith(expect.objectContaining({ settings: { list: 'secret-list' }, token: 't', sending: 'response' }))
     expect(seen).toHaveBeenLastCalledWith({ list: 'secret-list' }, {})
+  })
+
+  it('tries again with the settings from when the response came in', async () => {
+    const form = await site.createForm({ extensions: { crm: { list: 'A' } }, followUps: [{ id: 'f', type: 'action', action: 'note' }] })
+    seen.mockImplementationOnce(() => { throw new Error('Down') })
+    await site.submit(form.id, { answers: { email: 'a@example.com' } })
+    await site.payload.update({ collection: 'forms' as never, id: form.id, data: { extensions: { crm: { list: 'B' } }, _status: 'published' } as never, overrideAccess: true })
+    const [delivery] = await inbox(form.id)
+    expect((await site.request('POST', `/form-responses/${delivery.response}/follow-ups/${delivery.id}/retry`, undefined, { as: site.tokens.editor })).status).toBe(200)
+    expect(seen.mock.calls.slice(-2).map(([settings]) => settings)).toEqual([{ list: 'A' }, { list: 'A' }])
+    // They can hold something private, so even people who read the inbox don't get them.
+    const read = await site.request('GET', `/form-deliveries/${delivery.id}`, undefined, { as: site.tokens.editor })
+    expect(read.status).toBe(200)
+    expect(JSON.stringify(read.body)).not.toContain('"A"')
+  })
+
+  it('shows what couldn’t be done when it is gone, instead of nothing', async () => {
+    const form = await site.createForm()
+    const [version] = await versions(form.id)
+    await site.payload.update({ collection: 'form-versions' as never, id: version.id, data: { automatic: [{ extension: 'gone', followUp: { id: 'x', type: 'action', action: 'gone' } }] } as never, overrideAccess: true })
+    expect((await site.submit(form.id, { answers: { email: 'a@example.com' } })).status).toBe(200)
+    expect(await inbox(form.id)).toMatchObject([{ status: 'waiting', attempts: 1, error: 'This site no longer offers this action.', followUp: { action: 'gone' } }])
+  })
+
+  it('keeps hidden actions to itself', async () => {
+    await expect(site.createForm({ followUps: [{ id: 'f', type: 'action', action: 'save-person', inputs: { email: 'email' } }] })).rejects.toThrow()
+  })
+
+  it('takes a response even when it can’t be written out nicely', async () => {
+    const form = await site.createForm({ definition: { pages: [{ id: 'p', questions: [{ id: 'b', type: 'broken', label: 'B' }] }] } })
+    expect((await site.submit(form.id, { answers: { b: 'word' } })).body).toEqual({ ok: true })
   })
 
   it('can refuse a response', async () => {
@@ -125,13 +157,13 @@ describe('an extension at work', () => {
     withPerson.pages[0]!.questions.push({ id: 'who', type: 'shortText', label: 'Name', extensions: { people: 'name' } })
     await expect(site.createForm({ extensions: { people: { save: true } } })).rejects.toThrow()
     const form = await site.createForm({ definition: withPerson, extensions: { people: { save: true } } })
-    await site.submit(form.id, { answers: { email: 'Ada@example.com' } })
-    await site.submit(form.id, { answers: { email: 'ada@example.com', who: 'Ada' } })
+    await site.submit(form.id, { answers: { email: 'Ada@example.com', who: 'Ada' } })
+    await site.submit(form.id, { answers: { email: 'jané@example.com' } })
     await site.submit(form.id, { answers: { email: 'ada@example.com', who: 'Someone else' } })
     const { docs } = await site.payload.find({ collection: 'people' as never, overrideAccess: true })
-    expect(docs).toMatchObject([{ email: 'ada@example.com', name: 'Ada' }])
+    expect(docs).toMatchObject([{ email: 'jané@example.com' }, { email: 'ada@example.com', name: 'Ada' }])
     expect((await site.request('GET', '/people', undefined, { as: site.tokens.customer })).status).toBe(403)
-    expect((await site.request('GET', '/people', undefined, { as: site.tokens.editor })).body.totalDocs).toBe(1)
+    expect((await site.request('GET', '/people', undefined, { as: site.tokens.editor })).body.totalDocs).toBe(2)
     expect(await inbox(form.id)).toMatchObject([{ status: 'sent', record: { collection: 'people' } }, { status: 'sent' }, { status: 'sent' }])
     const quiet = await site.createForm({ definition: withPerson })
     await site.submit(quiet.id, { answers: { email: 'b@example.com' } })

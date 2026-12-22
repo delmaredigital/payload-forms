@@ -24,7 +24,23 @@ describe('what an action needs', () => {
   ])('refuses a needed question that %s', (_, definition) => {
     expect(issues(definition, { email: 'email' })).toEqual([expect.stringContaining('needs an answer every time')])
     expect(issues(definition, { email: 'email' }, rule('email', 'answered'))).toEqual([])
-    expect(issues(definition, { email: 'email' }, rule('topic', 'answered'))).toHaveLength(1)
+  })
+  it('takes a question that is always there when the action runs', () => {
+    const shown = rule('topic', 'is', 'wedding')
+    const both: Rule = { match: 'all', conditions: [...shown.conditions, ...rule('day', 'answered').conditions] }
+    const either: Rule = { ...both, match: 'any' }
+    const ok = (when: Rule, question: Partial<Question>, page = {}) => !issues(form(email(question), page), { email: 'email' }, when).length
+    expect(ok(shown, { showWhen: shown })).toBe(true)
+    expect(ok(shown, {}, { showWhen: shown })).toBe(true)
+    expect(ok(both, { showWhen: shown }, { showWhen: rule('day', 'answered') })).toBe(true)
+    expect(ok(shown, { showWhen: either })).toBe(true)
+    expect(ok(either, { showWhen: either })).toBe(true)
+    expect(ok(shown, { showWhen: both })).toBe(false)
+    expect(ok(either, { showWhen: shown })).toBe(false)
+    expect(ok(either, { showWhen: both })).toBe(false)
+    expect(ok(shown, { showWhen: shown }, { showWhen: rule('day', 'answered') })).toBe(false)
+    expect(ok(rule('topic', 'is', 'party'), { showWhen: shown })).toBe(false)
+    expect(ok(shown, { showWhen: shown, required: false })).toBe(false)
   })
   it('takes a rule that can only be true with an answer', () => {
     const optional = form(email({ required: false }))

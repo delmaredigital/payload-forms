@@ -9,6 +9,8 @@ export interface Template {
   definition: FormDefinition
   /** What happens after someone sends it. Editors can change it like their own. */
   followUps?: readonly FollowUp[]
+  /** What extensions keep on the form, by name. */
+  extensions?: Record<string, unknown>
 }
 
 /** Pictures that come with the plugin. The server fills in the address of its own API. */

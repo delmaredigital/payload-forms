@@ -18,7 +18,9 @@ export const people = ({ admin }: { admin?: string } = {}): ServerExtension<Sett
     ...config,
     collections: [...(config.collections ?? []), {
       slug: 'people', admin: { useAsTitle: 'name' }, access: { create: () => false, read: team, update: team, delete: team },
-      fields: [{ name: 'name', type: 'text' }, { name: 'email', type: 'email', required: true, unique: true }, { name: 'phone', type: 'text' }],
+      fields: [{ name: 'name', type: 'text' }, 
+        // Text, because Payload's own email field refuses some addresses the form has accepted.
+        { name: 'email', type: 'text', required: true, unique: true }, { name: 'phone', type: 'text' }],
     }],
   }),
   actions: [{
@@ -28,10 +30,10 @@ export const people = ({ admin }: { admin?: string } = {}): ServerExtension<Sett
       const email = String(inputs.email).toLowerCase()
       // Runs after the visitor is gone, so no user is signed in. It touches only this one person.
       const full = { collection: 'people', depth: 0, overrideAccess: true, req } as const
-      const { docs: [known] } = await payload.find({ ...full, limit: 1, pagination: false, where: { email: { equals: email } } } as never) as unknown as { docs: Record<string, unknown>[] }
-      // Anyone can type someone else's address. So this adds what was missing, and never replaces what is there.
-      const data = Object.fromEntries(Object.entries({ ...inputs, email }).filter(([key]) => !known?.[key]))
-      const person = await (known ? payload.update({ ...full, id: known.id, data } as never) : payload.create({ ...full, data } as never)) as unknown as { id: number }
+      const { docs: [known] } = await payload.find({ ...full, limit: 1, pagination: false, where: { email: { equals: email } } } as never) as unknown as { docs: { id: number }[] }
+      // Anyone can type someone else's address, so a person who is known stays as they are. Two at the
+      // same moment can't both be new: the address is unique, and the second one is tried again.
+      const person = known ?? await payload.create({ ...full, data: { ...inputs, email } } as never) as unknown as { id: number }
       return { record: { collection: 'people', id: person.id } }
     },
   }],

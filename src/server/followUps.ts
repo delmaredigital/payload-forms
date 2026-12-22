@@ -1,9 +1,9 @@
 import { commitTransaction, initTransaction, killTransaction, type Payload, type PayloadRequest } from 'payload'
-import { isRecord, readAnswers, ruleHolds, writeEmail, type AnsweredQuestion, type Answers, type Evaluation, type FileAnswer, type FollowUp, type FormDefinition } from '../core/index.js'
+import { extensionData, isRecord, readAnswers, ruleHolds, writeEmail, type AnsweredQuestion, type Answers, type Evaluation, type FileAnswer, type FollowUp, type FormDefinition } from '../core/index.js'
 import { own } from '../core/util.js'
 import type { FormAction } from './actions.js'
 import { isEncrypted } from './encrypt.js'
-import { settingsForAction } from './extensions.js'
+import { ownerOf, type AutomaticFollowUp } from './extensions.js'
 import { newId } from './ids.js'
 import { latestVersion, type VersionDoc } from './live.js'
 import { PlainError, withoutAnswers } from './log.js'
@@ -18,6 +18,8 @@ export interface DeliveryDoc {
   response: Id
   /** What to do, copied when the response came in, so a later change to the form can't alter it. */
   followUp: FollowUp
+  /** What the extension behind it kept on the form at that moment, for the same reason. */
+  settings?: unknown
   /** `sending` counts only until `nextAttemptAt`. After that, whoever was at it has stopped. */
   status: 'waiting' | 'sending' | 'sent' | 'failed'
   attempts: number
@@ -31,26 +33,31 @@ const WAIT = [1, 5, 30, 120, 720]
 const CLAIM_MINUTES = 10
 const inMinutes = (minutes: number) => new Date(Date.now() + minutes * 60_000).toISOString()
 
-export interface PlannedFollowUp { id: string; followUp: FollowUp }
-/** What has to happen for a response. */
-export function planFollowUps(input: unknown, seen: Evaluation): PlannedFollowUp[] {
-  return ((Array.isArray(input) ? input : []) as FollowUp[]).filter((followUp) => {
+export interface PlannedFollowUp { id: string; followUp: FollowUp; settings?: unknown }
+/** What has to happen for a response: what an editor added, and what extensions did. */
+export function planFollowUps({ options }: FormsContext, version: Pick<VersionDoc, 'followUps' | 'automatic' | 'extensions'>, seen: Evaluation): PlannedFollowUp[] {
+  const listOf = <T>(value: unknown) => (Array.isArray(value) ? value : []) as T[]
+  const all: { followUp: FollowUp; extension?: string }[] = [
+    ...listOf<FollowUp>(version.followUps).map((followUp) => ({ followUp, extension: followUp?.type === 'action' ? ownerOf(options, followUp.action) : undefined })),
+    ...listOf<AutomaticFollowUp>(version.automatic),
+  ]
+  return all.filter(({ followUp }) => {
     if (!isRecord(followUp) || !ruleHolds(followUp.when, seen)) return false
     // Someone who left their address empty can't get an email.
     return !(followUp.type === 'email' && 'question' in followUp.to && seen.answers[followUp.to.question] === undefined)
-  }).map((followUp) => ({ id: newId(), followUp }))
+  }).map(({ followUp, extension }) => ({ id: newId(), followUp, ...(extension && { settings: extensionData(version.extensions, extension) ?? null }) }))
 }
 
 /** Writes the plan down, and may be repeated. Returns the ids of the deliveries. */
 export async function writeFollowUps({ slugs }: FormsContext, payload: Payload, { form, response, planned, wait = 2 }: { form: Id; response: Id; planned: PlannedFollowUp[]; /** When others may pick them up, in minutes. */ wait?: number }, req?: PayloadRequest): Promise<Id[]> {
   // Nobody may write deliveries directly.
   const full = { collection: slugs.deliveries, depth: 0, overrideAccess: true, req } as const
-  for (const { id, followUp } of planned) {
+  for (const { id, followUp, settings = null } of planned) {
     const exists = async () => (await payload.count({ collection: slugs.deliveries, where: { id: { equals: id } }, overrideAccess: true, req })).totalDocs > 0
     if (await exists()) continue
     try {
       // Tried right after the reply. Only if that never happens do others pick it up.
-      await payload.create({ ...full, data: { id, form, response, followUp, status: 'waiting', attempts: 0, tries: 0, nextAttemptAt: inMinutes(wait) } as never })
+      await payload.create({ ...full, data: { id, form, response, followUp, settings, status: 'waiting', attempts: 0, tries: 0, nextAttemptAt: inMinutes(wait) } as never })
     } catch (error) {
       // Two requests can write the same plan. The id lets one through.
       if (req || !(await exists())) throw error
@@ -73,7 +80,7 @@ export async function deliver(context: FormsContext, payload: Payload, id: Id, {
     updateIf(payload, slugs.deliveries, { and: [{ id: { equals: id } }, { tries: { equals: turn } }, { status: { equals: 'sending' } }] }, data, req)
   try {
     // Deliveries run without a signed-in user. Everything here is limited to this one delivery.
-    const delivery = (await payload.findByID({ collection: slugs.deliveries, id, disableErrors: true, depth: 0, overrideAccess: true })) as unknown as DeliveryDoc | null
+    const delivery = (await payload.findByID({ collection: slugs.deliveries, id, disableErrors: true, depth: 0, showHiddenFields: true, overrideAccess: true })) as unknown as DeliveryDoc | null
     if (!delivery || delivery.status === 'sent' || (delivery.status === 'failed' && !again)) return delivery?.status
     if (delivery.status === 'sending' && Date.parse(delivery.nextAttemptAt ?? '') > Date.now()) return 'sending'
     // Whether it never got as far as failing, for example because the server ran out of memory each time.
@@ -120,13 +127,13 @@ export async function deliver(context: FormsContext, payload: Payload, id: Id, {
   }
 }
 
-async function run(context: FormsContext, payload: Payload, { id, form: formId, response: responseId, followUp }: DeliveryDoc, { attempt, typed, action, req }: { attempt: number; typed: string[]; action: FormAction | undefined; req: PayloadRequest }) {
+async function run(context: FormsContext, payload: Payload, { id, form: formId, response: responseId, followUp, settings }: DeliveryDoc, { attempt, typed, action, req }: { attempt: number; typed: string[]; action: FormAction | undefined; req: PayloadRequest }) {
   const { slugs, types, options } = context
   // In the transaction, if there is one: another connection may not be free.
   const full = { depth: 0, overrideAccess: true, req } as const
   const response = (await payload.findByID({ collection: slugs.responses, id: responseId, ...full })) as unknown as { id: Id; createdAt: string; version: Id; answers: Answers; locale?: string | null }
   const [version, form] = await Promise.all([
-    payload.findByID({ collection: slugs.versions, id: response.version, ...full }) as unknown as Promise<{ definition: FormDefinition; extensions?: unknown }>,
+    payload.findByID({ collection: slugs.versions, id: response.version, ...full }) as unknown as Promise<{ definition: FormDefinition }>,
     payload.findByID({ collection: slugs.forms, id: formId, draft: false, ...full }) as unknown as Promise<{ id: Id; title: string }>,
   ])
   const locale = response.locale ?? undefined
@@ -153,7 +160,7 @@ async function run(context: FormsContext, payload: Payload, { id, form: formId, 
   }))
   const inputs = Object.fromEntries(Object.entries(sources).map(([name, source]) => [name, plainValue(source, version.definition, locale)]))
   return action.run({
-    payload, req, form: { id: form.id, title: form.title }, inputs, sources, settings: settingsForAction(context, action.name, version.extensions), delivery: { id, attempt },
+    payload, req, form: { id: form.id, title: form.title }, inputs, sources, settings: settings ?? undefined, delivery: { id, attempt },
     response: { id: response.id, createdAt: response.createdAt, locale, answers, questions },
   })
 

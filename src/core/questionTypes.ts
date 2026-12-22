@@ -202,6 +202,8 @@ export const defaultQuestionTypes = createQuestionTypes()
 /** An answer as people read it. */
 export function formatAnswer(type: QuestionType | undefined, value: unknown, settings: Record<string, unknown> = {}, locale?: string): string {
   if (value === undefined || value === null) return ''
-  if (type?.format) return type.format(value, settings, locale)
+  try {
+    if (type?.format) return String(type.format(value, settings, locale) ?? '')
+  } catch { /* An older answer can have another shape. Showing it plainly is better than losing the response or the inbox. */ }
   return typeof value === 'object' ? JSON.stringify(value) : String(value)
 }

@@ -4,9 +4,9 @@ import { isRecord, stableStringify } from '../core/util.js'
 import { encryptionHooks } from './encrypt.js'
 import { idField } from './ids.js'
 import { createEndpoints, createResponseEndpoints } from './endpoints.js'
-import { checkAutomaticFollowUps } from './extensions.js'
+import { automaticFollowUps, checkAutomaticFollowUps } from './extensions.js'
 import { fileCollection } from './files.js'
-import { latestVersion } from './live.js'
+import { latestVersion, type VersionDoc } from './live.js'
 import { claim, lockCollection, release } from './locks.js'
 import type { BuilderSettings, FormsContext } from './options.js'
 
@@ -74,7 +74,7 @@ export function createCollections(context: FormsContext): CollectionConfig[] {
           const { definition } = siblingData
           // The form's own problems come first. They can make a follow-up look broken.
           if (validateDefinition(definition, types).length) return true
-          return validateFollowUps(value, definition as FormDefinition, types, actions).slice(0, 5).map(({ message }) => message).join(' ') || true
+          return validateFollowUps(value, definition as FormDefinition, types, actions.filter(({ hidden }) => !hidden)).slice(0, 5).map(({ message }) => message).join(' ') || true
         },
       },
       {
@@ -159,6 +159,7 @@ export function createCollections(context: FormsContext): CollectionConfig[] {
       // Published with the form, and private. Later drafts don't change what happens to responses.
       { name: 'followUps', type: 'json' },
       { name: 'extensions', type: 'json' },
+      { name: 'automatic', type: 'json' },
       { name: 'keepDays', type: 'number', index: true },
     ],
     indexes: [{ fields: ['form', 'number'], unique: true }],
@@ -221,6 +222,7 @@ export function createCollections(context: FormsContext): CollectionConfig[] {
       { name: 'form', type: 'relationship', relationTo: slugs.forms, index: true },
       { name: 'response', type: 'relationship', relationTo: slugs.responses, index: true },
       { name: 'followUp', type: 'json', required: true },
+      { name: 'settings', type: 'json', hidden: true },
       { name: 'status', type: 'select', required: true, options: ['waiting', 'sending', 'sent', 'failed'] },
       { name: 'attempts', type: 'number', required: true, defaultValue: 0 },
       // Counts every try, also after someone pressed "Try again". A server that lost its turn sees it here.
@@ -249,8 +251,10 @@ async function saveVersion(context: FormsContext, req: PayloadRequest, id: numbe
   // Read again, because the caller may have asked for only some fields. The user was just allowed to save it.
   const form = await req.payload.findByID({ collection: slugs.forms, id, draft: false, depth: 0, disableErrors: true, req, overrideAccess: true }) as unknown as { id: number | string; _status?: string; definition: unknown; followUps?: unknown; extensions?: unknown; keepDays?: number | null } | null
   if (form?._status !== 'published' || !isRecord(form.definition)) return
-  const settingsOf = ({ followUps, extensions, keepDays }: Pick<typeof form & object, 'followUps' | 'extensions' | 'keepDays'>) => ({ followUps: followUps ?? null, extensions: extensions ?? null, keepDays: keepDays ?? null })
-  const settings = settingsOf(form)
+  const settingsOf = ({ followUps, extensions, automatic, keepDays }: Partial<Pick<VersionDoc, 'followUps' | 'extensions' | 'automatic' | 'keepDays'>>) =>
+    ({ followUps: followUps ?? null, extensions: extensions ?? null, automatic: automatic ?? null, keepDays: keepDays ?? null })
+  const automatic = automaticFollowUps(context.options, { definition: form.definition as unknown as FormDefinition, extensions: form.extensions })
+  const settings = settingsOf({ ...form, automatic: automatic.length ? automatic : null })
   const latest = await latestVersion(context, req.payload, form.id, req)
   if (latest && stableStringify(latest.definition) === stableStringify(form.definition)) {
     if (stableStringify(settingsOf(latest)) !== stableStringify(settings)) {

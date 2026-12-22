@@ -1,8 +1,7 @@
-import type { CollectionConfig, Config, Payload } from 'payload'
+import type { CollectionConfig, Config } from 'payload'
 import { extensionData, isExtensionName, validateFollowUps, type ActionInfo, type ExtensionCheck, type FollowUp, type FormDefinition, type QuestionType, type QuestionTypes } from '../core/index.js'
 import type { FormAction } from './actions.js'
-import { safeMessage } from './log.js'
-import type { FormsContext, FormsPluginOptions, Slugs, VerifyArgs } from './options.js'
+import type { FormsPluginOptions, Slugs, VerifyArgs } from './options.js'
 
 /**
  * Something that adds to payload-forms in one go: question types, actions,
@@ -20,8 +19,9 @@ export interface ServerExtension<Settings = any> {
   actions?: readonly FormAction[]
   /**
    * Follow-ups for every response to a form, besides those an editor added.
-   * They are stored with the response and tried again like all others. Return
-   * an empty list for forms this has nothing to do with.
+   * They are tried again and logged like all others. Runs when a form is
+   * published, and what it returns stays with that version. Return an empty list
+   * for forms this has nothing to do with.
    */
   followUps?: (form: { definition: FormDefinition; settings: Settings | undefined }) => readonly FollowUp[]
   /** Says why a form can't be published. Give the same function to `createAdminExtension`, and editors see it right away. */
@@ -80,33 +80,29 @@ export function applyExtensions(options: FormsPluginOptions): FormsPluginOptions
   }
 }
 
-/** What the extension behind an action keeps on this version of the form. */
-export function settingsForAction({ options }: FormsContext, action: string, data: unknown): unknown {
-  const owner = options.extensions?.find(({ actions }) => actions?.some(({ name }) => name === action))
-  return owner && extensionData(data, owner.name)
-}
+/** The extension an action belongs to, if any. */
+export const ownerOf = ({ extensions }: FormsPluginOptions, action: string): string | undefined =>
+  extensions?.find(({ actions }) => actions?.some(({ name }) => name === action))?.name
 
+/** A follow-up an extension added by itself, kept with the published version. */
+export interface AutomaticFollowUp { extension: string; followUp: FollowUp }
 interface Published { definition: FormDefinition; extensions?: unknown }
 
-/** The follow-ups that extensions add by themselves. */
-export function automaticFollowUps({ options }: FormsContext, payload: Payload, { definition, extensions: data }: Published): FollowUp[] {
-  return list(options.extensions).flatMap(({ name, followUps }) => {
-    try {
-      return followUps?.({ definition, settings: extensionData(data, name) }) ?? []
-    } catch (error) {
-      // Checked when the form was published, so this is rare. The response matters more.
-      payload.logger.error({ msg: `[payload-forms] the extension "${name}" could not say what happens after a response: ${safeMessage(error)}` })
-      return []
-    }
-  })
-}
+/**
+ * What extensions want to happen after every response. Worked out when the form
+ * is published and kept with it, so that a mistake or a removed extension later
+ * shows up as a failed follow-up instead of nothing at all.
+ */
+export const automaticFollowUps = ({ extensions }: FormsPluginOptions, { definition, extensions: data }: Published): AutomaticFollowUp[] =>
+  list(extensions).flatMap(({ name, followUps }) => (followUps?.({ definition, settings: extensionData(data, name) }) ?? []).map((followUp) => ({ extension: name, followUp })))
 
-/** Problems in the follow-ups extensions add, found before the form is published. */
+/** Problems in them, found before the form is published. */
 export function checkAutomaticFollowUps(options: FormsPluginOptions, { definition, extensions: data }: Published, types: QuestionTypes, actions: readonly ActionInfo[]): string[] {
-  return list(options.extensions).flatMap(({ name, followUps }) => {
+  return list(options.extensions).flatMap((extension) => {
+    const { name } = extension
     try {
-      const planned = followUps?.({ definition, settings: extensionData(data, name) })
-      return planned?.length ? validateFollowUps(planned, definition, types, actions).map(({ message }) => message.replace(/^Follow-up \d+: /, `The extension "${name}" can’t do its part: `)) : []
+      const planned = automaticFollowUps({ extensions: [extension] }, { definition, extensions: data }).map(({ followUp }) => followUp)
+      return validateFollowUps(planned, definition, types, actions).map(({ message }) => message.replace(/^Follow-up \d+: /, `The extension "${name}" can’t do its part: `))
     } catch (error) {
       return [`The extension "${name}" couldn’t say what happens after a response: ${error instanceof Error ? error.message : 'unknown error'}`]
     }

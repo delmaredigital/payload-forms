@@ -1,7 +1,7 @@
 import { conditionHolds, OPERATORS, type Evaluation } from './evaluate.js'
 import { checkText, defaultQuestionTypes, formatAnswer, LIMITS } from './questionTypes.js'
 import type { Answers, Condition, FormDefinition, LocalizedText, Question, QuestionTypes, Rule } from './types.js'
-import { isId, isRecord, own, resolveText } from './util.js'
+import { isId, isRecord, own, resolveText, stableStringify } from './util.js'
 import { valueFits } from './validate.js'
 
 /*
@@ -63,6 +63,16 @@ const textsOf = (text: unknown): string[] => (typeof text === 'string' ? [text] 
 /** The question ids a text puts answers in for. */
 export const placeholdersIn = (text: unknown): string[] => textsOf(text).flatMap((value) => [...value.matchAll(PLACEHOLDER)].map((match) => match[1]!)).filter((id) => id !== 'answers')
 
+/** Whether a rule can only hold when the other one does too. Says no when it isn't sure. */
+function implies(when: unknown, rule: Rule): boolean {
+  if (!isRecord(when) || !Array.isArray(when.conditions) || !when.conditions.length) return false
+  const known = new Set(when.conditions.map(stableStringify))
+  const wanted = rule.conditions.map(stableStringify)
+  // Any one of its conditions can make it hold, so each has to be enough by itself.
+  if (when.match !== 'all' && known.size > 1) return rule.match === 'any' && [...known].every((condition) => wanted.includes(condition))
+  return rule.match === 'any' ? wanted.some((condition) => known.has(condition)) : wanted.every((condition) => known.has(condition))
+}
+
 /** Everything that stops a form's follow-ups from working. Accepts anything, so stored data can't crash it. */
 export function validateFollowUps(input: unknown, definition: FormDefinition, types: QuestionTypes = defaultQuestionTypes, actions: readonly ActionInfo[] = []): FollowUpIssue[] {
   if (input === undefined || input === null) return []
@@ -72,7 +82,7 @@ export function validateFollowUps(input: unknown, definition: FormDefinition, ty
   const questions = new Map(definition.pages.flatMap((page) => page.questions.map((question) => [question.id, question] as const)))
   const asked = (id: unknown) => { const question = typeof id === 'string' ? questions.get(id) : undefined; return question && types.get(question.type)?.kind !== 'none' ? question : undefined }
   const alwaysAnswered = (question: Question, when: unknown) =>
-    (question.required && !question.showWhen && !definition.pages.some((page) => page.showWhen && page.questions.includes(question)))
+    (question.required && [question.showWhen, definition.pages.find((page) => page.questions.includes(question))?.showWhen].every((rule) => !rule || implies(when, rule)))
     || (isRecord(when) && Array.isArray(when.conditions) && when.conditions.length > 0
       && when.conditions[when.match === 'any' ? 'every' : 'some']((condition) => isRecord(condition) && condition.question === question.id
         // Only an answer can make this condition true.

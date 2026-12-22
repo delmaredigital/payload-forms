@@ -20,7 +20,7 @@ function QuestionPanel({ question, value, onChange }: QuestionPanelProps<Role>) 
 
 function FormPanel({ value, onChange, definition }: FormPanelProps<Settings>) {
   const ready = rolesOf(definition).some(({ role }) => role === 'email')
-  return <Check label="Add everyone who sends this form" checked={value?.save === true} onChange={(save) => onChange(save ? { save } : undefined)} hint={ready ? 'If their email address is already there, only what was missing is added.' : 'First open the email question and choose “Their email” under “About the person”.'} />
+  return <Check label="Add everyone who sends this form" checked={value?.save === true} onChange={(save) => onChange(save ? { save } : undefined)} hint={ready ? 'Someone whose email address is already there stays as they are.' : 'First open the email question and choose “Their email” under “About the person”.'} />
 }
 
 function ResponsePanel({ response, definition, request, adminURL }: ResponsePanelProps) {

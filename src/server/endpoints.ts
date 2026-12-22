@@ -5,7 +5,6 @@ import { findLive, toId, type FormLookup, type VersionDoc } from './live.js'
 import type { FormsContext, LiveForm, VerifyArgs } from './options.js'
 import { art } from './art.js'
 import { columns, heading, responseRow, row } from './csv.js'
-import { automaticFollowUps } from './extensions.js'
 import { deleteExpired, deliver, deliverDue, planFollowUps } from './followUps.js'
 import { contentFits, deleteAbandonedFiles, findFiles, maxFileBytes, storeFile, tooManyWaiting } from './files.js'
 import { safeMessage } from './log.js'
@@ -124,7 +123,7 @@ export function createEndpoints(context: FormsContext): Endpoint[] {
 
       const locale = toLocale(body.locale)
       const fileQuestions = new Set(version.definition.pages.flatMap(({ questions }) => questions).filter(({ type }) => type === 'file').map(({ id }) => id))
-      const todo: Todo = { files, followUps: planFollowUps([...(Array.isArray(version.followUps) ? version.followUps : []), ...automaticFollowUps(context, payload, version)], seen) }
+      const todo: Todo = { files, followUps: planFollowUps(context, version, seen) }
       const created: StartedResponse = { id: newId(), form: form.id, todo, state: files.length || todo.followUps.length ? 'open' : null }
       let ready: (number | string)[] | undefined
       // The response and what has to happen next are stored together, where the database has transactions.

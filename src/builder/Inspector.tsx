@@ -98,7 +98,7 @@ function TypeSettings({ question }: { question: Question }) {
     return <TextRow label={label} value={value} placeholder={hint || 'Optional'} onChange={(next) => { const all = write(settings[key], next); set({ [key]: all || undefined }) }} />
   }
   const Own = typeOptions[question.type]?.Settings
-  if (Own) return <Own settings={settings} onChange={set} />
+  if (Own) return <PanelBoundary label={infoFor(question.type, typeOptions).label}><Own settings={settings} onChange={set} /></PanelBoundary>
   switch (question.type) {
     case 'shortText': case 'longText':
       return (
