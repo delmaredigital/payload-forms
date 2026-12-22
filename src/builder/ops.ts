@@ -131,11 +131,11 @@ export function removeQuestion(definition: FormDefinition, id: string, types: Qu
 }
 
 /** Keeps what the new type also understands, such as the choices of a dropdown that becomes a list. */
-export function changeType(definition: FormDefinition, id: string, type: string, types: QuestionTypes, choiceLabels: string[]): FormDefinition {
+export function changeType(definition: FormDefinition, id: string, type: string, types: QuestionTypes, choiceLabels: string[], start?: Record<string, unknown>): FormDefinition {
   const question = findQuestion(definition, id)?.question
   const next = types.get(type)
   if (!question || !next) return definition
-  const fresh = startQuestion(type, '', choiceLabels).settings ?? {}
+  const fresh = { ...startQuestion(type, '', choiceLabels).settings, ...structuredClone(start) }
   const settings = { ...fresh, ...Object.fromEntries(Object.entries(question.settings ?? {}).filter(([key, value]) => next.settings?.[key] && !next.settings[key]!(value))) }
   const bothMissing = next.checkSettings?.(settings)
   return pruneRules(updateQuestion(definition, id, {

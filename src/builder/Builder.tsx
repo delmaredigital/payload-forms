@@ -7,7 +7,7 @@ import { createTexts } from '../react/texts.js'
 import { themes as builtInThemes, type Theme } from '../templates/index.js'
 import { Canvas } from './Canvas.js'
 import { DesignPanel, DesignStage, Device, DEVICES, Themes } from './Design.js'
-import { EditorContext, type Editor, type Selection } from './editor.js'
+import { EditorContext, type Editor, type Selection, type TypeOptions } from './editor.js'
 import { FollowUps } from './FollowUps.js'
 import { Inspector } from './Inspector.js'
 import { plain } from './meta.js'
@@ -22,10 +22,14 @@ const FONT_LABELS: Record<string, string> = {
   inherit: 'Same as your site', sans: 'Sans serif', humanist: 'Humanist', geometric: 'Geometric', serif: 'Serif', oldStyle: 'Old style', slab: 'Slab', condensed: 'Condensed', rounded: 'Rounded', mono: 'Monospace',
 }
 
+const noOptions = {}
+
 /** What a site can add to the builder. Give the visitor's form the same types, components and fonts. */
 export interface BuilderExtensions {
   questionTypes?: readonly QuestionType[]
   components?: FormContext['components'] & Record<string, React.ComponentType<FieldProps>>
+  /** Names, starting settings and settings panels for your question types, by type name. */
+  typeOptions?: Record<string, TypeOptions>
   /** `{ brand: { label: 'Our font', stack: '"Inter", sans-serif' } }` */
   fonts?: Record<string, { label: string; stack: string }>
   /** Shown before the built-in themes. */
@@ -64,7 +68,7 @@ type Mode = 'build' | 'design' | 'test' | 'settings'
 const MODES = [{ value: 'build', label: 'Build' }, { value: 'design', label: 'Design' }, { value: 'test', label: 'Test' }, { value: 'settings', label: 'Settings' }]
 
 export function Builder(props: BuilderProps) {
-  const { initial, save, publish, unpublish, questionTypes, components, fonts: ownFonts, themes, locales, defaultLocale, origin, art = [] } = props
+  const { initial, save, publish, unpublish, questionTypes, typeOptions = noOptions, components, fonts: ownFonts, themes, locales, defaultLocale, origin, art = [] } = props
   const { draft, change, undo, redo, canUndo, canRedo } = useDraft(initial)
   const { definition } = draft
   const [mode, setMode] = useState<Mode>('build')
@@ -123,7 +127,7 @@ export function Builder(props: BuilderProps) {
   const editor = useMemo<Editor>(() => {
     const words = { definition, types, locale, fallback: defaultLocale }
     return {
-      definition, types, words, context, fonts, selected, select, edit, art, openLibrary: props.openLibrary, notify: setNotice,
+      definition, types, typeOptions, words, context, fonts, selected, select, edit, art, openLibrary: props.openLibrary, notify: setNotice,
       move: (moved) => {
         if (!moved) return
         if ('blocked' in moved) {
@@ -134,7 +138,7 @@ export function Builder(props: BuilderProps) {
       },
       read: (text) => ops.readText(text, locale, defaultLocale), write: (text, value) => ops.writeText(text, value, locale, defaultLocale),
     }
-  }, [definition, types, context, fonts, selected, edit, art, props.openLibrary, locale, defaultLocale])
+  }, [definition, types, typeOptions, context, fonts, selected, edit, art, props.openLibrary, locale, defaultLocale])
   // After undo, what was open may be gone.
   const exists = selected === 'confirmation' || (selected === 'welcome' ? Boolean(definition.welcome) : Boolean(ops.findPage(definition, selected) ?? ops.findQuestion(definition, selected)))
   useEffect(() => { if (!exists) select(definition.pages[0]!.id) }, [exists, definition])

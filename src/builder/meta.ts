@@ -35,7 +35,10 @@ export const typeInfo: readonly TypeInfo[] = [
   { name: 'image', icon: 'image', label: 'Picture', group: 'Content' },
   { name: 'video', icon: 'video', label: 'Video', group: 'Content' },
 ]
-export const infoFor = (type: string): Omit<TypeInfo, 'group'> => typeInfo.find(({ name }) => name === type) ?? { name: type, icon: 'custom', label: type }
+export const infoFor = (type: string, options: Record<string, { label?: string }> = {}): Omit<TypeInfo, 'group'> => {
+  const known = typeInfo.find(({ name }) => name === type) ?? { name: type, icon: 'custom' as const, label: type }
+  return { ...known, label: options[type]?.label ?? known.label }
+}
 
 /** What a new question starts out asking, so the form reads well before anything is typed. */
 export const startLabels: Record<string, string> = {

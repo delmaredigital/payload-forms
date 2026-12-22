@@ -1,4 +1,4 @@
-import { createContext, useContext } from 'react'
+import { createContext, useContext, type ComponentType } from 'react'
 import type { FormDefinition, FormImage, LocalizedText, QuestionTypes } from '../core/index.js'
 import type { FormContext } from '../react/fields.js'
 import type { Words } from './meta.js'
@@ -7,9 +7,20 @@ import type { Moved } from './ops.js'
 /** What is open in the settings panel: the id of a question or page, or one of the two extra pages. */
 export type Selection = string | 'welcome' | 'confirmation'
 
+/** How a question type of your own appears in the builder. */
+export interface TypeOptions {
+  /** Its name for editors. */
+  label?: string
+  /** The settings a new question starts with. */
+  settings?: Record<string, unknown>
+  /** Lets editors change the settings. `onChange` takes only what changed. */
+  Settings?: ComponentType<{ settings: Record<string, any>; onChange: (changes: Record<string, unknown>) => void }>
+}
+
 export interface Editor {
   definition: FormDefinition
   types: QuestionTypes
+  typeOptions: Record<string, TypeOptions>
   words: Words
   context: FormContext
   fonts: Record<string, { label: string; stack: string }>

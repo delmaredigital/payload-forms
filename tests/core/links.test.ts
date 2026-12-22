@@ -28,8 +28,25 @@ describe('an email to the visitor', () => {
 it('writes cells no spreadsheet runs, however it splits them', () => {
   expect(cell('a;=cmd()')).toBe(`"a;'=cmd()"`)
   expect(cell('a\r\n=1+1')).toBe(`"a\r\n'=1+1"`)
-  expect(cell('a\t @x')).toBe(`"a\t '@x"`)
-  expect(cell(' ＝1+1')).toBe(" '＝1+1")
+  expect(cell('a\t @x')).toBe(`"a\t' @x"`)
+  expect(cell(' ＝1+1')).toBe("' ＝1+1")
+  // How a spreadsheet that splits at semicolons reads the same line.
+  const semicolonCells = (line: string) => {
+    const cells = ['']
+    let quoted = false
+    for (let at = 0; at < line.length; at++) {
+      const char = line[at]!
+      if (char === '"') {
+        if (quoted && line[at + 1] === '"') { cells[cells.length - 1] += '"'; at++ } else if (quoted || cells.at(-1) === '') quoted = !quoted
+        else cells[cells.length - 1] += char
+      } else if (!quoted && /[;\n]/.test(char)) cells.push('')
+      else cells[cells.length - 1] += char
+    }
+    return cells
+  }
+  for (const attack of ['a;"=1+1;b', 'a;""=1+1', `a;'"=1+1`, 'a\n"=1+1', 'a; \u00a0=1+1', '"=1+1', ';;=1+1', 'a;"";"=1+1']) {
+    for (const read of semicolonCells(`Ada,${cell(attack)},x`)) expect(read.trim(), attack).not.toMatch(/^[=+\-@]/)
+  }
   for (const same of ['-4', '+1 (555) 123-4567', 'a = b', 'a-b', 'Nuts, milk']) expect(cell(same).replaceAll('"', '')).toBe(same)
 })
 

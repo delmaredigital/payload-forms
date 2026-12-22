@@ -1,10 +1,18 @@
 # payload-forms
 
-Forms for [Payload CMS](https://payloadcms.com): questions, rules that show or hide them, published versions, and responses checked on the server.
+A form builder for [Payload CMS](https://payloadcms.com): build good-looking forms in the admin panel, with rules, pages, templates and follow-ups. Every response is checked on the server.
 
-> **In development and not on npm yet.** The engine works. The form builder, the visitor-facing form, emails and the Puck block are still to come.
+> **In development and not on npm yet.**
 
-This is a separate plugin from Payload's own `@payloadcms/plugin-form-builder`. If both are installed, rename a collection with the `slugs` option, because both use `forms`.
+- **Visual builder** with drag and drop, undo, rules that read as sentences, and a test mode that explains them
+- **Design:** themes, page layouts with pictures, welcome and thank-you pages, a page or a question at a time
+- **Templates**, and any form can become one
+- **Follow-ups:** emails, signed webhooks and new records, with rules, retries and a log
+- **Responses inbox** with search, notes, CSV export, optional encryption and automatic deletion
+- **Published versions:** every response stays tied to the form the visitor saw
+- **React component and Puck block** to show forms
+
+This is a separate plugin from Payload's own `@payloadcms/plugin-form-builder`. If both are installed, rename a collection with the `slugs` option, because both use `forms`. `fromFormBuilder` converts its forms.
 
 ## Setup
 
@@ -12,41 +20,26 @@ This is a separate plugin from Payload's own `@payloadcms/plugin-form-builder`. 
 import { formsPlugin } from '@delmaredigital/payload-forms'
 
 export default buildConfig({
-  plugins: [formsPlugin()],
+  plugins: [formsPlugin({ formURL: '/forms/:id' })],
 })
 ```
 
-This adds three collections:
+Then run `payload generate:importmap`, and show a form:
 
-| Collection | Holds | Who can write |
-| --- | --- | --- |
-| `forms` | The form your team edits, with drafts | Admin users |
-| `form-versions` | A permanent copy of each published version | Nobody; written on publish |
-| `form-responses` | Checked answers, tied to the version they belong to | Nobody; written by the submit route |
+```tsx
+import { getLiveForm } from '@delmaredigital/payload-forms'
+import { PayloadForm } from '@delmaredigital/payload-forms/react'
 
-## How it works
-
-1. **Publishing** checks the whole form. If the questions changed, it stores a new version.
-2. **`GET /api/forms/:id/live`** returns the published form. Nothing else about a form is public.
-3. **`POST /api/forms/:id/submit`** checks the answers against the saved version, drops answers to hidden or unknown questions, and stores the rest.
-
-```ts
-await fetch(`/api/forms/${id}/submit`, {
-  method: 'POST',
-  headers: { 'Content-Type': 'application/json' },
-  body: JSON.stringify({
-    version: form.version,
-    key: crypto.randomUUID(), // Keep it when retrying: the response is stored once.
-    answers: { email: 'ada@example.com' },
-  }),
-})
+const form = await getLiveForm(payload, id)
+return form ? <PayloadForm form={form} /> : notFound()
 ```
 
-`evaluateForm` from `@delmaredigital/payload-forms/core` runs the same checks in the browser and has no server code in it.
+The documentation will be at [plugins.delmaredigital.com/docs/forms](https://plugins.delmaredigital.com/docs/forms).
 
 ## Development
 
 ```bash
+pnpm build && pnpm dev # A test site on port 3210; rebuild to see changes
 pnpm test             # SQLite
 pnpm test:postgres    # A throwaway Postgres; needs initdb and pg_ctl
 pnpm test:payload-4   # Payload 4 beta; first run pnpm install --ignore-workspace in compat/payload-4

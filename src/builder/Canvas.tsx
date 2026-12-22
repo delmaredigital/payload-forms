@@ -1,27 +1,29 @@
 import { useEffect, useRef, useState } from 'react'
-import { resolveText, type Confirmation } from '../core/index.js'
+import { resolveText, type Confirmation, type Question } from '../core/index.js'
 import { DoneAction, Frame, Screen, StepView } from '../react/stage.js'
 import { useEditor } from './editor.js'
 import { nameOf, sayRule, startChoices, startLabels, typeInfo, infoFor } from './meta.js'
 import * as ops from './ops.js'
 import { Icon } from './ui.js'
 
+const withSettings = (question: Question, settings?: Record<string, unknown>): Question => (settings ? { ...question, settings: { ...question.settings, ...structuredClone(settings) } } : question)
+
 export function TypePicker({ onPick }: { onPick: (type: string) => void }) {
-  const { types } = useEditor()
+  const { types, typeOptions } = useEditor()
   const custom = [...types.keys()].filter((name) => !typeInfo.some((info) => info.name === name))
   const groups = [...new Set(typeInfo.map(({ group }) => group))].map((group) => ({ group: group as string, names: typeInfo.filter((info) => info.group === group).map(({ name }) => name) }))
   if (custom.length) groups.push({ group: 'Your own', names: custom })
   return groups.map(({ group, names }) => (
     <div key={group} className="pfb-types__group">
       <h3>{group}</h3>
-      <div className="pfb-types__grid">{names.map((name) => <button key={name} type="button" onClick={() => onPick(name)}><Icon name={infoFor(name).icon} />{infoFor(name).label}</button>)}</div>
+      <div className="pfb-types__grid">{names.map((name) => <button key={name} type="button" onClick={() => onPick(name)}><Icon name={infoFor(name).icon} />{infoFor(name, typeOptions).label}</button>)}</div>
     </div>
   ))
 }
 
 /** The page being edited, looking as it will for visitors. Clicking a question opens its settings. */
 export function Canvas() {
-  const { definition, context, words, fonts, selected, select, edit } = useEditor()
+  const { definition, context, words, fonts, selected, select, edit, typeOptions } = useEditor()
   const [adding, setAdding] = useState(false)
   const addButton = useRef<HTMLButtonElement>(null)
   const place = ops.findQuestion(definition, selected)
@@ -49,7 +51,7 @@ export function Canvas() {
   const rule = place?.question.showWhen ?? (place ? undefined : page.showWhen)
   const sources = new Set(rule?.conditions.map(({ question }) => question))
   const add = (type: string) => {
-    const question = ops.startQuestion(type, startLabels[type] ?? 'New question', startChoices)
+    const question = withSettings(ops.startQuestion(type, startLabels[type] ?? 'New question', startChoices), typeOptions[type]?.settings)
     // After the selected question, or at the end when the page itself is selected.
     edit((form) => ops.addQuestion(form, question, page.id, place && place.page.id === page.id ? place.index + 1 : undefined))
     select(question.id)

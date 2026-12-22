@@ -87,7 +87,7 @@ const PURPOSES = [
 ]
 
 function TypeSettings({ question }: { question: Question }) {
-  const { edit, read, write } = useEditor()
+  const { edit, read, write, typeOptions } = useEditor()
   const settings = (question.settings ?? {}) as Record<string, any>
   const set = (changes: Record<string, unknown>) => edit((form) => ops.updateSettings(form, question.id, changes), `settings:${question.id}:${Object.keys(changes)[0]}`)
   const wholeOnly = (key: string) => (value: number | undefined) => { if (value === undefined || Number.isInteger(value)) set({ [key]: value }) }
@@ -95,6 +95,8 @@ function TypeSettings({ question }: { question: Question }) {
     const { value, hint } = read(settings[key])
     return <TextRow label={label} value={value} placeholder={hint || 'Optional'} onChange={(next) => { const all = write(settings[key], next); set({ [key]: all || undefined }) }} />
   }
+  const Own = typeOptions[question.type]?.Settings
+  if (Own) return <Own settings={settings} onChange={set} />
   switch (question.type) {
     case 'shortText': case 'longText':
       return (
@@ -157,7 +159,7 @@ const LABELS: Record<string, string> = { statement: 'Heading', image: 'Describe 
 const HELP: Record<string, string> = { statement: 'Text', image: 'Caption', video: 'Caption' }
 
 function QuestionPanel({ place }: { place: ops.Place }) {
-  const { definition, types, edit, select, move, read, write } = useEditor()
+  const { definition, types, typeOptions, edit, select, move, read, write } = useEditor()
   const { question } = place
   const { id } = question
   const kind = types.get(question.type)?.kind
@@ -180,7 +182,7 @@ function QuestionPanel({ place }: { place: ops.Place }) {
   return (
     <div className="pfb-stack">
       <div className="pfb-panel__head">
-        <h2>{infoFor(question.type).label}</h2>
+        <h2>{infoFor(question.type, typeOptions).label}</h2>
         <div className="pfb-panel__actions">
           <IconButton icon="up" label="Move up" onClick={() => move(ops.stepQuestion(definition, id, -1))} />
           <IconButton icon="down" label="Move down" onClick={() => move(ops.stepQuestion(definition, id, 1))} />
@@ -193,7 +195,7 @@ function QuestionPanel({ place }: { place: ops.Place }) {
       {kind !== 'none' && <Check label="Visitors must answer this" checked={question.required === true} onChange={(on) => set({ required: on || undefined })} />}
       <TypeSettings question={question} />
       <Check label="Half the width" checked={question.width === 'half'} onChange={(on) => set({ width: on ? 'half' : undefined })} hint="Two in a row sit side by side where there’s room." />
-      {known && <SelectRow label="Kind of question" value={question.type} options={[...types.keys()].map((name) => ({ value: name, label: infoFor(name).label }))} onChange={(type) => edit((form) => ops.changeType(form, id, type, types, startChoices))} />}
+      {known && <SelectRow label="Kind of question" value={question.type} options={[...types.keys()].map((name) => ({ value: name, label: infoFor(name, typeOptions).label }))} onChange={(type) => edit((form) => ops.changeType(form, id, type, types, startChoices, typeOptions[type]?.settings))} />}
       <hr />
       <RuleEditor id={id} rule={question.showWhen} what="question" />
     </div>

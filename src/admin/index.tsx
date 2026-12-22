@@ -16,6 +16,7 @@ import { templates as builtInTemplates, type Template } from '../templates/index
 import { ART_PREFIX, artNames } from '../templates/templates.js'
 
 export type { BuilderExtensions } from '../builder/Builder.js'
+export type { TypeOptions } from '../builder/editor.js'
 
 export interface FormBuilderProps extends BuilderExtensions {
   /** Shown before the built-in templates. */

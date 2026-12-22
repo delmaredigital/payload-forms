@@ -1,0 +1,43 @@
+// The code samples of the docs site, so the type check notices when they no longer fit.
+import { after } from 'next/server.js'
+import { createRecord, formsPlugin, webhook, fromFormBuilder, getFormsInPage, runFormTasks, type QuestionType } from '../../src/index.js'
+import { FormBuilder } from '../../src/admin/index.js'
+import type { Theme } from '../../src/templates/index.js'
+import { PayloadForm, FormLoader, type FieldProps, type FormToShow } from '../../src/react/index.js'
+import { createFormBlock, FormsProvider } from '../../src/puck/index.js'
+import type { Payload } from 'payload'
+declare const payload: Payload, form: FormToShow
+const seatRow: QuestionType<number, { rows: number }> = {
+  name: 'seatRow', kind: 'number', settings: { rows: (value) => (Number.isInteger(value) ? undefined : 'must be a whole number') },
+  parse: (value, { rows }) => typeof value === 'number' && Number.isInteger(value) && value >= 1 && value <= rows ? { value } : { error: { code: 'noSuchRow' } },
+  format: (value) => `Row ${value}`,
+}
+export const SeatRow = ({ value, onChange, controlProps }: FieldProps) => (
+  <input {...controlProps} type="number" value={(value as number) ?? ''} onChange={(event) => onChange(event.target.value === '' ? undefined : event.target.valueAsNumber)} />
+)
+const brand: Theme = { id: 'brand', name: 'Our brand', design: { background: '#ffffff', text: '#1c1c1e', accent: '#0b6e4f', headingFont: 'brand', corners: 'round' } }
+export const a = (
+  <FormBuilder
+    themes={[brand]} fonts={{ brand: { label: 'Inter', stack: '"Inter", sans-serif' } }} questionTypes={[seatRow]} components={{ seatRow: SeatRow }}
+    typeOptions={{ seatRow: { label: 'Seat row', settings: { rows: 20 }, Settings: ({ settings, onChange }) => <label>Rows <input type="number" value={settings.rows} onChange={(event) => onChange({ rows: event.target.valueAsNumber })} /></label> } }}
+  />
+)
+export const b = <><PayloadForm form={form} questionTypes={[seatRow]} components={{ seatRow: SeatRow }} /><FormLoader id={3} /></>
+export const plugin = formsPlugin({
+  questionTypes: [seatRow], responses: { encrypt: true }, builder: '/forms/Builder#Builder', formURL: '/forms/:id',
+  followUps: {
+    from: { name: 'Example', address: 'forms@example.com' }, background: (work) => after(work),
+    actions: [
+      createRecord({ name: 'lead', label: 'Create a lead', collection: 'leads' as never, fields: [{ name: 'email', label: 'Email', required: true }], data: (inputs, { form }) => ({ ...inputs, source: form.title }) }),
+      webhook({ name: 'crm', label: 'Send to the CRM', url: 'https://crm.example.com/hooks/forms', secret: process.env.CRM_WEBHOOK_SECRET }),
+      { name: 'newsletter', label: 'Add', inputs: [{ name: 'email', label: 'Email', required: true }], run: async ({ inputs, delivery }) => { console.log(inputs.email, delivery.id) } },
+    ],
+  },
+})
+export async function c(data: unknown) {
+  await runFormTasks(payload)
+  const { title, definition, followUps, notes } = fromFormBuilder(data)
+  await payload.create({ collection: 'new-forms' as never, draft: true, data: { title, definition, followUps } as never, overrideAccess: true })
+  return <FormsProvider forms={await getFormsInPage(payload, data, { block: 'ContactForm' })}>{notes}</FormsProvider>
+}
+export const config = { components: { Form: createFormBlock() } }

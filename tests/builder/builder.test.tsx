@@ -171,3 +171,16 @@ describe('TemplatePicker', () => {
     expect(onPick).toHaveBeenCalledWith('Our intake', definition)
   })
 })
+
+it('lets a site name its own question type and offer its settings', async () => {
+  const seatRow = { name: 'seatRow', kind: 'number' as const, settings: { rows: (value: unknown) => (Number.isInteger(value) ? undefined : 'must be a whole number') }, parse: (value: unknown) => ({ value: value as number }) }
+  const { save } = open({
+    questionTypes: [seatRow], components: { seatRow: ({ controlProps }) => <input {...controlProps} type="number" /> },
+    typeOptions: { seatRow: { label: 'Seat row', settings: { rows: 20 }, Settings: ({ settings, onChange }) => <button type="button" onClick={() => onChange({ rows: settings.rows + 1 })}>{settings.rows} rows</button> } },
+  })
+  await user.click(outline().getByText('Which pet?'))
+  await user.selectOptions(screen.getByRole('combobox', { name: 'Kind of question' }), 'Seat row')
+  await user.click(button('20 rows'))
+  await waitFor(() => expect(last(save).definition.pages[0]!.questions[1]).toMatchObject({ type: 'seatRow', settings: { rows: 21 } }), { timeout: 3000 })
+  expect(screen.queryByText('seatRow')).toBeNull()
+})
