@@ -81,6 +81,12 @@ const textsOf = (text: unknown): string[] => (typeof text === 'string' ? [text] 
 /** The question ids a text puts answers in for. */
 export const placeholdersIn = (text: unknown): string[] => textsOf(text).flatMap((value) => [...value.matchAll(PLACEHOLDER)].map((match) => match[1]!)).filter((id) => id !== 'answers')
 
+/** The questions an email needs the answers to. */
+export const answersIn = ({ to, subject, message, replyTo }: EmailFollowUp): 'all' | Set<string> => {
+  if ([subject, message].flatMap(textsOf).some((text) => /\{\{\s*answers\s*\}\}/.test(text))) return 'all'
+  return new Set([...placeholdersIn(subject), ...placeholdersIn(message), ...('question' in to ? [to.question] : []), ...(replyTo ? [replyTo] : [])])
+}
+
 /** Whether a rule can only hold when the other one does too. Says no when it isn't sure. */
 function implies(when: unknown, rule: Rule): boolean {
   if (!isRecord(when) || !Array.isArray(when.conditions) || !when.conditions.length) return false

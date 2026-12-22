@@ -80,6 +80,12 @@ describe('setting up extensions', () => {
     const retry = async () => { await site.request('POST', `/form-responses/${delivery.response}/follow-ups/${delivery.id}/retry`, undefined, { as: site.tokens.editor }); return (await site.payload.findByID({ collection: 'form-deliveries', id: delivery.id, overrideAccess: true } as never)) as any }
     expect(await retry()).toMatchObject({ status: 'waiting', error: 'This site no longer has these question types: rooms/pick.' })
     expect(got).toHaveBeenCalledTimes(1)
+    // An email that doesn't mention the answer goes out all the same.
+    for (const [message, status] of [['Someone wrote.', 'sent'], ['Room: {{room}}', 'waiting'], ['All: {{ answers }}', 'waiting']]) {
+      await site.payload.update({ collection: 'form-deliveries', id: delivery.id, data: { status: 'waiting', followUp: { id: 'f', type: 'email', to: { addresses: ['a@example.com'] }, subject: 'Hi', message } }, overrideAccess: true } as never)
+      expect((await retry()).status).toBe(status)
+    }
+    await site.payload.update({ collection: 'form-deliveries', id: delivery.id, data: { status: 'waiting', followUp: delivery.followUp }, overrideAccess: true } as never)
     types.set('rooms/pick', type)
     expect((await retry()).status).toBe('sent')
   })

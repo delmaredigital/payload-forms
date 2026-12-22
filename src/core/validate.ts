@@ -2,7 +2,7 @@ import { checkDesign, checkLook, isSafeUrl } from './design.js'
 import { OPERATORS } from './evaluate.js'
 import { extensionOf, isExtensionName } from './extensions.js'
 import { checkText, defaultQuestionTypes, LIMITS } from './questionTypes.js'
-import type { Choice, Question, QuestionType, QuestionTypes } from './types.js'
+import type { Choice, FormDefinition, Question, QuestionType, QuestionTypes } from './types.js'
 import { isId, isRecord, RESERVED_IDS } from './util.js'
 
 export interface DefinitionIssue {
@@ -153,6 +153,21 @@ export const settingProblems = (type: QuestionType, settings: Record<string, unk
     const problem = settings[key] === undefined && key !== 'choices' ? undefined : check(settings[key])
     return problem ? [[key, problem]] : []
   })
+
+/**
+ * Questions whose settings their type can't work with, such as after an update of
+ * an extension. Only for types that aren't ours: what was once published with a
+ * built-in one keeps working.
+ */
+export const misfits = (definition: FormDefinition, types: QuestionTypes): string[] =>
+  definition.pages.flatMap(({ questions }) => questions.flatMap(({ id, type: name, settings }) => {
+    const type = types.get(name)
+    if (!type || type === defaultQuestionTypes.get(name)) return []
+    const given = settings ?? {}
+    const unknown = Object.keys(given).find((key) => !Object.hasOwn(type.settings ?? {}, key))
+    const problem = unknown ? `"${unknown}" is not known` : settingProblems(type, given)[0]?.join(' ') ?? type.checkSettings?.(given)
+    return problem ? [`${id} (${name}): ${problem}`] : []
+  }))
 
 export function valueFits(type: QuestionType, settings: Record<string, unknown>, operator: string, value: unknown): boolean {
   if (NO_VALUE.has(operator)) return value === undefined

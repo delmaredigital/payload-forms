@@ -1,6 +1,6 @@
 export * from './types.js'
 export { conditionHolds, evaluateForm, missingTypes, OPERATORS, type Evaluation } from './evaluate.js'
-export { validateDefinition, type DefinitionIssue } from './validate.js'
+export { misfits, validateDefinition, type DefinitionIssue } from './validate.js'
 export { builtInTypes, createQuestionTypes, defaultQuestionTypes, formatAnswer, LIMITS, type Address } from './questionTypes.js'
 export { defaultMessages, errorMessage } from './messages.js'
 export { checkAnswers, checkExtensions, extensionData, extensionOf, fullName, isExtensionName, isShortName, outdated, stamped, VERSIONS, withFullNames, type ExtensionCheck, type ExtensionCheckArgs, type ExtensionIssue } from './extensions.js'
@@ -12,6 +12,6 @@ export {
 export { checkFile, FILE_KINDS, fileEnding, fileEndings, fileType, isUploading, MAX_FILES, type FileAnswer, type FileKind, type FileSettings } from './files.js'
 export { getSteps, type Step } from './steps.js'
 export {
-  answerText, checksOf, fitsInput, hideAnswers, isEmail, placeholdersIn, readAnswers, ruleHolds, validateFollowUps, writeEmail,
+  answersIn, answerText, checksOf, fitsInput, hideAnswers, isEmail, placeholdersIn, readAnswers, ruleHolds, validateFollowUps, writeEmail,
   type ActionFollowUp, type ActionInfo, type ActionInput, type AnsweredQuestion, type EmailFollowUp, type FollowUp, type FollowUpIssue,
 } from './followUps.js'

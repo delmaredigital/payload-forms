@@ -1,7 +1,6 @@
 import type { FieldHook, Payload } from 'payload'
-import { extensionOf, VERSIONS, type Question, type QuestionTypes } from '../core/index.js'
+import { extensionOf, VERSIONS, type Question } from '../core/index.js'
 import { isRecord, own } from '../core/util.js'
-import { settingProblems } from '../core/validate.js'
 import { PlainError } from './log.js'
 import type { ServerExtension } from './extensions.js'
 
@@ -45,11 +44,11 @@ function bring(extensions: Extensions, stamps: Stamps, uses: (name: string) => b
 }
 
 /**
- * `types` says that this is a published version. Nobody looks at that again, so
- * it has to work right away. A draft may be half finished, before an update and
- * after it: editors go on with it, and it is checked when it is published.
+ * Only brings the data up to date. Whether it is right is another question: a
+ * draft may be half finished, and is checked when it is published. A published
+ * version is checked by `findLive`.
  */
-export function upgradeDefinition(extensions: Extensions, value: unknown, missing: Missing, payload?: Payload, types?: QuestionTypes): unknown {
+export function upgradeDefinition(extensions: Extensions, value: unknown, missing: Missing, payload?: Payload): unknown {
   if (!isRecord(value)) return value
   let definition = value
   const used = usedIn(value)
@@ -62,16 +61,11 @@ export function upgradeDefinition(extensions: Extensions, value: unknown, missin
         else question.extensions[name] = kept
         if (!Object.keys(question.extensions).length) delete question.extensions
       }
-      if (typeof question.type !== 'string' || extensionOf(question.type) !== name) continue
-      if (migrate?.type) question.settings = migrate.type(question.settings ?? {}, from, question.type.slice(name.length + 1))
-      const { settings = {} } = question
+      if (!migrate?.type || typeof question.type !== 'string' || extensionOf(question.type) !== name) continue
+      const settings: unknown = migrate.type(question.settings ?? {}, from, question.type.slice(name.length + 1))
+      // Forgetting to return them must not lose them.
       if (!isRecord(settings)) throw new Error(`"migrate.type" has to return the settings of "${question.type}".`)
-      // The site can have put its own type in the place of this one.
-      const type = types?.get(question.type)
-      if (!type) continue
-      const unknown = Object.keys(settings).find((key) => !Object.hasOwn(type.settings ?? {}, key))
-      const problem = unknown ? `"${unknown}" is not known` : settingProblems(type, settings)[0]?.join(' ') ?? type.checkSettings?.(settings)
-      if (problem) throw new Error(`the settings of "${question.type}" are not valid: ${problem}`)
+      question.settings = settings
     }
     // Only when all of it worked.
     definition = next
@@ -104,7 +98,7 @@ export function readSettings(extension: ServerExtension | undefined, kept: unkno
   return version < current && extension.migrate?.form ? extension.migrate.form(structuredClone(value), version) : value
 }
 
-export const upgradeHooks = (extensions: Extensions, upgrade: typeof upgradeDefinition, types?: QuestionTypes): { beforeValidate: FieldHook[]; afterRead: FieldHook[] } => ({
+export const upgradeHooks = (extensions: Extensions, upgrade: typeof upgradeDefinition): { beforeValidate: FieldHook[]; afterRead: FieldHook[] } => ({
   beforeValidate: [({ value, req }) => upgrade(extensions, value, 'current', req.payload)],
-  afterRead: [({ value, req }) => upgrade(extensions, value, 'first', req.payload, types)],
+  afterRead: [({ value, req }) => upgrade(extensions, value, 'first', req.payload)],
 })

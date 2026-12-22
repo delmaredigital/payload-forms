@@ -56,6 +56,7 @@ describe('answers that are used for something', () => {
     expect(await test({ followUps: use('crm/send', { when } as object), answers: { ...unusual.answers, diet: 'none' } })).toEqual(refused)
     // It says so when it can't know, instead of thanking for answers nobody checked.
     expect(await test({ definition: { pages: [] } })).toMatchObject({ ok: false, error: 'unavailable', message: 'The form has no pages.' })
+    expect(await test({ followUps: use('gone', { when } as object) })).toMatchObject({ ok: false, error: 'unavailable', message: expect.stringContaining('Follow-up 1') })
     expect(await test({ extensions: { crm: 'fail' } })).toMatchObject({ ok: false, error: 'unavailable', message: expect.stringContaining('The extension "crm" couldn’t say what happens') })
     expect(await test({}, site.tokens.customer)).toMatchObject({ error: 'notFound' })
     expect(await test({}, '')).toMatchObject({ error: 'notFound' })

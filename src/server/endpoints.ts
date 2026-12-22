@@ -1,5 +1,5 @@
 import { commitTransaction, headersWithCors, initTransaction, killTransaction, type Endpoint, type Payload, type PayloadRequest, type Where } from 'payload'
-import { checkAnswers, checkFile, checksOf, evaluateForm, extensionData, fileType, missingTypes, outdated, readAnswers, ruleHolds, validateDefinition, type AnswerError, type FileSettings, type FormDefinition } from '../core/index.js'
+import { checkAnswers, checkFile, checksOf, evaluateForm, extensionData, fileType, misfits, missingTypes, outdated, readAnswers, ruleHolds, validateDefinition, validateFollowUps, type AnswerError, type FileSettings, type FormDefinition } from '../core/index.js'
 import { isRecord, own } from '../core/util.js'
 import { findLive, followUpsOf, forVisitors, toId, type FormLookup, type VersionDoc } from './live.js'
 import type { FormsContext, VerifyArgs } from './options.js'
@@ -273,7 +273,7 @@ export function createEndpoints(context: FormsContext): Endpoint[] {
       overrideAccess: true, req,
     })
     const [version, next] = docs as unknown as VersionDoc[]
-    if (!version || !next || version.number !== number || missingTypes(version.definition, types).length || outdated(options.extensions ?? [], version.definition, version.extensions).length) return
+    if (!version || !next || version.number !== number || missingTypes(version.definition, types).length || misfits(version.definition, types).length || outdated(options.extensions ?? [], version.definition, version.extensions).length) return
     return Date.now() - Date.parse(next.createdAt) <= graceMinutes * 60_000 ? version : undefined
   }
 
@@ -297,6 +297,9 @@ export function createEndpoints(context: FormsContext): Endpoint[] {
       if (outdated(all, definition, extensions).length) return unclear('This site can’t read a part of this form.')
       const { planned: automatic, problems } = planAutomatic(options, { definition, extensions }, types, actions)
       if (problems.length) return unclear(problems.join(' '))
+      // The builder can have been open since before an action changed.
+      const [broken] = validateFollowUps(body.followUps, definition, types, actions.filter(({ hidden }) => !hidden))
+      if (broken) return unclear(broken.message)
       const { errors } = evaluate({ definition, followUps: body.followUps, automatic }, body.answers)
       return reply(req, (Object.keys(errors).length ? { ok: false, error: 'invalidAnswers', answers: errors } : { ok: true }) satisfies SubmitResult, 200)
     },

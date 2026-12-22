@@ -80,6 +80,19 @@ const SEND_ERRORS: Record<string, string> = {
 }
 /** Codes a visitor can do something about. Everything else is "try again". */
 const FILE_ERRORS: Record<string, string> = { tooManyRequests: 'fileTooOften', formChanged: 'formChanged' }
+/**
+ * Gets a form, with the visitor's session: some forms need one. A site that
+ * lets every domain in doesn't take sessions from them, so then without.
+ */
+export async function fetchLive(url: string, signal?: AbortSignal): Promise<Response> {
+  const init = { cache: 'no-store', signal } as const
+  try {
+    return await fetch(url, { ...init, credentials: 'include' })
+  } catch (error) {
+    if (signal?.aborted) throw error
+    return fetch(url, init)
+  }
+}
 async function sendFile(url: string, version: number, file: File, question: string, token?: string): ReturnType<UploadFile> {
   const query = new URLSearchParams({ version: String(version), question, ending: fileEnding(file.name) })
   const response = await fetch(`${url}?${query}`, { method: 'POST', headers: { 'Content-Type': 'application/octet-stream', ...(token && { 'X-Form-Token': token }) }, body: file })
@@ -136,7 +149,7 @@ function LiveForm(props: Omit<PayloadFormProps, 'extensions'>) {
   /** Loads the form as it is now. */
   const load = useRef<() => Promise<FormToShow | undefined>>(async () => undefined)
   load.current = async () => {
-    const response = await fetch(`${serverURL}${path}/${form.id}/live`, { cache: 'no-store' })
+    const response = await fetchLive(`${serverURL}${path}/${form.id}/live`)
     if (!response.ok) return
     const next = (await response.json()) as FormToShow
     // Someone published a kind of question this page, loaded before, knows nothing about.

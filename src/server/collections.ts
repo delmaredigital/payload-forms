@@ -1,5 +1,5 @@
 import { APIError, type Access, type CollectionAfterDeleteHook, type CollectionBeforeDeleteHook, type CollectionConfig, type CollectionSlug, type PayloadRequest } from 'payload'
-import { checkExtensions, outdated, validateDefinition, validateFollowUps, type FormDefinition } from '../core/index.js'
+import { checkExtensions, outdated, validateDefinition, validateFollowUps, VERSIONS, type FormDefinition } from '../core/index.js'
 import { isRecord, stableStringify } from '../core/util.js'
 import { encryptionHooks } from './encrypt.js'
 import { idField } from './ids.js'
@@ -35,7 +35,7 @@ export function createCollections(context: FormsContext): CollectionConfig[] {
 
   const encryption = encrypt ? encryptionHooks(encrypt) : undefined
   const upgrades = (upgrade: typeof upgradeDefinition) => (extensions.length ? { hooks: upgradeHooks(extensions, upgrade) } : {})
-  const readUpgrades = (upgrade: typeof upgradeDefinition) => (extensions.length ? { hooks: { afterRead: upgradeHooks(extensions, upgrade, types).afterRead } } : {})
+  const readUpgrades = (upgrade: typeof upgradeDefinition) => (extensions.length ? { hooks: { afterRead: upgradeHooks(extensions, upgrade).afterRead } } : {})
   const otherVersion = (names: string[]) => `What ${names.map((name) => `“${name}”`).join(', ')} keeps on this form is from another version of it, and can’t be used here. Ask your developer.`
 
   const forms: CollectionConfig = {
@@ -271,14 +271,15 @@ async function saveVersion(context: FormsContext, req: PayloadRequest, id: numbe
   const form = await req.payload.findByID({ collection: slugs.forms, id, draft: false, depth: 0, disableErrors: true, req, overrideAccess: true }) as unknown as { id: number | string; _status?: string; definition: unknown; followUps?: unknown; extensions?: unknown; keepDays?: number | null } | null
   if (form?._status !== 'published' || !isRecord(form.definition)) return
   const settingsOf = ({ followUps, extensions, automatic, keepDays }: Partial<Pick<VersionDoc, 'followUps' | 'extensions' | 'automatic' | 'keepDays'>>) =>
-    ({ followUps: followUps ?? null, extensions: extensions ?? null, automatic: automatic ?? null, keepDays: keepDays ?? null })
+    ({ followUps: followUps ?? null, extensions: withoutEmpty(extensions, VERSIONS) ?? null, automatic: automatic ?? null, keepDays: keepDays ?? null })
   const { planned: automatic, problems } = planAutomatic(context.options, { definition: form.definition as unknown as FormDefinition, extensions: form.extensions }, context.types, context.options.followUps?.actions ?? [])
   // It was checked before saving. An extension that says something else now may not get that past the check.
   if (problems.length) throw new APIError(problems.join(' '), 400, undefined, true)
   const settings = settingsOf({ ...form, automatic: automatic.length ? automatic : null })
   const latest = await latestVersion(context, req.payload, form.id, req)
-  if (latest && stableStringify(latest.definition) === stableStringify(form.definition)) {
-    if (stableStringify(settingsOf(latest)) !== stableStringify(settings)) {
+  const same = (one: unknown, other: unknown) => stableStringify(one) === stableStringify(other)
+  if (latest && same(withoutEmpty(latest.definition, 'versions'), withoutEmpty(form.definition, 'versions'))) {
+    if (!same(settingsOf(latest), settings)) {
       await req.payload.update({ collection: slugs.versions, id: latest.id, data: settings as never, depth: 0, req, overrideAccess: true })
     }
     return
@@ -290,6 +291,13 @@ async function saveVersion(context: FormsContext, req: PayloadRequest, id: numbe
     // Nobody may write versions directly. The user was allowed to publish the form.
     overrideAccess: true,
   })
+}
+
+/** An empty note about versions says as much as none. */
+const withoutEmpty = (data: unknown, key: string): unknown => {
+  if (!isRecord(data) || !isRecord(data[key]) || Object.keys(data[key]).length) return data
+  const { [key]: _, ...rest } = data
+  return rest
 }
 
 const changedMeanwhile = () => new APIError('Someone else changed this form in the meantime.', 409, null, true)

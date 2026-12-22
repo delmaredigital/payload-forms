@@ -1,5 +1,5 @@
 import { commitTransaction, initTransaction, killTransaction, type Payload, type PayloadRequest } from 'payload'
-import { extensionOf, hideAnswers, isRecord, missingTypes, outdated, readAnswers, ruleHolds, writeEmail, type AnsweredQuestion, type Answers, type Evaluation, type FileAnswer, type FollowUp, type FormDefinition } from '../core/index.js'
+import { answersIn, extensionOf, hideAnswers, isRecord, misfits, missingTypes, outdated, readAnswers, ruleHolds, writeEmail, type AnsweredQuestion, type Answers, type Evaluation, type FileAnswer, type FollowUp, type FormDefinition } from '../core/index.js'
 import { own } from '../core/util.js'
 import type { FormAction } from './actions.js'
 import { isEncrypted } from './encrypt.js'
@@ -139,15 +139,22 @@ async function run(context: FormsContext, payload: Payload, { id, form: formId, 
   ])
   const locale = response.locale ?? undefined
   if (isEncrypted(response.answers)) throw new PlainError('The answers can’t be read with the current key.')
-  const answers = isRecord(response.answers) ? response.answers : {}
-  // An action could otherwise do something with settings or answers it misreads.
-  const old = outdated(options.extensions ?? [], version.definition, undefined)
+  const given = isRecord(response.answers) ? response.answers : {}
+  // An email needs only the answers it mentions. An action gets them all.
+  const used = followUp.type === 'email' ? answersIn(followUp) : 'all'
+  const answers = used === 'all' ? given : Object.fromEntries(Object.entries(given).filter(([id]) => used.has(id)))
+  const answered: FormDefinition = { pages: version.definition.pages.map((page) => ({ ...page, questions: page.questions.filter(({ id }) => Object.hasOwn(answers, id)) })) }
+  const owners = new Set(answered.pages.flatMap(({ questions }) => questions.map(({ type }) => extensionOf(type))))
+  // It could otherwise do something with settings or answers it misreads.
+  const old = outdated((options.extensions ?? []).filter(({ name }) => followUp.type === 'action' || owners.has(name)), version.definition, undefined)
   if (old.length) throw new PlainError(`What these extensions keep in this form is from another version: ${old.join(', ')}.`)
   // Also what was restricted only after the visitor opened the form.
   const restricted = [...new Set([...restrictedIn(version.definition), ...(response.restricted ?? [])])]
   // Without its type, an answer can't be told from what it means inside the form, such as the id of a choice.
-  const gone = missingTypes({ pages: version.definition.pages.map((page) => ({ ...page, questions: page.questions.filter(({ id }) => Object.hasOwn(answers, id)) })) }, types)
+  const gone = missingTypes(answered, types)
   if (gone.length) throw new PlainError(`This site no longer has these question types: ${gone.join(', ')}.`)
+  const wrong = misfits(answered, types)
+  if (wrong.length) throw new PlainError(`The settings of these questions are no longer valid: ${wrong.join(', ')}.`)
   const questions = readAnswers(version.definition, answers, types, locale).map((question) => (restricted.includes(question.id) ? { ...question, restricted: true as const } : question))
   // Kept for the caller, which must not write any of it into an error message.
   const remember = (value: unknown): void => { if (typeof value === 'string') typed.push(value); else if (typeof value === 'object' && value) Object.values(value).forEach(remember) }

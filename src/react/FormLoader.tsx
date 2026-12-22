@@ -3,7 +3,7 @@
 import { createContext, useContext, useEffect, useState, type ReactNode } from 'react'
 import { createTexts } from './texts.js'
 import { SiteExtensions, type VisitorExtension } from './extensions.js'
-import { PayloadForm, type FormToShow, type PayloadFormProps } from './PayloadForm.js'
+import { fetchLive, PayloadForm, type FormToShow, type PayloadFormProps } from './PayloadForm.js'
 
 const Loaded = createContext<Readonly<Record<string, FormToShow>>>({})
 
@@ -37,7 +37,7 @@ export function FormLoader({ id, loading, unavailable, ...props }: FormLoaderPro
   useEffect(() => {
     if (prepared) return
     const stop = new AbortController()
-    fetch(url, { signal: stop.signal, credentials: 'include' }).then(async (response) => {
+    fetchLive(url, stop.signal).then(async (response) => {
       const body = (await response.json()) as FormToShow & { error?: string }
       setFound(response.ok ? { url, form: body } : { url, failed: body.error === 'closed' ? 'closed' : 'other' })
     }).catch(() => { if (!stop.signal.aborted) setFound({ url, failed: 'other' }) })

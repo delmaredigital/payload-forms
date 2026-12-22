@@ -104,6 +104,18 @@ describe('what an older version of an extension stored', () => {
   })
 })
 
+it('doesn’t take an empty note about versions for a change', async () => {
+  const plain = await createSite()
+  const { id } = await plain.createForm()
+  const definition = ((await plain.payload.findByID({ collection: 'forms', id, ...full } as never)) as any).definition
+  for (const [index, versions] of [{}, undefined, {}].entries()) {
+    const followUps = [{ id: 'f', type: 'email', to: { addresses: [`new${index}@example.com`] }, subject: 'Hi', message: 'Hi' }]
+    await plain.payload.update({ collection: 'forms', id, data: { definition: { ...definition, versions }, extensions: versions && { $versions: versions }, followUps, _status: 'published' }, ...full } as never)
+    const { docs } = await plain.payload.find({ collection: 'form-versions', ...full } as never) as any
+    expect(docs).toMatchObject([{ number: 1, followUps }])
+  }
+})
+
 describe('settings that aren’t valid after an update', () => {
   const live = async (id: number | string) => (await site.request('GET', `/forms/${id}/live`)).status
   it.each([['of the wrong kind', { count: '5' }], ['that aren’t known anymore', { count: 5, keep: true }]])('close the live form when they are %s, and an editor can still repair them', async (_, settings) => {
@@ -114,6 +126,28 @@ describe('settings that aren’t valid after an update', () => {
     await expect(site.payload.update({ collection: 'forms', id, data: { _status: 'published' }, ...full } as never)).rejects.toThrow('Definition')
     await site.payload.update({ collection: 'forms', id, data: { definition: seats(fresh, undefined, { crm: 2 }), _status: 'published' }, ...full } as never)
     expect(await live(id)).toBe(200)
+  })
+  it('are kept when the extension forgets to return them', async () => {
+    const other = await createSite({ extensions: [{ ...crm, migrate: { ...crm.migrate, type: (() => undefined) as never } }] })
+    const { id } = await other.createForm({ definition: seats(fresh) })
+    const old = seats({ count: 5 }, undefined, { crm: 1 })
+    const { docs: [version] } = await other.payload.find({ collection: 'form-versions', ...full } as never) as any
+    await other.payload.db.updateOne({ collection: 'form-versions', id: version.id, data: { definition: old } } as never)
+    expect((await other.request('GET', `/forms/${id}/live`)).status).toBe(410)
+    const { docs: [after] } = await other.payload.find({ collection: 'form-versions', ...full } as never) as any
+    expect(after.definition).toMatchObject({ versions: { crm: 1 }, pages: [{ questions: [{ settings: { count: 5 } }, {}] }] })
+  })
+  it('close the form too when only the type became stricter, and none at all are fine', async () => {
+    const limit = vi.fn((value: unknown): string | undefined => ((value as number) <= 9 ? undefined : 'must be less'))
+    const other = await createSite({ extensions: [crm], questionTypes: [{ ...row, name: 'crm/row', settings: { rows: limit } }] })
+    const { id } = await other.createForm({ definition: seats({ rows: 4 }, undefined, { crm: 2 }) })
+    const status = async () => (await other.request('GET', `/forms/${id}/live`)).status
+    expect(await status()).toBe(200)
+    limit.mockImplementation((value) => ((value as number) <= 3 ? undefined : 'must be 3 or less'))
+    expect(await status()).toBe(410)
+    const { docs: [version] } = await other.payload.find({ collection: 'form-versions', ...full } as never) as any
+    await other.payload.db.updateOne({ collection: 'form-versions', id: version.id, data: { definition: seats(null as never, undefined, { crm: 2 }) } } as never)
+    expect(await status()).toBe(200)
   })
   it('also count when the extension says nothing about them, or the site has its own type there', async () => {
     const plain = { ...row, settings: { rows: (value: unknown) => ((value as number) <= 3 ? undefined : 'must be 3 or less') } }

@@ -363,6 +363,22 @@ describe('extensions in the visitor’s form', () => {
     await user.click(button('Send'))
     await waitFor(() => expect(sent).toHaveBeenCalledTimes(1))
   })
+  it('asks again with the visitor’s session, or without where other domains can’t use one', async () => {
+    const checked = [{ ...visitor, answerChecks: { never: () => ({ code: 'oneWord' }) } }]
+    for (const wants of ['include', undefined]) {
+      const sent = vi.fn(async () => ({ ok: true as const }))
+      vi.stubGlobal('fetch', vi.fn(async (_: string, init?: RequestInit) => {
+        if (init?.credentials !== wants) { if (wants) return new Response('{}', { status: 403 }); throw new TypeError('Failed to fetch') }
+        return new Response(JSON.stringify(form))
+      }))
+      render(<PayloadForm form={{ ...form, checks: { w: ['words/never'] } }} extensions={checked} serverURL="https://cms.example" send={sent} />)
+      await user.type(screen.getByRole('textbox', { name: /Word/ }), 'hi')
+      await user.click(button('Send'))
+      await waitFor(() => expect(sent).toHaveBeenCalledTimes(1))
+      cleanup()
+      sessionStorage.clear()
+    }
+  })
   it('shows a question that comes up on the same page before it goes on', async () => {
     const checked = [{ ...visitor, answerChecks: { never: () => ({ code: 'oneWord' }) } }]
     const definition = { pages: [{ id: 'p', questions: [form.definition.pages[0]!.questions[0]!, { id: 'more', type: 'shortText', label: 'More', showWhen: { match: 'all', conditions: [{ question: 'w', operator: 'answered' }] } }] }] } as FormDefinition

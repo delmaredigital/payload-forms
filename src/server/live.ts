@@ -1,5 +1,5 @@
 import type { Payload, PayloadRequest } from 'payload'
-import { checksOf, missingTypes, outdated, type FormDefinition } from '../core/index.js'
+import { checksOf, misfits, missingTypes, outdated, type FormDefinition } from '../core/index.js'
 import { maxFileBytes } from './files.js'
 import type { FormsContext, LiveForm } from './options.js'
 
@@ -47,7 +47,10 @@ export async function findLive(context: FormsContext, payload: Payload, rawId: u
   const old = outdated(context.options.extensions ?? [], latest.definition, latest.extensions)
   if (old.length) payload.logger.error({ msg: `[payload-forms] form ${form.id} is closed, because what these extensions keep on it is from another version: ${old.join(', ')}` })
   if (missing.length) payload.logger.error({ msg: `[payload-forms] form ${form.id} is closed, because it uses question types this site doesn’t have: ${missing.join(', ')}` })
-  const closed = missing.length > 0 || old.length > 0 || Boolean(context.options.disabled) || form.acceptingResponses === false
+  // A type can have become stricter, or the site can have put its own in its place.
+  const wrong = misfits(latest.definition, context.types)
+  if (wrong.length) payload.logger.error({ msg: `[payload-forms] form ${form.id} is closed, because the settings of these questions are no longer valid: ${wrong.join(', ')}. Correct them in the builder and publish it again.` })
+  const closed = missing.length > 0 || old.length > 0 || wrong.length > 0 || Boolean(context.options.disabled) || form.acceptingResponses === false
     || Boolean(form.closesAt && Date.parse(form.closesAt) <= Date.now())
   return { form: { id: form.id, title: form.title }, latest, closed }
 }
