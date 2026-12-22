@@ -140,8 +140,11 @@ async function run(context: FormsContext, payload: Payload, { id, form: formId, 
   const locale = response.locale ?? undefined
   if (isEncrypted(response.answers)) throw new PlainError('The answers can’t be read with the current key.')
   const given = isRecord(response.answers) ? response.answers : {}
+  // Visitors get an email in their language, everyone else in the site's own. Databases don't keep the languages of a text in order.
+  const { localization } = payload.config
+  const emailLocale = (followUp.type === 'email' && 'question' in followUp.to ? locale : undefined) ?? (localization ? localization.defaultLocale : undefined)
   // An email needs only the answers it mentions. An action gets them all.
-  const used = followUp.type === 'email' ? answersIn(followUp) : 'all'
+  const used = followUp.type === 'email' ? answersIn(followUp, emailLocale) : 'all'
   const answers = used === 'all' ? given : Object.fromEntries(Object.entries(given).filter(([id]) => used.has(id)))
   const answered: FormDefinition = { pages: version.definition.pages.map((page) => ({ ...page, questions: page.questions.filter(({ id }) => Object.hasOwn(answers, id)) })) }
   const owners = new Set(answered.pages.flatMap(({ questions }) => questions.map(({ type }) => extensionOf(type))))
@@ -153,7 +156,7 @@ async function run(context: FormsContext, payload: Payload, { id, form: formId, 
   // Without its type, an answer can't be told from what it means inside the form, such as the id of a choice.
   const gone = missingTypes(answered, types)
   if (gone.length) throw new PlainError(`This site no longer has these question types: ${gone.join(', ')}.`)
-  const wrong = misfits(answered, types)
+  const wrong = misfits(answered, types, context.custom)
   if (wrong.length) throw new PlainError(`The settings of these questions are no longer valid: ${wrong.join(', ')}.`)
   const questions = readAnswers(version.definition, answers, types, locale).map((question) => (restricted.includes(question.id) ? { ...question, restricted: true as const } : question))
   // Kept for the caller, which must not write any of it into an error message.
@@ -165,7 +168,7 @@ async function run(context: FormsContext, payload: Payload, { id, form: formId, 
     const to = 'question' in followUp.to ? own(answers, followUp.to.question) : followUp.to.addresses
     if (typeof to !== 'string' && !Array.isArray(to)) throw new PlainError('There is no address to send this to.')
     const replyTo = followUp.replyTo && !restricted.includes(followUp.replyTo) && own(answers, followUp.replyTo)
-    const content = writeEmail(followUp, hideAnswers(version.definition, questions, restricted, locale), { locale: toVisitor ? locale : undefined, toVisitor })
+    const content = writeEmail(followUp, hideAnswers(version.definition, questions, restricted, locale), { locale: emailLocale, toVisitor })
     await payload.sendEmail({ to, ...content, ...(typeof replyTo === 'string' && { replyTo }), ...(options.followUps?.from && { from: options.followUps.from }) })
     return
   }

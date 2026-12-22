@@ -126,6 +126,8 @@ export interface FormsContext {
   options: FormsPluginOptions
   slugs: Record<keyof Slugs, CollectionSlug>
   types: QuestionTypes
+  /** The names of the types that the site and its extensions bring. Kept here, because Next.js can load our own twice. */
+  custom: ReadonlySet<string>
 }
 
 /** The live form as visitors get it. */

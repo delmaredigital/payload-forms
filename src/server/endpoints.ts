@@ -273,7 +273,7 @@ export function createEndpoints(context: FormsContext): Endpoint[] {
       overrideAccess: true, req,
     })
     const [version, next] = docs as unknown as VersionDoc[]
-    if (!version || !next || version.number !== number || missingTypes(version.definition, types).length || misfits(version.definition, types).length || outdated(options.extensions ?? [], version.definition, version.extensions).length) return
+    if (!version || !next || version.number !== number || missingTypes(version.definition, types).length || misfits(version.definition, types, context.custom).length || outdated(options.extensions ?? [], version.definition, version.extensions).length) return
     return Date.now() - Date.parse(next.createdAt) <= graceMinutes * 60_000 ? version : undefined
   }
 

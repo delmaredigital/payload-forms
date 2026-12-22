@@ -137,6 +137,22 @@ describe('settings that aren’t valid after an update', () => {
     const { docs: [after] } = await other.payload.find({ collection: 'form-versions', ...full } as never) as any
     expect(after.definition).toMatchObject({ versions: { crm: 1 }, pages: [{ questions: [{ settings: { count: 5 } }, {}] }] })
   })
+  it('leave past answers as they were, and close the form when the check itself fails', async () => {
+    const pick = (fails: boolean) => ({ ...row, name: 'pick', kind: 'choice' as const, settings: { choices: (value: unknown) => { if (fails) throw new Error('Never seen that'); return Array.isArray(value) && value.length ? undefined : 'needs one' } }, parse: (value: unknown) => ({ value: value as string }), format: (value: unknown, { choices }: { choices: { id: string; label: string }[] }) => choices.find(({ id }) => id === value)?.label ?? String(value) })
+    for (const fails of [false, true]) {
+      let broken = false
+      const type = pick(false)
+      const other = await createSite({ extensions: [{ name: 'rooms', version: 2, questionTypes: [{ ...type, settings: { choices: (value) => (broken && fails ? pick(true) : type).settings.choices(value) } }], migrate: { type: () => ({ choices: [] }) } }] })
+      const definition = { pages: [{ id: 'p', questions: [{ id: 'room', type: 'rooms/pick', label: 'Room', settings: { choices: [{ id: 'r01', label: 'Garden Room' }] } }] }] }
+      const { id } = await other.createForm({ definition })
+      await other.submit(id, { answers: { room: 'r01' } })
+      const { docs: [version] } = await other.payload.find({ collection: 'form-versions', ...full } as never) as any
+      if (!fails) await other.payload.db.updateOne({ collection: 'form-versions', id: version.id, data: { definition: { ...definition, versions: { rooms: 1 } } } } as never)
+      broken = true
+      expect((await other.request('GET', `/forms/${id}/live`)).status).toBe(410)
+      expect((await other.text(`/forms/${id}/export`, other.tokens.editor)).body).toContain('Garden Room')
+    }
+  })
   it('close the form too when only the type became stricter, and none at all are fine', async () => {
     const limit = vi.fn((value: unknown): string | undefined => ((value as number) <= 9 ? undefined : 'must be less'))
     const other = await createSite({ extensions: [crm], questionTypes: [{ ...row, name: 'crm/row', settings: { rows: limit } }] })

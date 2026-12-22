@@ -81,9 +81,10 @@ const textsOf = (text: unknown): string[] => (typeof text === 'string' ? [text] 
 /** The question ids a text puts answers in for. */
 export const placeholdersIn = (text: unknown): string[] => textsOf(text).flatMap((value) => [...value.matchAll(PLACEHOLDER)].map((match) => match[1]!)).filter((id) => id !== 'answers')
 
-/** The questions an email needs the answers to. */
-export const answersIn = ({ to, subject, message, replyTo }: EmailFollowUp): 'all' | Set<string> => {
-  if ([subject, message].flatMap(textsOf).some((text) => /\{\{\s*answers\s*\}\}/.test(text))) return 'all'
+/** The questions an email needs the answers to, in the language it is sent in. */
+export const answersIn = ({ to, replyTo, ...email }: EmailFollowUp, locale?: string): 'all' | Set<string> => {
+  const [subject, message] = [resolveText(email.subject, locale), resolveText(email.message, locale)]
+  if ([subject, message].some((text) => /\{\{\s*answers\s*\}\}/.test(text))) return 'all'
   return new Set([...placeholdersIn(subject), ...placeholdersIn(message), ...('question' in to ? [to.question] : []), ...(replyTo ? [replyTo] : [])])
 }
 

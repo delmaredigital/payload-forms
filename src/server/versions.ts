@@ -1,5 +1,5 @@
 import type { FieldHook, Payload } from 'payload'
-import { extensionOf, VERSIONS, type Question } from '../core/index.js'
+import { extensionOf, misfits, VERSIONS, type Question, type QuestionTypes } from '../core/index.js'
 import { isRecord, own } from '../core/util.js'
 import { PlainError } from './log.js'
 import type { ServerExtension } from './extensions.js'
@@ -12,6 +12,7 @@ import type { ServerExtension } from './extensions.js'
  */
 
 type Extensions = readonly ServerExtension[]
+type Known = { types: QuestionTypes; custom: ReadonlySet<string> }
 type Stamps = Record<string, number>
 /** Data without a number is from the time before numbers when it is read, and new when it is written. */
 type Missing = 'first' | 'current'
@@ -45,15 +46,17 @@ function bring(extensions: Extensions, stamps: Stamps, uses: (name: string) => b
 
 /**
  * Only brings the data up to date. Whether it is right is another question: a
- * draft may be half finished, and is checked when it is published. A published
- * version is checked by `findLive`.
+ * draft may be half finished, and is checked when it is published. With `known`
+ * it is a published version. Then settings that a migration got wrong are not
+ * used at all: past responses are read with them too.
  */
-export function upgradeDefinition(extensions: Extensions, value: unknown, missing: Missing, payload?: Payload): unknown {
+export function upgradeDefinition(extensions: Extensions, value: unknown, missing: Missing, payload?: Payload, known?: Known): unknown {
   if (!isRecord(value)) return value
   let definition = value
   const used = usedIn(value)
   const versions = bring(extensions, stampsOf(value.versions), (name) => used.has(name), missing, ({ name, migrate }, from) => {
     const next = structuredClone(definition)
+    const changed: Question[] = []
     for (const question of questionsIn(next)) {
       if (migrate?.question && isRecord(question.extensions) && Object.hasOwn(question.extensions, name)) {
         const kept = migrate.question(question.extensions[name], from, question)
@@ -66,7 +69,10 @@ export function upgradeDefinition(extensions: Extensions, value: unknown, missin
       // Forgetting to return them must not lose them.
       if (!isRecord(settings)) throw new Error(`"migrate.type" has to return the settings of "${question.type}".`)
       question.settings = settings
+      changed.push(question)
     }
+    const [wrong] = known ? misfits({ pages: [{ id: 'changed', questions: changed }] }, known.types, known.custom) : []
+    if (wrong) throw new Error(`the new settings are not valid: ${wrong}`)
     // Only when all of it worked.
     definition = next
   }, payload)
@@ -98,7 +104,7 @@ export function readSettings(extension: ServerExtension | undefined, kept: unkno
   return version < current && extension.migrate?.form ? extension.migrate.form(structuredClone(value), version) : value
 }
 
-export const upgradeHooks = (extensions: Extensions, upgrade: typeof upgradeDefinition): { beforeValidate: FieldHook[]; afterRead: FieldHook[] } => ({
+export const upgradeHooks = (extensions: Extensions, upgrade: typeof upgradeDefinition, known?: Known): { beforeValidate: FieldHook[]; afterRead: FieldHook[] } => ({
   beforeValidate: [({ value, req }) => upgrade(extensions, value, 'current', req.payload)],
-  afterRead: [({ value, req }) => upgrade(extensions, value, 'first', req.payload)],
+  afterRead: [({ value, req }) => upgrade(extensions, value, 'first', req.payload, known)],
 })

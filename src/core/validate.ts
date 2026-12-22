@@ -156,16 +156,22 @@ export const settingProblems = (type: QuestionType, settings: Record<string, unk
 
 /**
  * Questions whose settings their type can't work with, such as after an update of
- * an extension. Only for types that aren't ours: what was once published with a
- * built-in one keeps working.
+ * an extension. `custom` names the types that aren't built in. What was once
+ * published with a built-in one keeps working.
  */
-export const misfits = (definition: FormDefinition, types: QuestionTypes): string[] =>
+export const misfits = (definition: Pick<FormDefinition, 'pages'>, types: QuestionTypes, custom: ReadonlySet<string>): string[] =>
   definition.pages.flatMap(({ questions }) => questions.flatMap(({ id, type: name, settings }) => {
     const type = types.get(name)
-    if (!type || type === defaultQuestionTypes.get(name)) return []
+    if (!type || !custom.has(name)) return []
     const given = settings ?? {}
     const unknown = Object.keys(given).find((key) => !Object.hasOwn(type.settings ?? {}, key))
-    const problem = unknown ? `"${unknown}" is not known` : settingProblems(type, given)[0]?.join(' ') ?? type.checkSettings?.(given)
+    let problem: string | undefined
+    try {
+      problem = unknown ? `"${unknown}" is not known` : settingProblems(type, given)[0]?.join(' ') ?? type.checkSettings?.(given)
+    } catch (error) {
+      // It met something it didn't expect, which says enough.
+      problem = error instanceof Error ? error.message : 'can’t be checked'
+    }
     return problem ? [`${id} (${name}): ${problem}`] : []
   }))
 

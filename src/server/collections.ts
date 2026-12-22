@@ -35,7 +35,7 @@ export function createCollections(context: FormsContext): CollectionConfig[] {
 
   const encryption = encrypt ? encryptionHooks(encrypt) : undefined
   const upgrades = (upgrade: typeof upgradeDefinition) => (extensions.length ? { hooks: upgradeHooks(extensions, upgrade) } : {})
-  const readUpgrades = (upgrade: typeof upgradeDefinition) => (extensions.length ? { hooks: { afterRead: upgradeHooks(extensions, upgrade).afterRead } } : {})
+  const readUpgrades = (upgrade: typeof upgradeDefinition) => (extensions.length ? { hooks: { afterRead: upgradeHooks(extensions, upgrade, context).afterRead } } : {})
   const otherVersion = (names: string[]) => `What ${names.map((name) => `“${name}”`).join(', ')} keeps on this form is from another version of it, and can’t be used here. Ask your developer.`
 
   const forms: CollectionConfig = {
