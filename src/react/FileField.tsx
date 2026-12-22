@@ -13,7 +13,7 @@ const entriesOf = (value: unknown): Entry[] => (Array.isArray(value) ? value.fil
 const keyOf = (entry: Entry) => ('pending' in entry ? entry.pending : String(entry.id))
 const sizeText = (bytes: number, locale?: string) => {
   const [size, unit] = bytes < 1e6 ? [Math.max(bytes / 1e3, 1), 'kilobyte'] : [bytes / 1e6, 'megabyte']
-  return new Intl.NumberFormat(locale, { style: 'unit', unit, maximumFractionDigits: size < 10 && unit === 'megabyte' ? 1 : 0 }).format(size)
+  return new Intl.NumberFormat(locale, { style: 'unit', unit, maximumFractionDigits: size < 10 && unit === 'megabyte' ? 1 : 0 }).format(size).replace(' ', '\u00a0')
 }
 
 /** Files are sent as soon as they are chosen, so sending the form stays quick. */
