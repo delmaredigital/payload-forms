@@ -100,7 +100,7 @@ describe('actions', () => {
 
   it('gives choices as text', async () => {
     await send([action('custom', { inputs: { diet: 'diet' } } as never)])
-    expect(run.mock.calls[0]![0]).toMatchObject({ inputs: { diet: 'Other' }, delivery: { attempt: 1 }, response: { answers: { diet: 'other' } } })
+    expect(run.mock.calls[0]![0]).toMatchObject({ inputs: { diet: 'Other' }, sources: { diet: { id: 'diet', text: 'Other' } }, delivery: { attempt: 1 }, response: { answers: { diet: 'other' } } })
   })
 
   it.each([500, 302])('tries again after status %i, with the same id, and in the end gives up', async (status) => {

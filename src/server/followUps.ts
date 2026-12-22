@@ -146,12 +146,13 @@ async function run(context: FormsContext, payload: Payload, { id, form: formId, 
     return
   }
   if (!action) throw new PlainError('This site no longer offers this action.')
-  const inputs = Object.fromEntries((action.inputs ?? []).flatMap(({ name }) => {
+  const sources = Object.fromEntries((action.inputs ?? []).flatMap(({ name }) => {
     const source = questions.find((question) => question.id === own(followUp.inputs ?? {}, name))
-    return source ? [[name, plainValue(source, version.definition, locale)]] : []
+    return source ? [[name, source]] : []
   }))
+  const inputs = Object.fromEntries(Object.entries(sources).map(([name, source]) => [name, plainValue(source, version.definition, locale)]))
   return action.run({
-    payload, req, form: { id: form.id, title: form.title }, inputs, delivery: { id, attempt },
+    payload, req, form: { id: form.id, title: form.title }, inputs, sources, delivery: { id, attempt },
     response: { id: response.id, createdAt: response.createdAt, locale, answers, questions },
   })
 

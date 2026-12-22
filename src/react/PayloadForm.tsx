@@ -1,6 +1,6 @@
 'use client'
 
-import { useCallback, useEffect, useMemo, useRef, useState, type ComponentType, type FormEvent } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type ComponentType, type CSSProperties, type FormEvent } from 'react'
 import {
   createQuestionTypes, evaluateForm, fileEnding, getSteps, resolveText,
   type AnswerError, type Answers, type Evaluation, type FormDefinition, type QuestionType,
@@ -48,6 +48,11 @@ export interface PayloadFormProps {
   /** Set to false to load `@delmaredigital/payload-forms/styles.css` yourself. */
   styles?: boolean
   className?: string
+  /**
+   * Fits the form into your page. The form's colors and spacing are CSS variables, so they can follow
+   * your own, also in dark mode: `{ '--pf-bg': 'transparent', '--pf-text': 'var(--foreground)' }`.
+   */
+  style?: FormStyle
   /** Replaces sending. The builder uses it to test a form without storing anything. */
   send?: (body: SendBody) => Promise<SendResult>
   /** Replaces sending files. */
@@ -55,6 +60,10 @@ export interface PayloadFormProps {
   /** Told after every change, with what the visitor sees now. */
   onChange?: (values: Answers, evaluation: Evaluation) => void
 }
+
+export type FormStyle = CSSProperties & Partial<Record<
+  | '--pf-bg' | '--pf-text' | '--pf-muted' | '--pf-line' | '--pf-soft' | '--pf-field' | '--pf-accent' | '--pf-on-accent' | '--pf-mark' | '--pf-error'
+  | '--pf-heading-font' | '--pf-body-font' | '--pf-radius' | '--pf-button-radius' | '--pf-space-block' | '--pf-space-inline' | '--pf-width', string>>
 
 const newKey = () => Array.from(crypto.getRandomValues(new Uint8Array(16)), (byte) => byte.toString(16).padStart(2, '0')).join('')
 const SEND_ERRORS: Record<string, string> = {
@@ -80,7 +89,7 @@ export function PayloadForm(props: PayloadFormProps) {
 function LiveForm(props: PayloadFormProps) {
   const {
     form, locale, fallbackLocale, messages, questionTypes, components, fonts, serverURL = '', path = '/api/forms',
-    getToken, onSent, fullPage, remember = true, styles, className, send, upload, onChange,
+    getToken, onSent, fullPage, remember = true, styles, className, style, send, upload, onChange,
   } = props
   // Replaced when the form changes while someone is filling it in.
   const [updated, setUpdated] = useState<FormToShow>()
@@ -274,7 +283,7 @@ function LiveForm(props: PayloadFormProps) {
   }
 
   const read = (text: FormDefinition['submitLabel'], fallback: string) => resolveText(text, locale, fallbackLocale) || fallback
-  const frame = { design: definition.design, context, fonts, fullPage, styles, className, motion: focusNext.current === 'step' || undefined }
+  const frame = { design: definition.design, context, fonts, fullPage, styles, className, style, motion: focusNext.current === 'step' || undefined }
   const { welcome, confirmation = {} } = definition
 
   if (place === 'welcome' && welcome) {

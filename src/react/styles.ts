@@ -1,6 +1,7 @@
 /** The form's styles. `<PayloadForm>` adds them once per page; `styles={false}` leaves that to you. */
 export const formStyles = `
-.pf{container-type:inline-size;position:relative;isolation:isolate;overflow:hidden;background:var(--pf-bg);color:var(--pf-text);font-family:var(--pf-body-font);font-size:1.0625rem;line-height:1.5;text-align:start;-webkit-text-size-adjust:100%}
+.pf{container-type:inline-size;position:relative;isolation:isolate;overflow-wrap:break-word;background:var(--pf-bg);color:var(--pf-text);font-family:var(--pf-body-font);font-size:1.0625rem;line-height:1.5;text-align:start;-webkit-text-size-adjust:100%}
+.pf:has(.pf__picture){overflow:hidden}
 .pf *,.pf *::before,.pf *::after{box-sizing:border-box}
 .pf--full{min-height:100vh;min-height:100svh;display:grid}
 .pf__view{display:grid;grid-template-columns:minmax(0,1fr);min-height:inherit}
@@ -13,8 +14,8 @@ export const formStyles = `
 .pf__view[data-layout=background]:has(>.pf__picture){--pf-muted:var(--pf-text)}
 .pf__view[data-layout=background] .pf__picture{position:absolute;inset:0;z-index:-1}
 .pf__view[data-layout=background] .pf__picture::after{content:"";position:absolute;inset:0;background:var(--pf-bg);opacity:var(--pf-shade)}
-.pf__main{display:flex;flex-direction:column;min-width:0;padding:clamp(24px,5cqi,56px) clamp(20px,6cqi,72px)}
-.pf__column{width:100%;max-width:600px;margin:auto}
+.pf__main{display:flex;flex-direction:column;min-width:0;padding:var(--pf-space-block,clamp(24px,5cqi,56px)) var(--pf-space-inline,clamp(20px,6cqi,72px))}
+.pf__column{width:100%;max-width:var(--pf-width,600px);margin:auto}
 .pf--full .pf__main{min-height:100%}
 .pf__logo{display:block;width:auto;height:44px;max-width:220px;object-fit:contain;object-position:0 50%;margin-bottom:28px}
 [dir=rtl] .pf__logo{object-position:100% 50%}

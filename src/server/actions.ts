@@ -17,6 +17,8 @@ export interface ActionArgs {
    * their text, and a question without an answer is left out.
    */
   inputs: Record<string, unknown>
+  /** The question behind each of the `inputs`. Everything else in `response.questions` is what the editor added to the form. */
+  sources: Record<string, AnsweredQuestion>
   /** The id stays the same when a delivery is tried again, so a receiver can tell. */
   delivery: { id: number | string; attempt: number }
 }

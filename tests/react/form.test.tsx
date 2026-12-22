@@ -111,6 +111,14 @@ describe('PayloadForm', () => {
     expect(age.value).toBe('41.5')
   })
 
+  it('takes over the colors and spacing of the page it is in', async () => {
+    const { container } = render(<PayloadForm form={form} style={{ '--pf-bg': 'transparent', '--pf-text': 'var(--foreground)', '--pf-space-inline': '0px' }} />)
+    const { style } = container.querySelector<HTMLElement>('.pf')!
+    expect(['--pf-bg', '--pf-text', '--pf-space-inline'].map((name) => style.getPropertyValue(name))).toEqual(['transparent', 'var(--foreground)', '0px'])
+    // What the page doesn't set still comes from the form's own design.
+    expect(style.getPropertyValue('--pf-accent')).toMatch(/^#/)
+  })
+
   it('keeps answers of the same form number on another path apart', async () => {
     const { rerender } = render(<PayloadForm form={form} path="/a" />)
     await user.click(button('Begin'))

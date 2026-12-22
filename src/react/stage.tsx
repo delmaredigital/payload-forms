@@ -17,18 +17,19 @@ export interface FrameProps {
   motion?: boolean
   styles?: boolean
   className?: string
+  style?: CSSProperties
   children: ReactNode
 }
 
 /** The background, picture, logo and progress around whatever the form is showing. */
-export function Frame({ design = defaultDesign, look = {}, context, fonts, fullPage, progress, motion, styles = true, className, children }: FrameProps) {
+export function Frame({ design = defaultDesign, look = {}, context, fonts, fullPage, progress, motion, styles = true, className, style, children }: FrameProps) {
   const layout = look.image ? look.layout ?? 'plain' : 'plain'
   return (
     <>
       {styles && <style href="payload-forms" precedence="medium">{formStyles}</style>}
       <div
         className={['pf', fullPage && 'pf--full', className].filter(Boolean).join(' ')} data-display={design.display ?? 'page'} data-motion={motion}
-        style={{ ...lookVariables(design, fonts), '--pf-shade': (look.shade ?? DEFAULT_SHADE) / 100 } as CSSProperties}
+        style={{ ...lookVariables(design, fonts), '--pf-shade': (look.shade ?? DEFAULT_SHADE) / 100, ...style } as CSSProperties}
       >
         <div className="pf__view" data-layout={layout}>
           {look.image && layout !== 'plain' && <div className="pf__picture"><Picture image={look.image} context={context} /></div>}
