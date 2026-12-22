@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState, type ComponentType, type CSSProperties, type FormEvent } from 'react'
 import {
-  createQuestionTypes, evaluateForm, fileEnding, getSteps, resolveText,
+  createQuestionTypes, evaluateForm, fileEnding, getSteps, missingTypes, resolveText,
   type AnswerError, type Answers, type Evaluation, type FormDefinition, type QuestionType,
 } from '../core/index.js'
 import { withVisitorExtensions, type VisitorExtension } from './extensions.js'
@@ -86,6 +86,9 @@ type Place = 'welcome' | 'closed' | 'done' | number
 export function PayloadForm({ extensions, ...props }: PayloadFormProps) {
   const { form, serverURL = '', path = '/api/forms', questionTypes, components, fonts, messages } = props
   const added = useMemo(() => withVisitorExtensions(extensions, { questionTypes, components, fonts, messages }), [extensions, questionTypes, components, fonts, messages])
+  const missing = useMemo(() => missingTypes(form.definition, createQuestionTypes(added.questionTypes)).join(', '), [form.definition, added.questionTypes])
+  useEffect(() => { if (missing) console.error(`[payload-forms] This form can’t be shown, because these question types are missing: ${missing}. Pass them with \`questionTypes\` or \`extensions\`.`) }, [missing])
+  if (missing) return <p role="status">{createTexts(added.messages)('loadFailed')}</p>
   // Another form starts from the beginning: answers, step and errors belong to one form.
   return <LiveForm key={`${serverURL}${path}/${form.id}`} {...props} {...added} />
 }
@@ -126,6 +129,8 @@ function LiveForm(props: Omit<PayloadFormProps, 'extensions'>) {
     const response = await fetch(`${serverURL}${path}/${form.id}/live`, { cache: 'no-store' })
     if (!response.ok) return
     const next = (await response.json()) as FormToShow
+    // Someone published a kind of question this page, loaded before, knows nothing about.
+    if (missingTypes(next.definition, types).length) return
     setUpdated(next)
     return next
   }

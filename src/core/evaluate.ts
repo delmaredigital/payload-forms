@@ -52,6 +52,10 @@ export interface Evaluation {
   errors: Record<string, AnswerError>
 }
 
+/** Question types a form uses that this site doesn't have, for example because an extension was removed. */
+export const missingTypes = (definition: FormDefinition, types: QuestionTypes): string[] =>
+  [...new Set(definition.pages.flatMap(({ questions }) => questions.map(({ type }) => type)))].filter((type) => !types.has(type))
+
 /**
  * Works out what a visitor sees and checks their answers, in one pass from top
  * to bottom. The browser and the server run this same function. Expects a

@@ -12,6 +12,7 @@ A form builder for [Payload CMS](https://payloadcms.com): build good-looking for
 - **File uploads** that only your team can open
 - **Published versions:** every response stays tied to the form the visitor saw
 - **React component and Puck block** to show forms
+- **Extensions** that add question types, actions, settings and panels as one package
 
 This is a separate plugin from Payload's own `@payloadcms/plugin-form-builder`. If both are installed, rename a collection with the `slugs` option, because both use `forms`. `fromFormBuilder` converts its forms.
 

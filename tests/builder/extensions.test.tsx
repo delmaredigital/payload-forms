@@ -126,6 +126,12 @@ describe('extensions in the admin panel', () => {
 describe('extensions in the visitor’s form', () => {
   const form = { id: 1, version: 1, definition: { pages: [{ id: 'p', questions: [{ id: 'w', type: 'word', label: 'Word' }] }] } }
   const show = (props: object, wrap: (form: ReactNode) => ReactNode = (form) => form) => render(wrap(<PayloadForm form={form} send={async () => ({ ok: true })} {...props} />))
+  it('says so when the page forgot an extension, and leaves the rest of the page alone', () => {
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {})
+    show({})
+    expect(screen.getByRole('status')).toBeTruthy()
+    expect(error).toHaveBeenCalledWith(expect.stringContaining('missing: word'))
+  })
   it('brings types, controls and words, and the site’s own win', async () => {
     show({ extensions: [visitor] })
     await user.type(screen.getByRole('textbox', { name: /Word/ }), 'two words')

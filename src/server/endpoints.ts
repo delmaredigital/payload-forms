@@ -1,5 +1,5 @@
 import { commitTransaction, headersWithCors, initTransaction, killTransaction, type Endpoint, type Payload, type PayloadRequest, type Where } from 'payload'
-import { checkFile, evaluateForm, extensionData, fileType, readAnswers, type AnswerError, type FileSettings } from '../core/index.js'
+import { checkFile, evaluateForm, extensionData, fileType, missingTypes, readAnswers, type AnswerError, type FileSettings } from '../core/index.js'
 import { isRecord } from '../core/util.js'
 import { findLive, toId, type FormLookup, type VersionDoc } from './live.js'
 import type { FormsContext, LiveForm, VerifyArgs } from './options.js'
@@ -255,7 +255,7 @@ export function createEndpoints(context: FormsContext): Endpoint[] {
       overrideAccess: true, req,
     })
     const [version, next] = docs as unknown as VersionDoc[]
-    if (!version || !next || version.number !== number) return
+    if (!version || !next || version.number !== number || missingTypes(version.definition, types).length) return
     return Date.now() - Date.parse(next.createdAt) <= graceMinutes * 60_000 ? version : undefined
   }
 

@@ -2,6 +2,8 @@
 import { after } from 'next/server.js'
 import { createRecord, formsPlugin, webhook, fromFormBuilder, getFormsInPage, runFormTasks, type QuestionType } from '../../src/index.js'
 import { FormBuilder } from '../../src/admin/index.js'
+import type { ExtensionCheck, ServerExtension } from '../../src/index.js'
+import { createAdminExtension, TextRow, type FormPanelProps } from '../../src/extend/index.js'
 import type { Theme } from '../../src/templates/index.js'
 import { PayloadForm, FormLoader, type FieldProps, type FormToShow } from '../../src/react/index.js'
 import { createFormBlock, FormsProvider } from '../../src/puck/index.js'
@@ -42,3 +44,26 @@ export async function c(data: unknown) {
   return <FormsProvider forms={await getFormsInPage(payload, data, { block: 'ContactForm' })}>{notes}</FormsProvider>
 }
 export const config = { components: { Form: createFormBlock() } }
+
+interface Settings { list?: string }
+declare const addToList: (list: string, email: unknown, options: { idempotencyKey: string | number }) => Promise<void>
+const check: ExtensionCheck<Settings> = ({ definition, settings }) => {
+  const asks = definition.pages.some((page) => page.questions.some(({ type }) => type === 'email'))
+  return settings?.list && !asks ? [{ message: 'The newsletter needs a question that asks for an email.' }] : []
+}
+export const newsletter: ServerExtension<Settings> = {
+  name: 'newsletter', admin: '/forms/newsletter/admin#NewsletterAdmin', check,
+  actions: [{
+    name: 'subscribe', label: 'Add to the newsletter', hidden: true, inputs: [{ name: 'email', label: 'Email', required: true, types: ['email'] }],
+    run: async ({ inputs, settings, delivery }) => { await addToList(settings.list, inputs.email, { idempotencyKey: delivery.id }) },
+  }],
+  followUps: ({ definition, settings }) => {
+    const email = definition.pages.flatMap((page) => page.questions).find(({ type }) => type === 'email')
+    if (!settings?.list || !email) return []
+    return [{ id: 'subscribe', type: 'action', action: 'subscribe', inputs: { email: email.id }, when: { match: 'all', conditions: [{ question: email.id, operator: 'answered' }] } }]
+  },
+}
+const FormPanel = ({ value, onChange }: FormPanelProps<Settings>) => <TextRow label="List" value={value?.list ?? ''} onChange={(list) => onChange(list ? { list } : undefined)} />
+export const NewsletterAdmin = createAdminExtension({ name: 'newsletter', label: 'Newsletter', check, panels: { form: FormPanel } })
+const extensions = [{ name: 'seats', questionTypes: [seatRow], components: { seatRow: SeatRow }, messages: { noSuchRow: 'We don’t have that row.' } }]
+export const d = <PayloadForm form={form} extensions={extensions} />

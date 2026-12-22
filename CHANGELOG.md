@@ -10,4 +10,5 @@
 - Follow-ups: emails, signed webhooks and new records, with retries and a log.
 - A responses inbox with search, status, notes, CSV export, automatic deletion and optional encryption.
 - File questions, with checked content and private storage, when `uploads` is on.
+- Extensions: one package that adds question types, actions, automatic follow-ups, checks, and panels in the builder and the inbox.
 - `fromFormBuilder`, to move forms from `@payloadcms/plugin-form-builder`.

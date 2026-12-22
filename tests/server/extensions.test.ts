@@ -102,6 +102,18 @@ describe('an extension at work', () => {
     await expect(site.createForm({ definition: asking({ gone: 'x'.repeat(20_000) }) })).rejects.toThrow()
   })
 
+  it('closes a form when a question type is gone, instead of breaking it', async () => {
+    const form = await site.createForm()
+    const [version] = await versions(form.id)
+    const gone: FormDefinition = { pages: [{ id: 'p', questions: [{ id: 'g', type: 'gone', label: 'Gone' }] }] }
+    await site.payload.update({ collection: 'form-versions' as never, id: version.id, data: { definition: gone } as never, overrideAccess: true })
+    expect((await site.request('GET', `/forms/${form.id}/live`)).status).toBe(410)
+    expect((await site.submit(form.id, { answers: { g: 'x' } })).status).toBe(410)
+    // The version before a fix can't be answered either.
+    await site.payload.update({ collection: 'forms' as never, id: form.id, data: { definition: relabeled('Again'), _status: 'published' } as never, overrideAccess: true })
+    expect(await site.submit(form.id, { version: 1, answers: { g: 'x' } })).toMatchObject({ status: 409, body: { error: 'formChanged' } })
+  })
+
   it('adds its question types', async () => {
     const form = await site.createForm({ definition: { pages: [{ id: 'p', questions: [{ id: 'w', type: 'word', label: 'One word' }] }] } })
     expect((await site.submit(form.id, { answers: { w: 'two words' } })).body.answers).toEqual({ w: { code: 'oneWord' } })

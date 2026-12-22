@@ -1,5 +1,5 @@
 import type { Payload, PayloadRequest } from 'payload'
-import type { FormDefinition } from '../core/index.js'
+import { missingTypes, type FormDefinition } from '../core/index.js'
 import type { FormsContext } from './options.js'
 
 export interface VersionDoc {
@@ -40,7 +40,10 @@ export async function findLive(context: FormsContext, payload: Payload, rawId: u
   if (form?._status !== 'published') return
   const latest = await latestVersion(context, payload, form.id, req)
   if (!latest) return
-  const closed = Boolean(context.options.disabled) || form.acceptingResponses === false
+  // Nobody can answer such a question or check its answer. Better closed than broken.
+  const missing = missingTypes(latest.definition, context.types)
+  if (missing.length) payload.logger.error({ msg: `[payload-forms] form ${form.id} is closed, because it uses question types this site doesn’t have: ${missing.join(', ')}` })
+  const closed = missing.length > 0 || Boolean(context.options.disabled) || form.acceptingResponses === false
     || Boolean(form.closesAt && Date.parse(form.closesAt) <= Date.now())
   return { form: { id: form.id, title: form.title }, latest, closed }
 }
