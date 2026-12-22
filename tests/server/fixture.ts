@@ -33,6 +33,9 @@ async function database() {
   return postgresAdapter({ pool: { connectionString: `${server}/${name}` } })
 }
 
+// Payload creates tables once per schema and process. Each site here has its own database.
+process.env.PAYLOAD_FORCE_DRIZZLE_PUSH = 'true'
+
 let count = 0
 export interface Site {
   payload: Payload

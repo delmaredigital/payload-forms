@@ -147,11 +147,24 @@ describe('sending a response', () => {
 
   it('limits each visitor per form', async () => {
     const { id } = await site.createForm()
-    const from = (ip: string) => site.submit(id, good, { 'x-forwarded-for': `${ip}, 10.0.0.1` })
+    let fake = 0
+    // The visitor can put anything first. The proxy adds the real address last.
+    const from = (ip: string, form: unknown = id) => site.submit(form, good, { 'x-forwarded-for': `198.51.100.${++fake}, ${ip}` })
     const statuses = []
     for (let i = 0; i < 4; i++) statuses.push((await from('203.0.113.7')).status)
     expect(statuses).toEqual([200, 200, 200, 429])
     expect((await from('203.0.113.8')).status).toBe(200)
+    // Another spelling of the same id is not another form.
+    expect((await from('203.0.113.7', `0${id}`)).status).toBe(404)
+  })
+
+  it('looks past more than one proxy when told to', async () => {
+    const behindTwo = await createSite({ submissions: { rateLimit: { max: 1, proxies: 2 } } })
+    const { id } = await behindTwo.createForm()
+    const from = (chain: string) => behindTwo.submit(id, good, { 'x-forwarded-for': chain })
+    expect((await from('fake, 203.0.113.7, 10.0.0.1')).status).toBe(200)
+    expect((await from('other, 203.0.113.7, 10.0.0.1')).status).toBe(429)
+    expect((await from('203.0.113.8, 10.0.0.1')).status).toBe(200)
   })
 
   it('refuses requests it cannot read', async () => {

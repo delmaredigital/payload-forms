@@ -1,7 +1,7 @@
 import { headersWithCors, type Endpoint, type PayloadRequest } from 'payload'
 import { evaluateForm, type AnswerError } from '../core/index.js'
 import { isRecord } from '../core/util.js'
-import { findLive, type VersionDoc } from './live.js'
+import { findLive, toId, type VersionDoc } from './live.js'
 import type { FormsContext, LiveForm } from './options.js'
 import { createMemoryStore } from './rateLimit.js'
 
@@ -22,7 +22,7 @@ export function createEndpoints(context: FormsContext): Endpoint[] {
   const { options, slugs, types } = context
   const { verify, graceMinutes = 60, maxBodyBytes = 262_144 } = options.submissions ?? {}
   const limit = options.submissions?.rateLimit === false ? undefined : {
-    max: 30, windowSeconds: 600, store: createMemoryStore(), visitor: defaultVisitor, ...options.submissions?.rateLimit,
+    max: 30, windowSeconds: 600, store: createMemoryStore(), visitor: visitorAddress(options.submissions?.rateLimit?.proxies ?? 1), ...options.submissions?.rateLimit,
   }
   const mayRespond = options.access?.respond ?? (() => true)
 
@@ -50,7 +50,9 @@ export function createEndpoints(context: FormsContext): Endpoint[] {
       // Browsers ask permission before another site may send JSON, so this also stops plain cross-site form posts.
       if (!/^application\/json\b/i.test(req.headers.get('content-type') ?? '')) return refuse(req, 'badRequest')
 
-      const id = String(req.routeParams?.id)
+      // One spelling per form, so "1" and "01" can't be counted separately.
+      const id = toId(context, payload, req.routeParams?.id)
+      if (id === undefined) return refuse(req, 'notFound')
       const visitor = limit?.visitor(req)
       if (limit && visitor && (await limit.store.hit(`${id}:${visitor}`, limit.windowSeconds * 1000)) > limit.max) {
         return refuse(req, 'tooManyRequests')
@@ -132,8 +134,14 @@ export function createEndpoints(context: FormsContext): Endpoint[] {
   return [read, submit]
 }
 
-function defaultVisitor(req: PayloadRequest): string | undefined {
-  return req.headers.get('x-forwarded-for')?.split(',')[0]?.trim() || req.headers.get('x-real-ip')?.trim() || undefined
+/**
+ * The visitor's address. Each proxy adds the address it was called from to the
+ * end of `x-forwarded-for`, so only the last entries can be trusted: anything
+ * before them may be made up by the visitor.
+ */
+const visitorAddress = (proxies: number) => (req: PayloadRequest): string | undefined => {
+  const forwarded = req.headers.get('x-forwarded-for')?.split(',').map((address) => address.trim()).filter(Boolean)
+  return forwarded?.length ? forwarded[Math.max(forwarded.length - proxies, 0)] : req.headers.get('x-real-ip')?.trim() || undefined
 }
 
 const toLocale = (value: unknown) =>

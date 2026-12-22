@@ -33,7 +33,13 @@ export interface FormsPluginOptions {
       windowSeconds?: number
       /** Default: memory, counted separately by each server process. */
       store?: RateLimitStore
-      /** Who to count. Default: the first address in `x-forwarded-for`, then `x-real-ip`. */
+      /**
+       * How many proxies of your own stand in front of the server. Default: 1.
+       * It picks the entry of `x-forwarded-for`, counted from the end, that a
+       * visitor cannot fake.
+       */
+      proxies?: number
+      /** Who to count, instead of the address. Without a value, no limit applies. */
       visitor?: (req: PayloadRequest) => string | undefined
     }
     /** How long a form that was open before a change was published can still be sent. Default: 60. */

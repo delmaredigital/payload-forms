@@ -41,11 +41,11 @@ export async function findLive(context: FormsContext, payload: Payload, rawId: u
   return { form: { id: form.id, title: form.title }, latest, closed }
 }
 
-/** An id from a URL, in the form the database expects. */
-function toId({ slugs }: FormsContext, payload: Payload, raw: unknown): number | string | undefined {
+/** An id from a URL, in the one form the database uses, or undefined when it can't be an id. */
+export function toId({ slugs }: FormsContext, payload: Payload, raw: unknown): number | string | undefined {
   const type = payload.collections[slugs.forms]?.customIDType ?? payload.db.defaultIDType
   if (type === 'number') {
-    const id = typeof raw === 'number' ? raw : typeof raw === 'string' && /^\d{1,10}$/.test(raw) ? Number(raw) : NaN
+    const id = typeof raw === 'number' ? raw : typeof raw === 'string' && /^[1-9]\d{0,9}$/.test(raw) ? Number(raw) : NaN
     return Number.isSafeInteger(id) && id > 0 && id <= 2_147_483_647 ? id : undefined
   }
   return typeof raw === 'string' && /^[\w-]{1,64}$/.test(raw) ? raw : undefined
