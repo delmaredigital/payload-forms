@@ -1,3 +1,5 @@
+import type { Confirmation, FormDesign, FormScreen, PageLook } from './design.js'
+
 /**
  * The saved shape of a form. It is plain JSON, and all of it is sent to
  * visitors, so nothing private belongs in it.
@@ -38,15 +40,19 @@ export interface Question {
   label: LocalizedText
   help?: LocalizedText
   required?: boolean
+  /** `half` puts two short questions side by side where there is room. */
+  width?: 'full' | 'half'
   /** Without a rule, the question is always shown. */
   showWhen?: Rule
   /** Options that belong to the question type, such as `choices` or `max`. */
   settings?: Record<string, unknown>
 }
 
-export interface Page {
+export interface Page extends PageLook {
   id: string
   title?: LocalizedText
+  /** A line or two under the title. */
+  description?: LocalizedText
   showWhen?: Rule
   questions: Question[]
 }
@@ -54,7 +60,11 @@ export interface Page {
 export interface FormDefinition {
   pages: Page[]
   submitLabel?: LocalizedText
-  confirmation?: { title?: LocalizedText; message?: LocalizedText }
+  /** Shown before the first page. */
+  welcome?: FormScreen
+  confirmation?: Confirmation
+  /** Without it, the form takes plain colors and the site's own fonts. */
+  design?: FormDesign
 }
 
 /** Decides which rule operators a question offers. `none` takes no answer. */

@@ -1,3 +1,4 @@
+import { checkImage, videoSource } from './design.js'
 import type { AnswerError, Choice, LocalizedText, ParsedAnswer, QuestionType, QuestionTypes } from './types.js'
 import { isId, isRecord, isStorable, own, resolveText } from './util.js'
 
@@ -23,6 +24,8 @@ const wholeNumber = (min: number, max: number) => (value: unknown) =>
     ? undefined : `must be a whole number from ${min} to ${max}`
 const finite = (value: unknown) => (typeof value === 'number' && Number.isFinite(value) ? undefined : 'must be a number')
 const boolean = (value: unknown) => (typeof value === 'boolean' ? undefined : 'must be true or false')
+const oneOf = (...options: string[]) => (value: unknown) => (options.includes(value as string) ? undefined : `must be ${options.join(' or ')}`)
+const shortLabel = (value: unknown) => checkText(value, 60, { optional: true })
 const ordered = (low: string, high: string) => (settings: Record<string, any>) =>
   settings[low] !== undefined && settings[high] !== undefined && settings[low] > settings[high]
     ? `${low} is above ${high}` : undefined
@@ -114,6 +117,14 @@ export const builtInTypes: readonly QuestionType[] = [
     },
   },
   {
+    // Stars or numbers in a row, always starting at 1.
+    name: 'rating', kind: 'number',
+    settings: { max: wholeNumber(3, 10), look: oneOf('stars', 'numbers'), lowLabel: shortLabel, highLabel: shortLabel },
+    parse: (value, { max = 5 }) =>
+      Number.isInteger(value) && (value as number) >= 1 && (value as number) <= max ? { value: value as number } : fail('notAChoice'),
+    format: (value, { max = 5 }) => `${value} of ${max}`,
+  },
+  {
     name: 'date', kind: 'date',
     settings: { min: dateSetting, max: dateSetting },
     checkSettings: ordered('min', 'max'),
@@ -166,8 +177,11 @@ export const builtInTypes: readonly QuestionType[] = [
     },
     format: (value: Address) => [value.line1, value.line2, [value.postalCode, value.city].filter(Boolean).join(' '), value.region, value.country].filter(Boolean).join(', '),
   },
-  // A heading or a paragraph between questions.
-  { name: 'statement', kind: 'none', parse: () => fail('invalid') },
+  // A heading or a paragraph between questions. The label is the heading, the help text goes under it.
+  { name: 'statement', kind: 'none', settings: { size: oneOf('small', 'medium', 'large'), align: oneOf('start', 'center') }, parse: () => fail('invalid') },
+  // For pictures and videos, the label describes them to people who can't see them.
+  { name: 'image', kind: 'none', settings: { image: (value) => checkImage(value, () => undefined) }, checkSettings: ({ image }) => (image ? undefined : 'Choose a picture'), parse: () => fail('invalid') },
+  { name: 'video', kind: 'none', settings: { url: (value) => (videoSource(value) ? undefined : 'must be a YouTube or Vimeo address, or an .mp4 or .webm file') }, checkSettings: ({ url }) => (url ? undefined : 'Add the address of the video'), parse: () => fail('invalid') },
 ]
 
 /** The built-in question types plus a site's own. A type of the same name replaces the built-in one. */

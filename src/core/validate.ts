@@ -1,3 +1,4 @@
+import { checkDesign, checkLook, isSafeUrl } from './design.js'
 import { OPERATORS } from './evaluate.js'
 import { checkText, defaultQuestionTypes, LIMITS } from './questionTypes.js'
 import type { Choice, Question, QuestionType, QuestionTypes } from './types.js'
@@ -11,6 +12,7 @@ export interface DefinitionIssue {
   message: string
 }
 
+const LOOK = ['layout', 'image', 'shade']
 const NO_VALUE = new Set(['answered', 'notAnswered', 'isChecked', 'isNotChecked'])
 const LIST_VALUE = new Set(['isAnyOf', 'includesAny'])
 
@@ -66,16 +68,28 @@ export function validateDefinition(input: unknown, types: QuestionTypes = defaul
     report(['pages'], 'The form has no pages.')
     return issues
   }
-  known(input, ['pages', 'submitLabel', 'confirmation'], [])
-  text(input.submitLabel, LIMITS.label, ['submitLabel'], 'The button label', true)
-  if (input.confirmation !== undefined) {
-    if (!isRecord(input.confirmation)) report(['confirmation'], 'The confirmation is not valid.')
-    else {
-      known(input.confirmation, ['title', 'message'], ['confirmation'])
-      text(input.confirmation.title, LIMITS.label, ['confirmation', 'title'], 'The confirmation title', true)
-      text(input.confirmation.message, LIMITS.help, ['confirmation', 'message'], 'The confirmation message', true)
-    }
+  known(input, ['pages', 'submitLabel', 'welcome', 'confirmation', 'design'], [])
+  const checkAlt = (alt: unknown) => checkText(alt, LIMITS.label, { optional: true })
+  const look = (value: Record<string, unknown>, path: Path, id?: unknown) => {
+    for (const [key, message] of checkLook(value, checkAlt)) report([...path, key], message, id)
   }
+  const screen = (key: 'welcome' | 'confirmation', name: string, extra: string[] = []) => {
+    const value = input[key]
+    if (value === undefined) return
+    if (!isRecord(value)) return report([key], `The ${name} is not valid.`, key)
+    known(value, ['title', 'message', 'button', ...LOOK, ...extra], [key], key)
+    text(value.title, LIMITS.label, [key, 'title'], `The title of the ${name}`, true, key)
+    text(value.message, LIMITS.help, [key, 'message'], `The text of the ${name}`, true, key)
+    text(value.button, LIMITS.label, [key, 'button'], `The button of the ${name}`, true, key)
+    look(value, [key], key)
+  }
+  screen('welcome', 'welcome page')
+  screen('confirmation', 'thank-you page', ['url'])
+  if (isRecord(input.confirmation) && input.confirmation.url !== undefined && !isSafeUrl(input.confirmation.url)) {
+    report(['confirmation', 'url'], 'The link on the thank-you page must start with https:// or /.', 'confirmation')
+  }
+  if (input.design !== undefined) for (const [key, message] of checkDesign(input.design, checkAlt)) report(['design', ...(key ? [key] : [])], message, 'design')
+  text(input.submitLabel, LIMITS.label, ['submitLabel'], 'The button label', true)
   if (input.pages.length > LIMITS.pages) report(['pages'], `A form can have up to ${LIMITS.pages} pages.`)
 
   let count = 0
@@ -83,9 +97,11 @@ export function validateDefinition(input: unknown, types: QuestionTypes = defaul
   input.pages.forEach((page: unknown, pageIndex) => {
     const path: Path = ['pages', pageIndex]
     if (!isRecord(page) || !Array.isArray(page.questions)) return report(path, 'The page is not valid.')
-    known(page, ['id', 'title', 'showWhen', 'questions'], path, page.id)
+    known(page, ['id', 'title', 'description', 'showWhen', 'questions', ...LOOK], path, page.id)
     claim(page.id, path, 'A page')
     text(page.title, LIMITS.label, [...path, 'title'], 'The page title', true, page.id)
+    text(page.description, LIMITS.help, [...path, 'description'], 'The page text', true, page.id)
+    look(page, path, page.id)
     rule(page.showWhen, [...path, 'showWhen'], page.id)
 
     page.questions.forEach((question: unknown, index) => {
@@ -93,11 +109,12 @@ export function validateDefinition(input: unknown, types: QuestionTypes = defaul
       count++
       if (!isRecord(question)) return report(at, 'The question is not valid.')
       const { id } = question
-      known(question, ['id', 'type', 'label', 'help', 'required', 'showWhen', 'settings'] satisfies (keyof Question)[], at, id)
+      known(question, ['id', 'type', 'label', 'help', 'required', 'width', 'showWhen', 'settings'] satisfies (keyof Question)[], at, id)
       claim(id, at, 'A question')
       text(question.label, LIMITS.label, [...at, 'label'], 'The label', false, id)
       text(question.help, LIMITS.help, [...at, 'help'], 'The help text', true, id)
       if (question.required !== undefined && typeof question.required !== 'boolean') report([...at, 'required'], 'Required must be on or off.', id)
+      if (question.width !== undefined && question.width !== 'full' && question.width !== 'half') report([...at, 'width'], 'The width must be full or half.', id)
       rule(question.showWhen, [...at, 'showWhen'], id)
 
       const type = typeof question.type === 'string' ? types.get(question.type) : undefined
