@@ -139,8 +139,10 @@ function Edit({ doc, request, settings, extensions, artBase, readOnly, hasPublis
   /* The media library */
   const collections = useMemo(() => {
     const uploads = config.collections.filter(({ upload }) => upload).map(({ slug }) => slug as string)
+      // What visitors sent is private, and nothing for a public form.
+      .filter((slug) => slug !== settings.slugs?.files)
     return settings.media ? uploads.filter((slug) => settings.media!.includes(slug)) : uploads
-  }, [config.collections, settings.media])
+  }, [config.collections, settings.media, settings.slugs])
   const [ListDrawer, , { openDrawer, closeDrawer }] = useListDrawer({ collectionSlugs: collections as never })
   const picked = useRef<((image: FormImage) => void) | undefined>(undefined)
   const openLibrary = useCallback((onPick: (image: FormImage) => void) => { picked.current = onPick; openDrawer() }, [openDrawer])
