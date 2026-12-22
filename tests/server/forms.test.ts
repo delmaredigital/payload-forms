@@ -1,6 +1,6 @@
 import * as payloadModule from 'payload'
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
-import { getLiveForm, type FormsPluginOptions } from '../../src/index.js'
+import { formsPlugin, getLiveForm, type FormsPluginOptions } from '../../src/index.js'
 import { createSite, definition, key, relabeled, type Site } from './fixture.js'
 
 let site: Site
@@ -165,6 +165,10 @@ describe('sending a response', () => {
     expect((await from('fake, 203.0.113.7, 10.0.0.1')).status).toBe(200)
     expect((await from('other, 203.0.113.7, 10.0.0.1')).status).toBe(429)
     expect((await from('203.0.113.8, 10.0.0.1')).status).toBe(200)
+  })
+
+  it.each([0, -1, 1.5, NaN])('refuses to start with %s proxies, which would switch the limit off', (proxies) => {
+    expect(() => formsPlugin({ submissions: { rateLimit: { proxies } } })({} as never)).toThrow('must be 1 or more')
   })
 
   it('refuses requests it cannot read', async () => {

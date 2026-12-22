@@ -139,9 +139,14 @@ export function createEndpoints(context: FormsContext): Endpoint[] {
  * end of `x-forwarded-for`, so only the last entries can be trusted: anything
  * before them may be made up by the visitor.
  */
-const visitorAddress = (proxies: number) => (req: PayloadRequest): string | undefined => {
-  const forwarded = req.headers.get('x-forwarded-for')?.split(',').map((address) => address.trim()).filter(Boolean)
-  return forwarded?.length ? forwarded[Math.max(forwarded.length - proxies, 0)] : req.headers.get('x-real-ip')?.trim() || undefined
+function visitorAddress(proxies: number) {
+  if (!Number.isInteger(proxies) || proxies < 1) {
+    throw new Error('[payload-forms] `submissions.rateLimit.proxies` must be 1 or more. If no proxy stands in front of your server, set `submissions.rateLimit.visitor` instead.')
+  }
+  return (req: PayloadRequest): string | undefined => {
+    const forwarded = req.headers.get('x-forwarded-for')?.split(',').map((address) => address.trim()).filter(Boolean)
+    return forwarded?.length ? forwarded[Math.max(forwarded.length - proxies, 0)] : req.headers.get('x-real-ip')?.trim() || undefined
+  }
 }
 
 const toLocale = (value: unknown) =>
