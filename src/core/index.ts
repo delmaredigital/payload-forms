@@ -11,6 +11,6 @@ export {
 export { checkFile, FILE_KINDS, fileEnding, fileEndings, fileType, isUploading, MAX_FILES, type FileAnswer, type FileKind, type FileSettings } from './files.js'
 export { getSteps, type Step } from './steps.js'
 export {
-  answerText, isEmail, placeholdersIn, readAnswers, ruleHolds, validateFollowUps, writeEmail,
-  type ActionFollowUp, type ActionInfo, type AnsweredQuestion, type EmailFollowUp, type FollowUp, type FollowUpIssue,
+  answerText, fitsInput, isEmail, placeholdersIn, readAnswers, ruleHolds, validateFollowUps, writeEmail,
+  type ActionFollowUp, type ActionInfo, type ActionInput, type AnsweredQuestion, type EmailFollowUp, type FollowUp, type FollowUpIssue,
 } from './followUps.js'

@@ -38,8 +38,18 @@ export interface ActionInfo {
   name: string
   label: string
   description?: string
-  inputs?: { name: string; label: string; required?: boolean }[]
+  inputs?: ActionInput[]
 }
+export interface ActionInput {
+  name: string
+  label: string
+  /** Editors have to connect a question that every visitor answers. */
+  required?: boolean
+  /** The question types that fit, such as `['date']`. Default: every type. */
+  types?: string[]
+}
+/** Whether a question can fill an input. */
+export const fitsInput = ({ types }: ActionInput, question: Question): boolean => !types || types.includes(question.type)
 export interface FollowUpIssue { id?: string; message: string }
 
 const PLACEHOLDER = /\{\{\s*([A-Za-z0-9_-]+)\s*\}\}/g
@@ -59,6 +69,10 @@ export function validateFollowUps(input: unknown, definition: FormDefinition, ty
   const issues: FollowUpIssue[] = []
   const questions = new Map(definition.pages.flatMap((page) => page.questions.map((question) => [question.id, question] as const)))
   const asked = (id: unknown) => { const question = typeof id === 'string' ? questions.get(id) : undefined; return question && types.get(question.type)?.kind !== 'none' ? question : undefined }
+  const alwaysAnswered = (question: Question, when: unknown) =>
+    (question.required && !question.showWhen && !definition.pages.some((page) => page.showWhen && page.questions.includes(question)))
+    || (isRecord(when) && Array.isArray(when.conditions) && (when.match === 'all' || when.conditions.length === 1)
+      && when.conditions.some((condition) => isRecord(condition) && condition.question === question.id && condition.operator === 'answered'))
   const ids = new Set<string>()
   input.forEach((followUp, index) => {
     const at = `Follow-up ${index + 1}`
@@ -83,9 +97,14 @@ export function validateFollowUps(input: unknown, definition: FormDefinition, ty
       const action = actions.find(({ name }) => name === followUp.action)
       if (!action) return void add('this site no longer offers this action.')
       const inputs = isRecord(followUp.inputs) ? followUp.inputs : {}
-      for (const { name, label, required } of action.inputs ?? []) {
+      for (const input of action.inputs ?? []) {
+        const { name, label, required } = input
         const source = own(inputs, name)
-        if (source === undefined ? required : !asked(source)) add(`choose the question for “${label}”.`)
+        const question = asked(source)
+        if (source === undefined ? required : !question) add(`choose the question for “${label}”.`)
+        else if (question && !fitsInput(input, question)) add(`“${label}” needs another kind of question.`)
+        // Without an answer, the action could only fail, long after the visitor left.
+        else if (question && required && !alwaysAnswered(question, followUp.when)) add(`“${label}” needs an answer every time. Let its question always show and be required, or have this happen only when it’s answered.`)
       }
     } else add('this kind of follow-up is not known.')
     if (followUp.when !== undefined) {

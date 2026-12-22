@@ -1,0 +1,36 @@
+import { describe, expect, it } from 'vitest'
+import { validateFollowUps, type ActionInfo, type FormDefinition, type Question, type Rule } from '../../src/core/index.js'
+
+const actions: ActionInfo[] = [{ name: 'crm', label: 'Send to the CRM', inputs: [
+  { name: 'email', label: 'Email', required: true, types: ['email'] }, { name: 'day', label: 'Day', types: ['date'] },
+] }]
+const rule = (question: string, operator: string, value?: string, match: Rule['match'] = 'all'): Rule => ({ match, conditions: [{ question, operator, ...(value && { value }) } as Rule['conditions'][number]] })
+const email = (extra: Partial<Question> = {}): Question => ({ id: 'email', type: 'email', label: 'Email', required: true, ...extra })
+const form = (question: Question, page = {}): FormDefinition => ({ pages: [
+  { id: 'p1', questions: [{ id: 'topic', type: 'shortText', label: 'Topic' }, { id: 'day', type: 'date', label: 'Day' }] },
+  { id: 'p2', questions: [question], ...page },
+] })
+const issues = (definition: FormDefinition, inputs: Record<string, string>, when?: Rule) =>
+  validateFollowUps([{ id: 'a', type: 'action', action: 'crm', inputs, ...(when && { when }) }], definition, undefined, actions).map(({ message }) => message)
+
+describe('what an action needs', () => {
+  it('takes a question every visitor answers', () => {
+    expect(issues(form(email()), { email: 'email', day: 'day' })).toEqual([])
+  })
+  it.each([
+    ['is optional', form(email({ required: false }))],
+    ['is sometimes hidden', form(email({ showWhen: rule('topic', 'answered') }))],
+    ['is on a page that is sometimes skipped', form(email(), { showWhen: rule('topic', 'answered') })],
+  ])('refuses a needed question that %s', (_, definition) => {
+    expect(issues(definition, { email: 'email' })).toEqual([expect.stringContaining('needs an answer every time')])
+    expect(issues(definition, { email: 'email' }, rule('email', 'answered'))).toEqual([])
+    expect(issues(definition, { email: 'email' }, rule('topic', 'answered'))).toHaveLength(1)
+  })
+  it('refuses a rule that also holds without the answer', () => {
+    const when: Rule = { match: 'any', conditions: [...rule('email', 'answered').conditions, ...rule('topic', 'answered').conditions] }
+    expect(issues(form(email({ required: false })), { email: 'email' }, when)).toHaveLength(1)
+  })
+  it('refuses another kind of question', () => {
+    expect(issues(form(email()), { email: 'email', day: 'topic' })).toEqual([expect.stringContaining('another kind of question')])
+  })
+})

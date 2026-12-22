@@ -1,5 +1,5 @@
 import { useLayoutEffect, useRef } from 'react'
-import { isEmail, type ActionFollowUp, type ActionInfo, type EmailFollowUp, type FollowUp, type LocalizedText, type Question } from '../core/index.js'
+import { fitsInput, isEmail, type ActionFollowUp, type ActionInfo, type EmailFollowUp, type FollowUp, type LocalizedText, type Question } from '../core/index.js'
 import { useEditor } from './editor.js'
 import { nameOf } from './meta.js'
 import * as ops from './ops.js'
@@ -84,7 +84,7 @@ export function FollowUps({ followUps, actions, me, title, onChange }: {
               {!actionOf(followUp) && <p className="pfb-problem">This site no longer offers this. Remove it, or ask your developer.</p>}
               {actionOf(followUp)?.inputs?.map((input) => (
                 <SelectRow
-                  key={input.name} label={`${input.label}${input.required ? '' : ' (optional)'}`} value={followUp.inputs?.[input.name] ?? ''} options={[{ value: '', label: input.required ? 'Choose a question' : 'Leave empty' }, ...options(asked)]}
+                  key={input.name} label={`${input.label}${input.required ? '' : ' (optional)'}`} value={followUp.inputs?.[input.name] ?? ''} options={[{ value: '', label: input.required ? 'Choose a question' : 'Leave empty' }, ...options(asked.filter((question) => fitsInput(input, question)))]}
                   onChange={(question) => set(index, { inputs: ops.patch(followUp.inputs ?? {}, { [input.name]: question || undefined }) }, input.name)}
                 />
               ))}
@@ -115,7 +115,7 @@ export function FollowUps({ followUps, actions, me, title, onChange }: {
 function guess(action: ActionInfo, questions: readonly Question[], name: (question: Question) => string): Record<string, string> {
   const plain = (text: string) => text.toLowerCase().replace(/^(your|the) /, '').replace(/[^\p{L}\p{N}]/gu, '')
   return Object.fromEntries((action.inputs ?? []).flatMap((input) => {
-    const match = questions.find((question) => [plain(input.label), plain(input.name)].includes(plain(name(question))) || (question.type === 'email' && plain(input.name) === 'email'))
+    const match = questions.find((question) => fitsInput(input, question) && ([plain(input.label), plain(input.name)].includes(plain(name(question))) || (question.type === 'email' && plain(input.name) === 'email')))
     return match ? [[input.name, match.id]] : []
   }))
 }

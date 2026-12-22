@@ -9,7 +9,7 @@ import type { Draft } from '../../src/builder/useDraft.js'
 import { validateFollowUps, type FollowUp, type FormDefinition } from '../../src/core/index.js'
 
 const definition: FormDefinition = { pages: [{ id: 'p1', questions: [
-  { id: 'q1', type: 'shortText', label: 'Your name' }, { id: 'q2', type: 'email', label: 'Email' },
+  { id: 'q1', type: 'shortText', label: 'Your name', required: true }, { id: 'q2', type: 'email', label: 'Email', required: true },
   { id: 'q3', type: 'radio', label: 'Meal?', settings: { choices: [{ id: 'a', label: 'Soup' }, { id: 'b', label: 'Salad' }] } }, { id: 'q4', type: 'shortText', label: 'Your name' },
 ] }] }
 const actions = [{ name: 'person', label: 'Add to people', inputs: [{ name: 'name', label: 'Name', required: true }, { name: 'mail', label: 'Mail', required: true }] }]
