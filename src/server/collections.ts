@@ -4,7 +4,7 @@ import { isRecord, stableStringify } from '../core/util.js'
 import { encryptionHooks } from './encrypt.js'
 import { idField } from './ids.js'
 import { createEndpoints, createResponseEndpoints } from './endpoints.js'
-import { automaticFollowUps, checkAutomaticFollowUps } from './extensions.js'
+import { planAutomatic } from './extensions.js'
 import { fileCollection } from './files.js'
 import { latestVersion, type VersionDoc } from './live.js'
 import { claim, lockCollection, release } from './locks.js'
@@ -85,7 +85,7 @@ export function createCollections(context: FormsContext): CollectionConfig[] {
           if (value !== undefined && value !== null && !isRecord(value)) return 'The settings of the extensions are not valid.'
           if (validateDefinition(definition, types).length) return true
           const problems = checkExtensions(extensions, value, definition, types).map(({ message }) => message)
-          if (!problems.length) problems.push(...checkAutomaticFollowUps(options, { definition, extensions: value }, types, actions))
+          if (!problems.length) problems.push(...planAutomatic(options, { definition, extensions: value }, types, actions).problems)
           return problems.slice(0, 5).join(' ') || true
         },
       },
@@ -253,7 +253,9 @@ async function saveVersion(context: FormsContext, req: PayloadRequest, id: numbe
   if (form?._status !== 'published' || !isRecord(form.definition)) return
   const settingsOf = ({ followUps, extensions, automatic, keepDays }: Partial<Pick<VersionDoc, 'followUps' | 'extensions' | 'automatic' | 'keepDays'>>) =>
     ({ followUps: followUps ?? null, extensions: extensions ?? null, automatic: automatic ?? null, keepDays: keepDays ?? null })
-  const automatic = automaticFollowUps(context.options, { definition: form.definition as unknown as FormDefinition, extensions: form.extensions })
+  const { planned: automatic, problems } = planAutomatic(context.options, { definition: form.definition as unknown as FormDefinition, extensions: form.extensions }, context.types, context.options.followUps?.actions ?? [])
+  // It was checked before saving. An extension that says something else now may not get that past the check.
+  if (problems.length) throw new APIError(problems.join(' '), 400, undefined, true)
   const settings = settingsOf({ ...form, automatic: automatic.length ? automatic : null })
   const latest = await latestVersion(context, req.payload, form.id, req)
   if (latest && stableStringify(latest.definition) === stableStringify(form.definition)) {

@@ -44,12 +44,13 @@ describe('setting up extensions', () => {
 describe('an extension at work', () => {
   let site: Site
   const seen = vi.fn()
+  let plans = 0
   const verify = vi.fn<NonNullable<ServerExtension['verify']>>(() => true)
   beforeAll(async () => {
     site = await createSite({
       extensions: [
         { name: 'crm', verify, actions: [action('note', async ({ settings, inputs }) => { seen(settings, inputs) })], check: ({ settings }) => (settings?.list === 'broken' ? [{ message: 'Choose another list.' }] : []) },
-        { name: 'words', questionTypes: [word, broken], followUps: ({ settings }) => { if (settings === 'fail') throw new Error('Oh no'); return settings === 'odd' ? [{ id: 'x', type: 'action', action: 'gone' }] : [] } },
+        { name: 'words', questionTypes: [word, broken], followUps: ({ settings }) => { if (settings === 'fail') throw new Error('Oh no'); if (settings === 'crm') return [{ id: 'n', type: 'action', action: 'note' }]; if (settings === 'fickle' && plans++) return [{ id: 'x', type: 'email' } as never]; return settings === 'odd' ? [{ id: 'x', type: 'action', action: 'gone' }] : [] } },
         people(),
       ],
     })
@@ -80,6 +81,17 @@ describe('an extension at work', () => {
     const read = await site.request('GET', `/form-deliveries/${delivery.id}`, undefined, { as: site.tokens.editor })
     expect(read.status).toBe(200)
     expect(JSON.stringify(read.body)).not.toContain('"A"')
+  })
+
+  it('gives an action its own extension’s settings, whoever asked for it', async () => {
+    const form = await site.createForm({ extensions: { crm: { list: 'mine' }, words: 'crm' } })
+    expect((await versions(form.id))[0].automatic).toEqual([{ extension: 'crm', followUp: { id: 'n', type: 'action', action: 'note' } }])
+    await site.submit(form.id, { answers: { email: 'a@example.com' } })
+    expect(seen).toHaveBeenLastCalledWith({ list: 'mine' }, {})
+  })
+
+  it('never keeps a plan that wasn’t checked', async () => {
+    await expect(site.createForm({ extensions: { words: 'fickle' } })).rejects.toThrow('The extension "words"')
   })
 
   it('shows what couldn’t be done when it is gone, instead of nothing', async () => {

@@ -84,27 +84,28 @@ export function applyExtensions(options: FormsPluginOptions): FormsPluginOptions
 export const ownerOf = ({ extensions }: FormsPluginOptions, action: string): string | undefined =>
   extensions?.find(({ actions }) => actions?.some(({ name }) => name === action))?.name
 
-/** A follow-up an extension added by itself, kept with the published version. */
-export interface AutomaticFollowUp { extension: string; followUp: FollowUp }
-interface Published { definition: FormDefinition; extensions?: unknown }
+/** A follow-up an extension added by itself, kept with the published version. `extension` owns the action, and may be another one. */
+export interface AutomaticFollowUp { extension?: string; followUp: FollowUp }
 
 /**
- * What extensions want to happen after every response. Worked out when the form
- * is published and kept with it, so that a mistake or a removed extension later
- * shows up as a failed follow-up instead of nothing at all.
+ * What extensions want to happen after every response, and why it can't. Worked
+ * out when the form is published and kept with it, so that a mistake or a removed
+ * extension later shows up as a failed follow-up instead of nothing at all.
  */
-export const automaticFollowUps = ({ extensions }: FormsPluginOptions, { definition, extensions: data }: Published): AutomaticFollowUp[] =>
-  list(extensions).flatMap(({ name, followUps }) => (followUps?.({ definition, settings: extensionData(data, name) }) ?? []).map((followUp) => ({ extension: name, followUp })))
-
-/** Problems in them, found before the form is published. */
-export function checkAutomaticFollowUps(options: FormsPluginOptions, { definition, extensions: data }: Published, types: QuestionTypes, actions: readonly ActionInfo[]): string[] {
-  return list(options.extensions).flatMap((extension) => {
-    const { name } = extension
+export function planAutomatic(options: FormsPluginOptions, { definition, extensions: data }: { definition: FormDefinition; extensions?: unknown }, types: QuestionTypes, actions: readonly ActionInfo[]) {
+  const planned: AutomaticFollowUp[] = []
+  const problems: string[] = []
+  for (const { name, followUps } of list(options.extensions)) {
     try {
-      const planned = automaticFollowUps({ extensions: [extension] }, { definition, extensions: data }).map(({ followUp }) => followUp)
-      return validateFollowUps(planned, definition, types, actions).map(({ message }) => message.replace(/^Follow-up \d+: /, `The extension "${name}" can’t do its part: `))
+      const own = followUps?.({ definition, settings: extensionData(data, name) }) ?? []
+      problems.push(...validateFollowUps(own, definition, types, actions).map(({ message }) => message.replace(/^Follow-up \d+: /, `The extension "${name}" can’t do its part: `)))
+      planned.push(...own.map((followUp) => {
+        const owner = followUp?.type === 'action' && ownerOf(options, followUp.action)
+        return { ...(owner && { extension: owner }), followUp }
+      }))
     } catch (error) {
-      return [`The extension "${name}" couldn’t say what happens after a response: ${error instanceof Error ? error.message : 'unknown error'}`]
+      problems.push(`The extension "${name}" couldn’t say what happens after a response: ${error instanceof Error ? error.message : 'unknown error'}`)
     }
-  })
+  }
+  return { planned, problems }
 }
