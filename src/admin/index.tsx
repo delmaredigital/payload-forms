@@ -8,10 +8,11 @@ import { useCallback, useContext, useEffect, useMemo, useRef, useState, type Com
 import { Builder, withArt, type BuilderExtensions, type SaveResult } from '../builder/Builder.js'
 import { TemplatePicker, type TemplateRest } from '../builder/TemplatePicker.js'
 import type { Draft } from '../builder/useDraft.js'
-import { defaultDesign, isRecord, withFullNames, type FollowUp, type FormDefinition, type FormImage } from '../core/index.js'
+import { defaultDesign, fullName, isRecord, outdated, stamped, VERSIONS, withFullNames, type Answers, type FollowUp, type FormDefinition, type FormImage } from '../core/index.js'
 import { AdminExtensions } from '../extend/context.js'
 import type { AdminExtension } from '../extend/types.js'
 import { withVisitorExtensions } from '../react/extensions.js'
+import type { SendResult } from '../react/PayloadForm.js'
 import { fontStacks } from '../react/look.js'
 import { createRequest, type Request } from './request.js'
 import type { BuilderSettings } from '../server/options.js'
@@ -41,16 +42,23 @@ function useAdditions({ questionTypes, components, answerChecks, typeOptions, fo
     const { fonts: _, ...added } = withVisitorExtensions(visitor, { questionTypes, components, answerChecks, messages })
     return {
       extensions,
-      templates: [...(templates ?? []), ...extensions.flatMap((extension) => extension.templates ?? [])],
+      templates: [...(templates ?? []), ...extensions.flatMap(({ name, templates }) => (templates ?? []).map((template) => ({ ...template, id: fullName(name, template.id) })))],
       additions: {
         ...added,
         typeOptions: Object.assign({}, ...extensions.map((extension) => withFullNames(extension.name, extension.typeOptions)), typeOptions),
         fonts: Object.assign({}, ...visitor.map((extension) => withFullNames(extension.name, extension.fonts)), fonts),
-        themes: [...(themes ?? []), ...extensions.flatMap((extension) => extension.themes ?? [])],
+        themes: [...(themes ?? []), ...extensions.flatMap(({ name, themes }) => (themes ?? []).map((theme) => ({ ...theme, id: fullName(name, theme.id) })))],
       } satisfies BuilderExtensions,
     }
   }, [extensions, questionTypes, components, answerChecks, typeOptions, fonts, themes, templates, messages])
 }
+
+/**
+ * Says which versions of the extensions this was made with. Someone can have the
+ * builder open since before an update, and only that browser knows it.
+ */
+const withVersions = (versions: BuilderSettings['extensions'] = [], definition: FormDefinition, extensions: Record<string, unknown> | undefined) =>
+  ({ definition: { ...definition, versions: stamped(versions, definition.versions) }, extensions: extensions ? { ...extensions, [VERSIONS]: stamped(versions, extensions[VERSIONS]) } : null })
 
 /** The builder, as the edit view of the forms collection. */
 export function FormBuilder(props: FormBuilderProps) {
@@ -67,7 +75,7 @@ export function FormBuilder(props: FormBuilderProps) {
   const [created, setCreated] = useState<FormDoc>()
   const doc = created ?? (id === undefined ? undefined : (data as FormDoc | undefined))
 
-  const missing = settings.extensions?.filter((name) => !extensions.some((extension) => extension.name === name)).join(', ')
+  const missing = settings.extensions?.filter(({ name, admin }) => admin && !extensions.some((extension) => extension.name === name)).map(({ name }) => name).join(', ')
   useEffect(() => {
     if (missing) console.error(`[payload-forms] The admin part of these extensions didn’t load: ${missing}. It needs the same name as the server part, and the import map has to be up to date (payload generate:importmap).`)
   }, [missing])
@@ -81,7 +89,7 @@ export function FormBuilder(props: FormBuilderProps) {
   if (!doc) {
     return (
       <>{incomplete}<Start
-        slug={slug} request={request} templates={[...templates, ...builtInTemplates]} artBase={artBase} additions={additions} origin={serverURL}
+        slug={slug} request={request} versions={settings.extensions} templates={[...templates, ...builtInTemplates]} artBase={artBase} additions={additions} origin={serverURL}
         // In a drawer there's no page to go to, so the builder opens in place.
         onCreated={(form) => { if (drawer?.drawerSlug) { setCreated(form); void drawer.onSave?.({ doc: form, operation: 'create', result: form }) } else open(form) }}
       /></>
@@ -96,8 +104,8 @@ export function FormBuilder(props: FormBuilderProps) {
   )
 }
 
-function Start({ slug, request, templates, artBase, additions, origin, onCreated }: {
-  slug: string; request: Request; templates: readonly Template[]; artBase: string; additions: BuilderExtensions; origin?: string; onCreated: (form: FormDoc) => void
+function Start({ slug, request, versions, templates, artBase, additions, origin, onCreated }: {
+  slug: string; request: Request; versions: BuilderSettings['extensions']; templates: readonly Template[]; artBase: string; additions: BuilderExtensions; origin?: string; onCreated: (form: FormDoc) => void
 }) {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
@@ -116,7 +124,7 @@ function Start({ slug, request, templates, artBase, additions, origin, onCreated
   const pick = async (name: string, definition: FormDefinition, { followUps, extensions }: TemplateRest = {}) => {
     setBusy(true)
     setError('')
-    const result = await request<{ doc: FormDoc }>('?draft=true&depth=0', 'POST', { title: name || 'Untitled form', definition, followUps: followUps ?? null, extensions: extensions ?? null, acceptingResponses: true, _status: 'draft' })
+    const result = await request<{ doc: FormDoc }>('?draft=true&depth=0', 'POST', { title: name || 'Untitled form', followUps: followUps ?? null, ...withVersions(versions, definition, extensions), acceptingResponses: true, _status: 'draft' })
     if (result.ok) return onCreated(result.data.doc)
     setError(result.message ?? 'The form couldn’t be created. Try again.')
     setBusy(false)
@@ -145,6 +153,10 @@ function Edit({ doc, request, settings, extensions, additions, artBase, readOnly
     definition: isDefinition(doc.definition) ? doc.definition : { design: defaultDesign, pages: [{ id: 'page-1', questions: [] }] },
   }).current
   const updatedAt = useRef(doc.updatedAt)
+  // From when the page was loaded, like the code that runs in it.
+  const versions = useRef(settings.extensions).current
+  // Changing one part of it would mix old and new, and nobody could read it anymore.
+  const unreadable = outdated(versions ?? [], doc.definition, doc.extensions).join(', ')
 
   const send = useCallback(async (body: object, query: string): Promise<SaveResult> => {
     const result = await request<{ doc: FormDoc }>(`/${id}?depth=0&${query}&seen=${encodeURIComponent(updatedAt.current)}`, 'PATCH', body)
@@ -154,8 +166,12 @@ function Edit({ doc, request, settings, extensions, additions, artBase, readOnly
     onSaved(saved)
     return { ok: true }
   }, [id, request, onSaved])
-  const save = useCallback((draft: Draft) => send({ ...draft, _status: 'draft' }, 'draft=true&builder=true'), [send])
-  const publish = useCallback((draft: Draft) => send({ ...draft, _status: 'published' }, 'draft=false'), [send])
+  const save = useCallback((draft: Draft) => send({ ...draft, ...withVersions(versions, draft.definition, draft.extensions), _status: 'draft' }, 'draft=true&builder=true'), [send, versions])
+  const publish = useCallback((draft: Draft) => send({ ...draft, ...withVersions(versions, draft.definition, draft.extensions), _status: 'published' }, 'draft=false'), [send, versions])
+  const test = useCallback(async ({ definition, extensions, followUps }: Draft, answers: Answers): Promise<SendResult> => {
+    const result = await request<SendResult>(`/${id}/test`, 'POST', { ...withVersions(versions, definition, extensions), followUps, answers })
+    return result.ok ? result.data : { ok: false, error: 'unavailable' }
+  }, [id, request, versions])
   const unpublish = useCallback(() => send({ _status: 'draft' }, 'draft=false'), [send])
 
   const duplicate = async () => {
@@ -193,8 +209,9 @@ function Edit({ doc, request, settings, extensions, additions, artBase, readOnly
     <>
       <SetStepNav nav={[{ label: 'Forms', url: `/collections/${slug}` }, { label: doc.title || 'Untitled form' }]} />
       {problem && <p role="alert" style={{ padding: '0 24px 12px', color: 'var(--theme-error-600)' }}>{problem}</p>}
+      {unreadable && <p role="alert" style={{ padding: '0 24px 12px', color: 'var(--theme-error-600)' }}>This form can’t be changed right now and takes no responses, because this site can’t read what a part of it stored: {unreadable}. Nothing is lost. Ask your developer to look at the server’s log.</p>}
       <Builder
-        {...additions} extensions={extensions} initial={initial} published={hasPublished} changed={doc._status !== 'published'} readOnly={readOnly} save={save} publish={publish} unpublish={unpublish}
+        {...additions} extensions={extensions} initial={initial} published={hasPublished} changed={doc._status !== 'published'} readOnly={readOnly || Boolean(unreadable)} test={test} save={save} publish={publish} unpublish={unpublish}
         onDuplicate={() => void duplicate()} onDelete={canDelete ? () => void remove() : undefined} onTitle={onTitle}
         liveURL={settings.formURL?.replace(':id', String(id))} locales={locales} defaultLocale={localization ? localization.defaultLocale : undefined} origin={serverURL || undefined}
         actions={settings.actions} uploads={settings.uploads} canRestrict={settings.restricted} me={user?.email}

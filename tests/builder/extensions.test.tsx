@@ -12,7 +12,7 @@ import { FormLoader, FormsProvider, PayloadForm, type VisitorExtension } from '.
 let doc: any
 let sent: [string, string, any][]
 const push = vi.fn()
-const settings = { slugs: { forms: 'forms', versions: 'form-versions', responses: 'form-responses', deliveries: 'form-deliveries', files: 'form-files', locks: 'form-locks' }, actions: [{ name: 'people/save', label: 'Add to people', hidden: true }], encrypted: false, uploads: false, restricted: false, extensions: ['people'] }
+const settings = { slugs: { forms: 'forms', versions: 'form-versions', responses: 'form-responses', deliveries: 'form-deliveries', files: 'form-files', locks: 'form-locks' }, actions: [{ name: 'people/save', label: 'Add to people', hidden: true }], encrypted: false, uploads: false, restricted: false, extensions: [{ name: 'people', version: 1, admin: true }] as { name: string; version: number; admin?: boolean }[] }
 vi.mock('@payloadcms/ui', () => ({
   DefaultEditView: () => null, SetStepNav: () => null, useAuth: () => ({ user: { email: 'me@example.com' } }), useDocumentDrawerContext: () => undefined, useListDrawer: () => [() => null, () => null, {}],
   useConfig: () => ({ config: { collections: [], serverURL: '', routes: { api: '/api', admin: '/admin' } }, getEntityConfig: () => ({ admin: { custom: { payloadForms: settings } } }) }),
@@ -28,10 +28,11 @@ const word: QuestionType<string> = { name: 'word', kind: 'text', parse: (value) 
 const visitor: VisitorExtension = { name: 'words', questionTypes: [word], components: { word: ({ value, onChange, controlProps }) => <input {...controlProps} value={(value as string) ?? ''} onChange={(event) => onChange(event.target.value)} /> }, messages: { oneWord: 'Just one word, please.' } }
 let user = userEvent.setup()
 beforeEach(() => {
+  sessionStorage.clear()
   user = userEvent.setup()
   push.mockReset()
   sent = []
-  settings.extensions = ['people']
+  settings.extensions = [{ name: 'people', version: 1, admin: true }]
   settings.restricted = false
   settings.actions.length = 1
   doc = { id: 7, title: 'Sign up', definition, updatedAt: '2026-12-01T10:00:00Z', _status: 'draft' }
@@ -62,7 +63,7 @@ describe('extensions in the admin panel', () => {
     expect(screen.queryByRole('button', { name: 'Add to people' })).toBeNull()
     const section = screen.getByRole('heading', { name: 'People' }).closest('section')!
     await user.click(within(section).getByRole('checkbox', { name: 'Add everyone who sends this form' }))
-    await waitFor(() => expect(saves().at(-1)?.extensions).toEqual({ people: { save: true } }), { timeout: 3000 })
+    await waitFor(() => expect(saves().at(-1)?.extensions).toEqual({ people: { save: true }, $versions: { people: 1 } }), { timeout: 3000 })
     await user.click(button('Publish'))
     expect(screen.getByText('To save people, choose the question that asks for their email.')).toBeTruthy()
 
@@ -119,7 +120,7 @@ describe('extensions in the admin panel', () => {
 
   it('says which extension is missing its admin part', () => {
     const error = vi.spyOn(console, 'error').mockImplementation(() => {})
-    settings.extensions = ['people', 'other']
+    settings.extensions = [{ name: 'people', version: 1, admin: true }, { name: 'other', version: 1, admin: true }, { name: 'server-only', version: 1 }]
     render(<PeopleAdmin><FormBuilder /></PeopleAdmin>)
     expect(error).toHaveBeenCalledWith(expect.stringContaining('didn’t load: other.'))
     expect(screen.getByRole('alert').textContent).toContain('Some settings are missing here, because a part of this site didn’t load: other.')
@@ -155,6 +156,52 @@ describe('extensions in the admin panel', () => {
     expect(screen.queryByRole('region', { name: 'Rail' })).toBeNull()
   })
 
+  it('makes several moves at once, and says when a place isn’t there', async () => {
+    doc.definition = { pages: [{ id: 'p', questions: ['a', 'b', 'c', 'd'].map((id) => ({ id, type: 'shortText', label: `Q-${id}` })) }] }
+    const results: boolean[] = []
+    const Rail = ({ children, move }: OutlinePanelProps) => (
+      <><button type="button" onClick={() => results.push(move('c', { page: 'p', index: 0 }), move('d', { page: 'p', index: 1 }), move('a', { page: 'gone', index: 0 }), move('gone', 1))}>Both</button>{children}</>
+    )
+    const Both = extension({ panels: { outline: Rail } })
+    render(<PeopleAdmin><Both><FormBuilder /></Both></PeopleAdmin>)
+    await user.click(button('Both'))
+    expect(results).toEqual([true, true, false, false])
+    expect(outline().getAllByRole('button').map(({ textContent }) => /Q-(.)/.exec(textContent!)?.[1]).filter(Boolean).join('')).toBe('cdab')
+  })
+
+  it('says which version of an extension its data was made with, so that an update can’t misread it', async () => {
+    settings.extensions = [{ name: 'people', version: 1, admin: true }, { name: 'crm', version: 1 }]
+    doc.extensions = { $versions: { people: 1 } }
+    render(<PeopleAdmin><FormBuilder /></PeopleAdmin>)
+    // As if the server had been updated while this page was open.
+    settings.extensions = [{ name: 'people', version: 2, admin: true }, { name: 'crm', version: 2 }]
+    await user.type(screen.getByLabelText('Question'), '!')
+    await waitFor(() => expect(saves().at(-1)?.definition.versions).toEqual({ people: 1, crm: 1 }), { timeout: 3000 })
+    expect(saves().at(-1).extensions).toEqual({ $versions: { people: 1, crm: 1 } })
+  })
+
+  it('can’t be used to change what couldn’t be brought up to date', async () => {
+    settings.extensions = [{ name: 'people', version: 2, admin: true }]
+    doc.extensions = { people: { old: true }, $versions: { people: 1 } }
+    render(<PeopleAdmin><FormBuilder /></PeopleAdmin>)
+    expect(screen.getByRole('alert').textContent).toContain('This form can’t be changed right now and takes no responses, because this site can’t read what a part of it stored: people.')
+    expect((screen.getByLabelText('Name of the form') as HTMLInputElement).readOnly).toBe(true)
+    expect(screen.queryByRole('button', { name: /Publish/ })).toBeNull()
+  })
+
+  it('keeps the first of two extensions with one name, and says so', () => {
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {})
+    const One = extension({ templates: [{ id: 'blank', name: 'From one', description: '', category: 'Words', definition: doc.definition as never }] })
+    const Two = extension({ templates: [{ id: 'blank', name: 'From two', description: '', category: 'Words', definition: doc.definition as never }] })
+    doc = undefined as never
+    render(<PeopleAdmin><One><One><Two><FormBuilder /></Two></One></One></PeopleAdmin>)
+    expect(screen.getByText('From one')).toBeTruthy()
+    expect(screen.queryByText('From two')).toBeNull()
+    expect(error.mock.calls.filter(([text]) => String(text).includes('Two different extensions are called "words"'))).not.toHaveLength(0)
+    // Templates of two extensions can have the same id, or a built-in one.
+    expect(error.mock.calls.some(([text]) => String(text).includes('same key'))).toBe(false)
+  })
+
   it('keeps the outline when what is around it breaks', () => {
     vi.spyOn(console, 'error').mockImplementation(() => {})
     const Broken = extension({ panels: { outline: () => { throw new Error('Oh no') } } })
@@ -172,6 +219,19 @@ describe('extensions in the admin panel', () => {
     await user.type(screen.getByRole('textbox', { name: /Email/ }), 'jané@example.com')
     await user.click(button('Send'))
     expect(await screen.findByText('Our CRM can’t take this address.')).toBeTruthy()
+    // What only the server knows comes from there: what extensions do by themselves, and rules.
+    const plain = fetch
+    const asked = vi.fn()
+    vi.stubGlobal('fetch', vi.fn(async (address: string, init?: RequestInit) => {
+      if (!address.includes('/test')) return plain(address, init)
+      asked(address, JSON.parse(String(init?.body)))
+      return new Response(JSON.stringify({ ok: false, error: 'invalidAnswers', answers: { mail: { code: 'crm/odd' } } }))
+    }))
+    await user.clear(screen.getByRole('textbox', { name: /Email/ }))
+    await user.type(screen.getByRole('textbox', { name: /Email/ }), 'ada@example.com')
+    await user.click(button('Send'))
+    expect(await screen.findByText('Our CRM can’t take this address.')).toBeTruthy()
+    expect(asked).toHaveBeenCalledWith('/api/forms/7/test', expect.objectContaining({ answers: { mail: 'ada@example.com' }, followUps: [expect.objectContaining({ action: 'crm/send' })], definition: expect.objectContaining({ versions: { people: 1 } }) }))
   })
 
   it('lets editors restrict an answer only where the site says who may see it', async () => {
@@ -243,14 +303,36 @@ describe('extensions in the visitor’s form', () => {
     const error = vi.spyOn(console, 'error').mockImplementation(() => {})
     show({ extensions: [visitor, { name: 'loud', messages: { submit: 'BUY NOW', oneWord: 'WRONG' } }] })
     expect(button('Send')).toBeTruthy()
-    expect(error).toHaveBeenCalledWith(expect.stringContaining('"loud" can’t change the message "submit", because it is built in'))
     await user.type(screen.getByRole('textbox', { name: /Word/ }), 'two words')
     await user.click(button('Send'))
     expect(await screen.findByText('Just one word, please.')).toBeTruthy()
   })
+  it('gives each extension its own words for its own codes', async () => {
+    show({ extensions: [{ name: 'other', messages: { oneWord: 'WRONG' } }, visitor] })
+    await user.type(screen.getByRole('textbox', { name: /Word/ }), 'two words')
+    await user.click(button('Send'))
+    expect(await screen.findByText('Just one word, please.')).toBeTruthy()
+  })
+  it('stops nobody with a check that is gone since the form was loaded', async () => {
+    const checked = [{ ...visitor, answerChecks: { never: () => ({ code: 'oneWord' }) } }]
+    let live: object = { ...form, checks: { w: ['words/never'] } }
+    const sent = vi.fn()
+    vi.stubGlobal('fetch', vi.fn(async (address: string, init?: RequestInit) => {
+      if (init?.method === 'POST') { sent(JSON.parse(String(init.body)).answers); return new Response('{"ok":true}') }
+      return new Response(JSON.stringify(live))
+    }))
+    render(<PayloadForm form={live as never} extensions={checked} />)
+    await user.type(screen.getByRole('textbox', { name: /Word/ }), 'hi')
+    await user.click(button('Send'))
+    expect(await screen.findByText('Just one word, please.')).toBeTruthy()
+    expect(sent).not.toHaveBeenCalled()
+    live = form
+    await user.click(button('Send'))
+    await waitFor(() => expect(sent).toHaveBeenCalledWith({ w: 'hi' }))
+  })
   it('leaves what it can’t check to the server, and shows what the server says', async () => {
     const checks = { w: ['crm/gone'] }
-    show({ extensions: [visitor], form: { ...form, checks }, send: async () => ({ ok: false, error: 'invalidAnswers', answers: { w: { code: 'oneWord' } } }) })
+    show({ extensions: [visitor], form: { ...form, checks }, send: async () => ({ ok: false, error: 'invalidAnswers', answers: { w: { code: 'words/oneWord' } } }) })
     await user.type(screen.getByRole('textbox', { name: /Word/ }), 'hi')
     await user.click(button('Send'))
     expect(await screen.findByText('Just one word, please.')).toBeTruthy()
@@ -261,7 +343,7 @@ describe('extensions in the visitor’s form', () => {
     await user.click(button('Send'))
     expect(await screen.findByText('Just one word, please.')).toBeTruthy()
     cleanup()
-    show({ extensions: [visitor], messages: { oneWord: 'Ein Wort.' } })
+    show({ extensions: [visitor], messages: { 'words/oneWord': 'Ein Wort.' } })
     await user.type(screen.getByRole('textbox', { name: /Word/ }), 'two words')
     await user.click(button('Send'))
     expect(await screen.findByText('Ein Wort.')).toBeTruthy()

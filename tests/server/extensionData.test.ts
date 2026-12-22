@@ -50,7 +50,7 @@ describe('what an older version of an extension stored', () => {
     }
     const live = await site.request('GET', `/forms/${id}/live`)
     expect(live.body.definition.pages[0].questions[0].settings).toEqual({ rows: 5 })
-    expect((await site.submit(id, { answers: { r: 9 } })).body.answers).toEqual({ r: { code: 'noSuchRow' } })
+    expect((await site.submit(id, { answers: { r: 9 } })).body.answers).toEqual({ r: { code: 'crm/noSuchRow' } })
     expect((await site.submit(id, { answers: { r: 3 } })).body).toEqual({ ok: true })
     expect(ran).toHaveBeenLastCalledWith({ lists: ['A'] })
     expect((await raw('form-versions', version)).definition).toEqual(JSON.parse(JSON.stringify(old)))
@@ -72,6 +72,15 @@ describe('what an older version of an extension stored', () => {
     expect((await raw('forms', sent.id)).extensions).toEqual({ crm: { lists: ['C'] }, $versions: { crm: 2 } })
   })
 
+  it('is understood when a builder that was open since before the update uses the extension for the first time', async () => {
+    const { id } = await site.createForm({ extensions: null })
+    // What the builder sends: the versions its page was loaded with, also of what isn't used.
+    const change = { definition: { ...definition, versions: { crm: 1 } }, extensions: { crm: { list: 'E' }, $versions: { crm: 1 } }, _status: 'published' }
+    expect((await site.request('PATCH', `/forms/${id}?draft=false`, change, { as: site.tokens.editor })).status).toBe(200)
+    expect((await raw('forms', id)).extensions).toEqual({ crm: { lists: ['E'] }, $versions: { crm: 2 } })
+    expect((await raw('forms', id)).definition).not.toHaveProperty('versions')
+  })
+
   it('is understood when a builder that was open since before the update saves it', async () => {
     const { id } = await site.createForm({ definition: old, extensions: { crm: { list: 'D' }, $versions: { crm: 1 } } })
     expect((await raw('forms', id)).definition.pages[0].questions[0].settings).toEqual({ rows: 5 })
@@ -85,7 +94,7 @@ describe('what an older version of an extension stored', () => {
   })
 
   it.each([
-    ['a newer version', { crm: { sets: 1 }, $versions: { crm: 3 } }, old], ['a newer version in the form itself', null, seats(fresh, undefined, { crm: 3 })], ['something it can’t read', { crm: { list: 'broken' }, $versions: { crm: 1 } }, old],
+    ['a newer version', { crm: { sets: 1 }, $versions: { crm: 3 } }, old], ['a newer version in the form itself', null, seats(fresh, undefined, { crm: 3 })], ['something it can’t read', { crm: { list: 'broken' }, $versions: { crm: 1 } }, old], ['settings that come out wrong', null, seats({ count: '5' }, undefined, { crm: 1 })],
   ])('closes the form and keeps it from being published for %s, and changes nothing', async (_, settings, stored) => {
     const { id, version } = await oldForm(settings, stored)
     expect((await site.request('GET', `/forms/${id}/live`)).status).toBe(410)
@@ -112,6 +121,18 @@ describe('a follow-up that waits through an update', () => {
   })
   it('stops visibly when they are from a newer version', async () => {
     expect(await waiting({ version: 3, value: {} })).toMatchObject({ status: 'waiting', error: expect.stringContaining('from version 3 of the extension "crm"') })
+    expect(ran).not.toHaveBeenCalled()
+  })
+  it('stops visibly when it can’t read the form the response belongs to', async () => {
+    const { id } = await site.createForm({ definition: seats(fresh), followUps })
+    ran.mockImplementationOnce(() => { throw new Error('Down') })
+    await site.submit(id, { answers: { r: 1 } })
+    const [version] = await versionOf(id)
+    await site.payload.db.updateOne({ collection: 'form-versions', id: version.id, data: { definition: seats(fresh, undefined, { crm: 3 }) } } as never)
+    const { docs: [delivery] } = await site.payload.find({ collection: 'form-deliveries', where: { form: { equals: id } }, ...full } as never) as any
+    ran.mockClear()
+    await site.request('POST', `/form-responses/${delivery.response}/follow-ups/${delivery.id}/retry`, undefined, { as: site.tokens.editor })
+    expect(await read(delivery.id, 'form-deliveries')).toMatchObject({ status: 'waiting', error: 'What these extensions keep in this form is from another version: crm.' })
     expect(ran).not.toHaveBeenCalled()
   })
   it('never goes to another extension with an action of the same name', async () => {

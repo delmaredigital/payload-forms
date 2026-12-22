@@ -10,6 +10,8 @@ function packages(part: string): string[] {
     if (seen.has(file)) return
     seen.add(file)
     const code = readFileSync(file, 'utf8')
+    // Those loaded later count too.
+    for (const [, from] of code.matchAll(/\b(?:import|require)\(\s*['"]([^'"]+)['"]/g)) if (!from!.startsWith('.')) found.add(from!)
     for (const [, clause, from] of code.matchAll(/^(?:import|export)\s+(?:([^'"]*?)\s+from\s+)?['"]([^'"]+)['"]/gms)) {
       if (clause?.startsWith('type ') || (clause?.startsWith('{') && clause.slice(1, -1).split(',').every((name) => !name.trim() || name.trim().startsWith('type ')))) continue
       if (!from!.startsWith('.')) { found.add(from!); continue }

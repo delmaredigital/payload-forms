@@ -62,7 +62,7 @@ export const restrictedFields = (context: FormsContext): Field[] => [
   // Which questions were restricted when it was sent. Never says whether they were answered.
   { name: 'restricted', type: 'json', access: { update: () => false }, admin: { hidden: true, disableListColumn: true, disableListFilter: true } },
   // Not stored. Tells those who can't see an answer from those it was never given to.
-  { name: 'withheld', type: 'json', virtual: true, admin: { hidden: true, disableListColumn: true, disableListFilter: true }, hooks: { afterRead: [(args) => hidden(context, args)] } },
+  { name: 'withheld', type: 'json', virtual: true, admin: { hidden: true, disableListColumn: true, disableListFilter: true }, hooks: { afterRead: [async (args) => { const ids = await hidden(context, args); return ids === 'all' ? undefined : ids }] } },
 ]
 
 /** Files of restricted questions are as private as the answers. */

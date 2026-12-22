@@ -1,6 +1,7 @@
 import type { FieldHook, Payload } from 'payload'
 import { extensionOf, VERSIONS, type Question } from '../core/index.js'
-import { isRecord } from '../core/util.js'
+import { isRecord, own } from '../core/util.js'
+import { settingProblems } from '../core/validate.js'
 import { PlainError } from './log.js'
 import type { ServerExtension } from './extensions.js'
 
@@ -29,7 +30,7 @@ function bring(extensions: Extensions, stamps: Stamps, uses: (name: string) => b
     const current = currentOf(extension)
     // Nothing of it is left. Its old number must not count for what it adds later.
     if (!uses(name)) { delete stamps[name]; continue }
-    const from = stamps[name] ?? (missing === 'current' ? current : 1)
+    const from = own(stamps, name) ?? (missing === 'current' ? current : 1)
     stamps[name] = from
     if (from >= current) continue
     try {
@@ -47,7 +48,7 @@ export function upgradeDefinition(extensions: Extensions, value: unknown, missin
   if (!isRecord(value)) return value
   let definition = value
   const used = usedIn(value)
-  const versions = bring(extensions, stampsOf(value.versions), (name) => used.has(name), missing, ({ name, migrate }, from) => {
+  const versions = bring(extensions, stampsOf(value.versions), (name) => used.has(name), missing, ({ name, migrate, questionTypes }, from) => {
     if (!migrate?.question && !migrate?.type) return
     const next = structuredClone(definition)
     for (const question of questionsIn(next)) {
@@ -57,7 +58,14 @@ export function upgradeDefinition(extensions: Extensions, value: unknown, missin
         else question.extensions[name] = kept
         if (!Object.keys(question.extensions).length) delete question.extensions
       }
-      if (migrate.type && typeof question.type === 'string' && extensionOf(question.type) === name) question.settings = migrate.type(question.settings ?? {}, from, question.type.slice(name.length + 1))
+      if (migrate.type && typeof question.type === 'string' && extensionOf(question.type) === name) {
+        question.settings = migrate.type(question.settings ?? {}, from, question.type.slice(name.length + 1))
+        const type = questionTypes?.find((type) => type.name === question.type)
+        if (!isRecord(question.settings)) throw new Error(`"migrate.type" has to return the settings of "${question.type}".`)
+        // Nobody else looks at a live form again, and visitors would be the first to notice.
+        const problem = type && (settingProblems(type, question.settings)[0]?.join(' ') ?? type.checkSettings?.(question.settings))
+        if (problem) throw new Error(`The new settings of "${question.type}" are not valid: ${problem}.`)
+      }
     }
     // Only when all of it worked.
     definition = next
@@ -75,17 +83,11 @@ export function upgradeSettings(extensions: Extensions, value: unknown, missing:
   return Object.keys(stamps).length ? { ...data, [VERSIONS]: stamps } : data
 }
 
-/** Extensions whose data can't be used: it comes from a newer version than the site has, or it couldn't be brought up to date. */
-export function outdated(extensions: Extensions, definition: unknown, settings: unknown): string[] {
-  const [inForm, inSettings] = [stampsOf(isRecord(definition) && definition.versions), stampsOf(isRecord(settings) && settings[VERSIONS])]
-  return extensions.filter((extension) => [inForm, inSettings].some(({ [extension.name]: stamp }) => stamp !== undefined && stamp !== currentOf(extension))).map(({ name }) => name)
-}
-
 /** What a follow-up needs of its extension, written down with it. */
 export interface KeptSettings { version: number; value: unknown }
 export const keepSettings = (settings: unknown, name: string): KeptSettings | undefined => {
   if (!isRecord(settings) || !Object.hasOwn(settings, name)) return
-  return { version: stampsOf(settings[VERSIONS])[name] ?? 1, value: settings[name] }
+  return { version: own(stampsOf(settings[VERSIONS]), name) ?? 1, value: settings[name] }
 }
 /** The same, as the extension wants it today. Throws when it can't be. */
 export function readSettings(extension: ServerExtension | undefined, kept: unknown): unknown {

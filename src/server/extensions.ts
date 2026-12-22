@@ -1,5 +1,6 @@
 import type { CollectionConfig } from 'payload'
 import { extensionData, fullName, isExtensionName, isShortName, validateFollowUps, withFullNames, type ActionInfo, type AnswerCheck, type ExtensionCheck, type FollowUp, type FormDefinition, type Question, type QuestionType, type QuestionTypes } from '../core/index.js'
+import { isRecord } from '../core/util.js'
 import type { FormAction } from './actions.js'
 import type { FormsPluginOptions, Slugs, VerifyArgs } from './options.js'
 
@@ -41,7 +42,8 @@ export interface ServerExtension<Settings = any> {
   /** More things editors can have happen after someone sends a form. */
   actions?: readonly FormAction<Settings>[]
   /**
-   * Follow-ups for every response to a form, besides those an editor added.
+   * Follow-ups for every response to a form, besides those an editor added. A
+   * short name means an action of its own.
    * They are tried again and logged like all others. Runs when a form is
    * published, and what it returns stays with that version. Return an empty list
    * for forms this has nothing to do with.
@@ -65,6 +67,7 @@ function named(extension: ServerExtension, fail: (message: string) => never): Se
   if (!isExtensionName(name)) fail(`"${String(name)}" can't be the name of an extension. Use lowercase letters, digits and hyphens.`)
   if (admin !== undefined && (typeof admin !== 'string' || !admin.trim())) fail(`\`admin\` of the extension "${name}" must be the path of a component, such as "your-package/admin#PeopleAdmin".`)
   if (!Number.isInteger(version) || version < 1) fail(`\`version\` of the extension "${name}" must be a whole number from 1.`)
+  if (version > 1 && !isRecord(extension.migrate)) fail(`The extension "${name}" is at version ${version}, so it needs \`migrate\` to say how to read what older versions stored.`)
   for (const [what, names] of [['question type', list(questionTypes).map(({ name }) => name)], ['action', list(actions).map(({ name }) => name)], ['answer check', Object.keys(answerChecks ?? {})]] as const) {
     names.forEach((own, index) => {
       if (!isShortName(own)) fail(`"${String(own)}" can't be the name of the ${what} of the extension "${name}". Use up to 40 letters, digits and hyphens.`)
@@ -131,13 +134,12 @@ export function applyExtensions(options: FormsPluginOptions): FormsPluginOptions
 export function planAutomatic(options: FormsPluginOptions, { definition, extensions: data }: { definition: FormDefinition; extensions?: unknown }, types: QuestionTypes, actions: readonly ActionInfo[]) {
   const planned: FollowUp[] = []
   const problems: string[] = []
-  for (const { name, followUps, actions: own } of list(options.extensions)) {
+  for (const { name, followUps } of list(options.extensions)) {
     try {
-      const wanted = (followUps?.({ definition, settings: extensionData(data, name) as never }) ?? []).map((followUp) => {
-        // Its own actions by their short names. Those of the site and of others by their stored ones.
-        const full = followUp?.type === 'action' ? fullName(name, followUp.action) : undefined
-        return full && own?.some((action) => action.name === full) ? { ...followUp, action: full } as FollowUp : followUp
-      })
+      // Copies, so that none of them can change the form, or what another one has said.
+      const wanted = structuredClone([...followUps?.({ definition: structuredClone(definition), settings: structuredClone(extensionData(data, name)) as never }) ?? []]).map((followUp) =>
+        // A short name is always one of its own. Another action could otherwise step in once its own is gone.
+        (followUp?.type === 'action' && !String(followUp.action).includes('/') ? { ...followUp, action: fullName(name, followUp.action) } as FollowUp : followUp))
       problems.push(...validateFollowUps(wanted, definition, types, actions).map(({ message }) => message.replace(/^Follow-up \d+: /, `The extension "${name}" can’t do its part: `)))
       planned.push(...wanted)
     } catch (error) {

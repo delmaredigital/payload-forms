@@ -94,7 +94,7 @@ export async function storeFile({ slugs }: FormsContext, req: PayloadRequest, { 
 }
 
 /** Replaces the tokens in the answers with the stored files, or says which question lost its file. */
-export async function findFiles({ slugs }: FormsContext, req: PayloadRequest, form: Id, definition: FormDefinition, answers: Answers): Promise<{ answers: Answers; files: Id[]; errors?: Record<string, AnswerError> }> {
+export async function findFiles({ slugs }: FormsContext, req: PayloadRequest, form: Id, definition: FormDefinition, answers: Answers, hidden: readonly string[]): Promise<{ answers: Answers; files: Id[]; /** Those only some people may open. */ restricted?: Id[]; errors?: Record<string, AnswerError> }> {
   const asked = definition.pages.flatMap(({ questions }) => questions).filter(({ id, type }) => type === 'file' && Object.hasOwn(answers, id))
   if (!asked.length) return { answers, files: [] }
   const tokens = asked.flatMap(({ id }) => (answers[id] as FileAnswer[]).map((file) => String(file.id)))
@@ -110,6 +110,7 @@ export async function findFiles({ slugs }: FormsContext, req: PayloadRequest, fo
   const errors: Record<string, AnswerError> = {}
   const next = { ...answers }
   const files: Id[] = []
+  const restricted: Id[] = []
   for (const { id, settings } of asked) {
     next[id] = (answers[id] as FileAnswer[]).flatMap(({ id: token, name }): FileAnswer[] => {
       const doc = found.get(String(token))
@@ -121,17 +122,18 @@ export async function findFiles({ slugs }: FormsContext, req: PayloadRequest, fo
       // Each file once, also when the same token is sent twice.
       found.delete(String(token))
       files.push(doc.id)
+      if (hidden.includes(id)) restricted.push(doc.id)
       return [{ id: doc.id, name, size: doc.filesize, type: doc.mimeType }]
     })
   }
-  return { answers: next, files, ...(Object.keys(errors).length && { errors }) }
+  return { answers: next, files, ...(restricted.length && { restricted }), ...(Object.keys(errors).length && { errors }) }
 }
 
 /** Makes the files part of a response, and may be repeated. False when one of them already belongs to another. */
-export async function attachFiles({ slugs }: FormsContext, payload: Payload, response: Id, files: Id[], req?: PayloadRequest): Promise<boolean> {
+export async function attachFiles({ slugs }: FormsContext, payload: Payload, response: Id, { files, restricted }: { files: Id[]; restricted?: Id[] }, req?: PayloadRequest): Promise<boolean> {
   // In one order for everyone, so two transactions can't wait for each other.
   for (const id of [...files].sort()) {
-    if (await updateIf(payload, slugs.files, { and: [{ id: { equals: id } }, { response: { exists: false } }] }, { response }, req)) continue
+    if (await updateIf(payload, slugs.files, { and: [{ id: { equals: id } }, { response: { exists: false } }] }, { response, ...(restricted?.includes(id) && { restricted: true }) }, req)) continue
     // Nobody may read files directly. Only whether this one is already where it belongs is used.
     const { totalDocs } = await payload.count({ collection: slugs.files, where: { and: [{ id: { equals: id } }, { response: { equals: response } }] }, overrideAccess: true, req })
     if (!totalDocs) return false

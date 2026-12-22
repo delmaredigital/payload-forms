@@ -45,6 +45,26 @@ describe('answers that are used for something', () => {
     expect((await site.submit(form.id, unusual)).body).toEqual({ ok: true })
     expect((await site.submit(form.id, { answers: { ...unusual.answers, diet: 'none' } })).body.answers).toEqual({ email: { code: 'email' } })
   })
+  it('are checked like that in the test of the builder too, and nothing is stored', async () => {
+    const form = await site.createForm()
+    const test = async (body: object, as: string | undefined = site.tokens.editor) => (await site.request('POST', `/forms/${form.id}/test`, { definition: (await site.payload.findByID({ collection: 'forms', id: form.id, overrideAccess: true } as never) as any).definition, ...unusual, ...body }, { as })).body
+    const refused = { ok: false, error: 'invalidAnswers', answers: { email: { code: 'email' } } }
+    expect(await test({})).toEqual({ ok: true })
+    expect(await test({ extensions: { crm: true } })).toEqual(refused)
+    const when = { match: 'all', conditions: [{ question: 'diet', operator: 'is', value: 'none' }] }
+    expect(await test({ followUps: use('crm/send', { when } as object) })).toEqual({ ok: true })
+    expect(await test({ followUps: use('crm/send', { when } as object), answers: { ...unusual.answers, diet: 'none' } })).toEqual(refused)
+    expect(await test({}, site.tokens.customer)).toMatchObject({ error: 'notFound' })
+    expect(await test({}, '')).toMatchObject({ error: 'notFound' })
+    expect((await site.payload.count({ collection: 'form-responses', where: { form: { equals: form.id } }, overrideAccess: true } as never)).totalDocs).toBe(0)
+  })
+  it('run once', async () => {
+    const check = vi.fn()
+    const site = await createSite({ answerChecks: { check }, followUps: { actions: [{ name: 'print', label: 'Print', inputs: [{ name: 'to', label: 'To', answerCheck: 'check' }], run: async () => {} }] } })
+    const form = await site.createForm({ followUps: use('print', {}, 'to') })
+    expect((await site.submit(form.id, unusual)).body).toEqual({ ok: true })
+    expect(check).toHaveBeenCalledTimes(1)
+  })
   it('never fail because the check itself does', async () => {
     const error = vi.spyOn(console, 'error').mockImplementation(() => {})
     const form = await site.createForm({ followUps: use('crm/odd') })

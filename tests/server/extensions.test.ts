@@ -1,7 +1,8 @@
 import { beforeAll, describe, expect, it, vi } from 'vitest'
 import { people } from '../../dev/extensions/people/index.js'
 import { formsPlugin, type FormAction, type FormDefinition, type QuestionType, type ServerExtension } from '../../src/index.js'
-import { applyExtensions } from '../../src/server/extensions.js'
+import { createQuestionTypes } from '../../src/core/index.js'
+import { applyExtensions, planAutomatic } from '../../src/server/extensions.js'
 import { createSite, definition, relabeled, type Site } from './fixture.js'
 
 const action = (name: string, run: FormAction['run'] = async () => {}): FormAction => ({ name, label: name, run })
@@ -23,6 +24,7 @@ describe('setting up extensions', () => {
     ['the same action twice', [{ name: 'a', actions: [action('x'), action('x')] }], /"a" adds the action "x" twice/],
     ['a name that belongs to another', [{ name: 'a', actions: [action('b/x')] }], /"b\/x" can't be the name of the action of the extension "a"/],
     ['a version that can’t count up', [{ name: 'a', version: 0 }], /`version` of the extension "a" must be a whole number/],
+    ['an update that can’t read what is there', [{ name: 'a', version: 2 }], /"a" is at version 2, so it needs `migrate`/],
     ['a check that isn’t there', [{ name: 'a', actions: [{ ...action('x'), inputs: [{ name: 'i', label: 'I', answerCheck: 'gone' }] }] }], /"a\/x" asks for the answer check "a\/gone"/],
     ['a collection that is there', [{ name: 'a', collections: [{ slug: 'forms', fields: [] }] }], /"a" adds the collection "forms", which is there already/],
     ['a collection from two', [{ name: 'a', collections: [{ slug: 'x', fields: [] }] }, { name: 'b', collections: [{ slug: 'x', fields: [] }] }], /"b" adds the collection "x"/],
@@ -36,6 +38,30 @@ describe('setting up extensions', () => {
     expect(followUps?.actions?.[0]?.inputs?.[0]?.types).toEqual(['a/email', 'date'])
     expect(questionTypes?.map(({ name }) => name)).toEqual(['a/email'])
     expect(extensions?.map(({ name }) => name)).toEqual(['a', 'b'])
+  })
+
+  it('never takes an action of the site for one of its own', () => {
+    const plan = (actions: FormAction[]) => {
+      const options = applyExtensions({ extensions: [{ name: 'a', actions, followUps: () => [{ id: 'f', type: 'action', action: 'x' }] }], followUps: { actions: [action('x')] } })
+      return planAutomatic(options, { definition }, createQuestionTypes(), options.followUps!.actions!)
+    }
+    expect(plan([action('x')])).toMatchObject({ planned: [{ action: 'a/x' }], problems: [] })
+    expect(plan([])).toMatchObject({ planned: [{ action: 'a/x' }], problems: [expect.stringContaining('The extension "a" can’t do its part')] })
+  })
+
+  it('lets no extension change the form or what another one said', () => {
+    const inputs = { i: 'email' }
+    const with_ = (name: string, followUps: ServerExtension['followUps']): ServerExtension => ({ name, actions: [{ ...action('x'), inputs: [{ name: 'i', label: 'I', required: true }] }], followUps })
+    const options = applyExtensions({ extensions: [with_('a', () => [{ id: 'f', type: 'action', action: 'x', inputs }]), with_('b', ({ definition }) => { inputs.i = 'gone'; definition.pages.length = 0; return [] })] })
+    const form = structuredClone(definition)
+    const { planned, problems } = planAutomatic(options, { definition: form }, createQuestionTypes(), options.followUps!.actions!)
+    expect({ planned, problems, form }).toEqual({ planned: [{ id: 'f', type: 'action', action: 'a/x', inputs: { i: 'email' } }], problems: [], form: definition })
+  })
+
+  it('can be called like something every object has', async () => {
+    const site = await createSite({ extensions: [{ name: 'constructor', version: 2, migrate: {} }] })
+    const { id } = await site.createForm()
+    expect((await site.request('GET', `/forms/${id}/live`)).status).toBe(200)
   })
 
   it('lets only the site replace a question type', () => {
@@ -179,7 +205,7 @@ describe('an extension at work', () => {
 
   it('adds its question types', async () => {
     const form = await site.createForm({ definition: { pages: [{ id: 'p', questions: [{ id: 'w', type: 'words/word', label: 'One word' }] }] } })
-    expect((await site.submit(form.id, { answers: { w: 'two words' } })).body.answers).toEqual({ w: { code: 'oneWord' } })
+    expect((await site.submit(form.id, { answers: { w: 'two words' } })).body.answers).toEqual({ w: { code: 'words/oneWord' } })
     expect((await site.submit(form.id, { answers: { w: 'word' } })).body).toEqual({ ok: true })
   })
 

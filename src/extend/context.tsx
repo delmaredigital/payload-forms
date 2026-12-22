@@ -14,8 +14,12 @@ export const AdminExtensions = createContext<readonly AdminExtension[]>([])
 export function createAdminExtension<Settings = any, Value = any>(extension: AdminExtension<Settings, Value>) {
   return function FormsExtension({ children }: { children?: ReactNode }) {
     const others = useContext(AdminExtensions)
-    // Payload can put a provider in twice, for example when two plugins name it.
-    const all = useMemo(() => [...others.filter(({ name }) => name !== extension.name), extension], [others])
+    const all = useMemo(() => {
+      const same = others.find(({ name }) => name === extension.name)
+      // Payload can put a provider in twice, for example when two plugins name it. Another one with its name is a mistake.
+      if (same && same !== extension) console.error(`[payload-forms] Two different extensions are called "${extension.name}". Only the first one is used.`)
+      return same ? others : [...others, extension]
+    }, [others])
     return <AdminExtensions value={all}>{children}</AdminExtensions>
   }
 }

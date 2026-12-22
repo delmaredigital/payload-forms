@@ -149,6 +149,6 @@ export interface BuilderSettings {
   uploads: boolean
   /** Whether the site says who sees restricted answers. */
   restricted?: boolean
-  /** The names of the extensions that have a part in the admin panel. */
-  extensions?: string[]
+  /** The extensions of the site. `admin` when they have a part in the admin panel. */
+  extensions?: { name: string; version: number; admin?: boolean }[]
 }

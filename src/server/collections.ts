@@ -1,5 +1,5 @@
 import { APIError, type Access, type CollectionAfterDeleteHook, type CollectionBeforeDeleteHook, type CollectionConfig, type CollectionSlug, type PayloadRequest } from 'payload'
-import { checkExtensions, validateDefinition, validateFollowUps, type FormDefinition } from '../core/index.js'
+import { checkExtensions, outdated, validateDefinition, validateFollowUps, type FormDefinition } from '../core/index.js'
 import { isRecord, stableStringify } from '../core/util.js'
 import { encryptionHooks } from './encrypt.js'
 import { idField } from './ids.js'
@@ -7,7 +7,7 @@ import { createEndpoints, createResponseEndpoints } from './endpoints.js'
 import { planAutomatic } from './extensions.js'
 import { fileCollection } from './files.js'
 import { hideRestricted, noFilters, readFiles, restrictedFields, restrictedIn } from './restricted.js'
-import { outdated, upgradeDefinition, upgradeHooks, upgradeSettings } from './versions.js'
+import { upgradeDefinition, upgradeHooks, upgradeSettings } from './versions.js'
 import { latestVersion, type VersionDoc } from './live.js'
 import { claim, lockCollection, release } from './locks.js'
 import type { BuilderSettings, FormsContext } from './options.js'
@@ -31,7 +31,7 @@ export function createCollections(context: FormsContext): CollectionConfig[] {
   const actions = (options.followUps?.actions ?? []).map(({ name, label, description, inputs, hidden }) => ({ name, label, description, inputs, ...(hidden && { hidden }) }))
   const media = options.media === undefined ? undefined : [options.media].flat()
 
-  const custom = { payloadForms: { formURL: options.formURL, media, slugs, actions, encrypted: Boolean(encrypt), uploads: Boolean(options.uploads), restricted: Boolean(options.access?.readRestricted), extensions: extensions.filter(({ admin }) => admin).map(({ name }) => name) } satisfies BuilderSettings }
+  const custom = { payloadForms: { formURL: options.formURL, media, slugs, actions, encrypted: Boolean(encrypt), uploads: Boolean(options.uploads), restricted: Boolean(options.access?.readRestricted), extensions: extensions.map(({ name, version = 1, admin }) => ({ name, version, ...(admin && { admin: true }) })) } satisfies BuilderSettings }
 
   const encryption = encrypt ? encryptionHooks(encrypt) : undefined
   const upgrades = (upgrade: typeof upgradeDefinition) => (extensions.length ? { hooks: upgradeHooks(extensions, upgrade) } : {})
@@ -62,10 +62,11 @@ export function createCollections(context: FormsContext): CollectionConfig[] {
         name: 'definition', type: 'json', required: true, ...upgrades(upgradeDefinition),
         // Payload skips this for drafts, so a half-built form can be saved but not published.
         validate: (value: unknown) => {
+          // First, because old settings can look wrong in many ways.
+          const old = outdated(extensions, value, undefined)
+          if (old.length) return otherVersion(old)
           const issues = validateDefinition(value, types)
           if (!issues.length) {
-            const old = outdated(extensions, value, undefined)
-            if (old.length) return otherVersion(old)
             // Nobody could see the answers, and the editor would find out too late.
             return !options.access?.readRestricted && restrictedIn(value as FormDefinition).length ? 'This site doesn’t say who may see restricted answers. Ask your developer to set `access.readRestricted`.' : true
           }
@@ -160,6 +161,8 @@ export function createCollections(context: FormsContext): CollectionConfig[] {
 
   const versions: CollectionConfig = {
     slug: slugs.versions,
+    // Payload calls its own history of a form FormVersion, and GraphQL can't start with two types of one name.
+    graphQL: { singularName: 'PublishedForm', pluralName: 'PublishedForms' },
     labels: { singular: 'Form version', plural: 'Form versions' },
     admin: { group, hidden: true, useAsTitle: 'number' },
     // Written only when a form is published, and never changed afterwards.
@@ -196,7 +199,7 @@ export function createCollections(context: FormsContext): CollectionConfig[] {
       { name: 'form', type: 'relationship', relationTo: slugs.forms, required: true, index: true, ...sent, admin: { readOnly: true, position: 'sidebar' } },
       { name: 'version', type: 'relationship', relationTo: slugs.versions, required: true, ...sent, admin: { hidden: true } },
       {
-        name: 'answers', type: 'json', required: true, access: { ...sent.access, ...(options.access?.readRestricted && { read: noFilters }) },
+        name: 'answers', type: 'json', required: true, access: { ...sent.access, read: noFilters },
         hooks: { beforeChange: encryption?.beforeChange, afterRead: [...(encryption?.afterRead ?? []), hideRestricted(context)] },
         admin: { readOnly: true, disableListColumn: true, disableListFilter: true, ...(builder !== false && { components: { Field: '@delmaredigital/payload-forms/admin#AnswersField' } }) },
       },

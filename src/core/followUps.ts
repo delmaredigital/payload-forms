@@ -170,6 +170,16 @@ export interface AnsweredQuestion {
   restricted?: true
 }
 
+/**
+ * For people who may not see restricted answers: every restricted question is
+ * there, answered or not, because even that can say something.
+ */
+export const hideAnswers = (definition: FormDefinition, answered: readonly AnsweredQuestion[], restricted: readonly string[], locale?: string): AnsweredQuestion[] =>
+  definition.pages.flatMap((page) => page.questions).flatMap((question) => {
+    if (restricted.includes(question.id)) return [{ id: question.id, type: question.type, question: resolveText(question.label, locale), answer: undefined, text: '•••', restricted: true as const }]
+    return answered.find(({ id }) => id === question.id) ?? []
+  })
+
 /** The answers in the order of the form, with the wording the visitor saw. */
 export function readAnswers(definition: FormDefinition, answers: Answers, types: QuestionTypes = defaultQuestionTypes, locale?: string, yesNo: readonly [string, string] = ['Yes', 'No']): AnsweredQuestion[] {
   return definition.pages.flatMap((page) => page.questions).flatMap((question) => {

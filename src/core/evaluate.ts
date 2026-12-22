@@ -1,3 +1,4 @@
+import { extensionOf, ownError } from './extensions.js'
 import { defaultQuestionTypes } from './questionTypes.js'
 import type { AnswerError, AnswerKind, Answers, Condition, FormDefinition, Operator, Question, QuestionTypes, Rule } from './types.js'
 import { isRecord, own } from './util.js'
@@ -88,7 +89,7 @@ export function evaluateForm(definition: FormDefinition, input: unknown, types: 
       return
     }
     const parsed = type.parse(value, question.settings ?? {})
-    const problem = 'error' in parsed ? parsed.error : check?.(question, parsed.value)
+    const problem = 'error' in parsed ? ownError(extensionOf(question.type), parsed.error) : check?.(question, parsed.value)
     if (problem || 'error' in parsed) {
       errors[question.id] = problem!
       invalid.add(question.id)

@@ -1,6 +1,8 @@
 import { mkdtempSync } from 'node:fs'
+import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { createLocalReq } from 'payload'
 import { beforeAll, describe, expect, it, vi } from 'vitest'
 import type { FormAction, FormDefinition } from '../../src/index.js'
 import { createSite, type Site } from './fixture.js'
@@ -87,6 +89,64 @@ describe.each([['as they are', undefined], ['encrypted', true]])('restricted ans
     if (!encrypt) expect(await found('Ada')).toBe(1)
   })
 
+  it('come out no other way either', async () => {
+    const editor = site.tokens.editor
+    const where = 'where[answers.health][equals]=Asthma'
+    // Each of these would say whether a guess was right.
+    for (const [method, path] of [['GET', `/form-responses/count?${where}`], ['PATCH', `/form-responses?${where}`], ['DELETE', `/form-responses?${where}`]] as const) {
+      const { status, body } = await site.request(method, path, method === 'PATCH' ? { note: 'x' } : undefined, { as: editor })
+      expect([method, status]).toEqual([method, 400])
+      expect(JSON.stringify(body)).not.toMatch(/Asthma.*Asthma|52100/)
+    }
+    expect((await as(lead).get(`/form-responses/${response}`)).body.note ?? '').not.toBe('x')
+    expect((await site.request('POST', `/form-responses/${response}/duplicate`, {}, { as: editor })).status).toBe(403)
+    for (const body of [await site.request('PATCH', `/form-responses?where[id][equals]=${response}`, { note: 'Bulk' }, { as: editor }), await site.request('PATCH', `/form-responses/${response}?select[answers]=true`, { note: 'One' }, { as: editor })]) {
+      expect(body.status).toBe(200)
+      expect(JSON.stringify(body)).toContain('Ada')
+      expect(JSON.stringify(body)).not.toMatch(/Asthma|52100/)
+    }
+  })
+
+  it.skipIf(process.env.PAYLOAD_MAJOR === '4')('stay out of GraphQL', async () => {
+    // It comes with @payloadcms/next.
+    const near = createRequire(createRequire(import.meta.url).resolve('@payloadcms/next/routes'))
+    const [{ configToSchema }, { graphql }] = await Promise.all([import(near.resolve('@payloadcms/graphql')), import(near.resolve('graphql'))])
+    const { schema } = configToSchema(site.config)
+    const ask = async (email: string, source: string) => {
+      const { docs: [user] } = await site.payload.find({ collection: 'users', where: { email: { equals: email } }, overrideAccess: true } as never) as any
+      const req = await createLocalReq({ user: { ...user, collection: 'users' } }, site.payload)
+      return JSON.stringify(await graphql({ schema, source, contextValue: { req, headers: {} } }))
+    }
+    const all = '{ FormResponses { docs { answers } } FormDeliveries { docs { response { answers withheld } } } }'
+    expect(await ask('lead@example.com', all)).toContain('Asthma')
+    const seen = await ask('users@example.com', all)
+    expect(seen).toContain('Ada')
+    expect(seen).toContain('withheld')
+    expect(seen).not.toMatch(/Asthma|52100/)
+    expect(await ask('users@example.com', '{ FormResponses(where: { answers: { like: "Asthma" } }) { totalDocs } }')).not.toContain('totalDocs":1')
+  })
+
+  it('count from the moment a question is restricted, also for someone who still has the form of before', async () => {
+    const question = (restricted?: true) => ({ pages: [{ id: 'p', questions: [{ id: 'cv', type: 'file', label: 'CV', restricted }, { id: 'health', type: 'shortText', label: 'Health', restricted }] }] })
+    const { id } = await site.createForm({ definition: question(), followUps: [{ id: 'a', type: 'email', to: { addresses: ['team@example.com'] }, subject: 'S', message: '{{answers}}' }] })
+    const upload = async () => (await site.request('POST', `/forms/${id}/files?question=cv&ending=pdf&version=1`, undefined, { raw: pdf as never, headers: { 'content-type': 'application/octet-stream' } })).body.file
+    const before = await upload()
+    await site.payload.update({ collection: 'forms', id, data: { definition: question(true), _status: 'published' }, overrideAccess: true } as never)
+    const after = await upload()
+    for (const file of [before, after]) expect((await site.submit(id, { version: 1, answers: { health: 'Asthma', cv: [{ id: file, name: 'My file.pdf', size: 1, type: '' }] } })).body).toEqual({ ok: true })
+    expect(JSON.stringify(mail.mock.calls.slice(-2))).not.toContain('Asthma')
+    const mine = (await as(site.tokens.editor).get(`/form-responses?where[form][equals]=${id}`)).body.docs
+    expect(mine.map(({ answers }: any) => answers)).toEqual([{}, {}])
+    expect((await as(site.tokens.editor).get(`/form-files?where[form][equals]=${id}`)).body.totalDocs).toBe(0)
+    expect((await as(lead).get(`/form-files?where[form][equals]=${id}`)).body.totalDocs).toBe(2)
+  })
+
+  it('don’t give away in an email that they were left empty', async () => {
+    const { id } = await site.createForm({ definition, followUps: [{ id: 'a', type: 'email', to: { addresses: ['team@example.com'] }, subject: '{{health}}', message: '{{answers}}' }] })
+    await site.submit(id, { answers: { name: 'Ada' } })
+    expect(mail.mock.calls.at(-1)![0]).toMatchObject({ subject: '•••', text: expect.stringContaining('Health\n•••') })
+  })
+
   it('are left out of exports', async () => {
     const { body } = await as(site.tokens.editor).text(`/forms/${form}/export`)
     expect(body.split('\r\n')[1]).toMatch(/,Ada,Restricted,Restricted,My file\.pdf,Restricted,/)
@@ -106,7 +166,7 @@ describe.each([['as they are', undefined], ['encrypted', true]])('restricted ans
   })
 
   it('are never written into emails, and actions know what is restricted', async () => {
-    const [sent] = mail.mock.calls.at(-1)!
+    const [sent] = mail.mock.calls.find(([{ subject }]) => subject.startsWith('From'))!
     expect(sent.subject).toBe('From Ada: •••')
     expect(sent.text + sent.html).not.toMatch(/Asthma|52100/)
     const { response: given } = run.mock.calls.at(-1)![0]
@@ -134,6 +194,7 @@ describe('without a rule for restricted answers', () => {
     expect((await all()).answers).toEqual({ name: 'Ada' })
     await site.payload.db.updateOne({ collection: 'form-responses', id: (await all()).id, data: { restricted: ['name'] } } as never)
     expect(await all()).toMatchObject({ answers: {}, withheld: ['name'] })
+    expect((await site.request('GET', '/form-responses?where[answers.name][equals]=Ada', undefined, { as: site.tokens.editor })).status).toBe(400)
   })
   it('refuses an email that would answer to a restricted address', async () => {
     const site = await createSite({ access: { readRestricted: () => true } })

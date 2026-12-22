@@ -134,10 +134,8 @@ export function validateDefinition(input: unknown, types: QuestionTypes = defaul
       if (!isRecord(settings)) return report([...at, 'settings'], 'The settings are not valid.', id)
       const before = issues.length
       known(settings, Object.keys(type.settings ?? {}), [...at, 'settings'], id)
-      for (const [key, check] of Object.entries(type.settings ?? {})) {
-        if (settings[key] === undefined && key !== 'choices') continue
-        const problem = check(settings[key])
-        if (problem) report([...at, 'settings', key], `${key} ${problem}.`.replace(' :', ':'), id)
+      for (const [key, problem] of settingProblems(type, settings)) {
+        report([...at, 'settings', key], `${key} ${problem}.`.replace(' :', ':'), id)
       }
       const problem = issues.length === before ? type.checkSettings?.(settings) : undefined
       if (problem) report([...at, 'settings'], `${problem}.`, id)
@@ -148,6 +146,13 @@ export function validateDefinition(input: unknown, types: QuestionTypes = defaul
   if (!answerable) report(['pages'], 'The form has no questions.')
   return issues
 }
+
+/** What is wrong with single settings of a question, by their names. */
+export const settingProblems = (type: QuestionType, settings: Record<string, unknown>): [string, string][] =>
+  Object.entries(type.settings ?? {}).flatMap(([key, check]): [string, string][] => {
+    const problem = settings[key] === undefined && key !== 'choices' ? undefined : check(settings[key])
+    return problem ? [[key, problem]] : []
+  })
 
 export function valueFits(type: QuestionType, settings: Record<string, unknown>, operator: string, value: unknown): boolean {
   if (NO_VALUE.has(operator)) return value === undefined

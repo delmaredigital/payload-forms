@@ -108,7 +108,7 @@ function LiveForm(props: Omit<PayloadFormProps, 'extensions'>) {
   } = props
   // Replaced when the form changes while someone is filling it in.
   const [updated, setUpdated] = useState<FormToShow>()
-  const live = updated && updated.id === form.id && updated.version > form.version ? updated : form
+  const live = updated && updated.id === form.id && updated.version >= form.version ? updated : form
   const { definition } = live
   const types = useMemo(() => createQuestionTypes(questionTypes), [questionTypes])
   const tokenFor = useRef(getToken)
@@ -246,7 +246,7 @@ function LiveForm(props: Omit<PayloadFormProps, 'extensions'>) {
     return true
   }
 
-  const submit = async () => {
+  const submit = async (seen: Evaluation) => {
     if (Object.keys(seen.errors).length && showErrors(seen.errors)) return
     setSending(true)
     busy.current = true
@@ -289,13 +289,29 @@ function LiveForm(props: Omit<PayloadFormProps, 'extensions'>) {
     }
   }
 
-  const advance = (event: FormEvent) => {
+  const advance = async (event: FormEvent) => {
     event.preventDefault()
     if (busy.current || !step) return
-    const found = Object.fromEntries(step.questions.flatMap(({ id }) => (seen.errors[id] ? [[id, seen.errors[id]]] : [])))
+    const errorsIn = ({ errors }: Evaluation) => Object.fromEntries(step.questions.flatMap(({ id }) => (errors[id] ? [[id, errors[id]]] : [])))
+    let now = seen
+    let found = errorsIn(now)
+    // What an answer is used for can change without a new version of the form. Nobody should be stopped by a check that is gone.
+    if (Object.keys(found).length && !send && live.checks && !Object.keys(errorsIn(evaluateForm(definition, values, types))).length) {
+      busy.current = true
+      setSending(true)
+      const next = await load.current().catch(() => undefined)
+      busy.current = false
+      setSending(false)
+      if (next && next.version !== live.version) {
+        const evaluation = evaluateForm(next.definition, newest.current, types, checkAnswers(next.checks, answerChecks))
+        showErrors(evaluation.errors, getSteps(next.definition, evaluation))
+        return setNotice(texts(SEND_ERRORS.formChanged!))
+      }
+      if (next) found = errorsIn(now = evaluateForm(definition, values, types, checkAnswers(next.checks, answerChecks)))
+    }
     if (Object.keys(found).length) return void showErrors(found)
     setErrors({})
-    if (isLast) void submit()
+    if (isLast) void submit(now)
     else go(index + 1)
   }
 
@@ -322,7 +338,7 @@ function LiveForm(props: Omit<PayloadFormProps, 'extensions'>) {
   }
   return (
     <Frame {...frame} look={step.page} progress={{ step: index + 1, total: steps.length }}>
-      <form noValidate onSubmit={advance}>
+      <form noValidate onSubmit={(event) => void advance(event)}>
         <div key={`${step.page.id}:${index}`} className="pf__step" ref={stepRef} tabIndex={-1} inert={sending}>
           <StepView step={step} opensPage={steps[index - 1]?.page !== step.page} display={definition.design?.display} values={values} errors={errors} onAnswer={answer} context={context} />
         </div>

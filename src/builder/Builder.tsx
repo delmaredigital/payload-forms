@@ -1,11 +1,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { checkExtensions, checksOf, createQuestionTypes, evaluateForm, extensionData, validateDefinition, validateFollowUps, type ActionInfo, type AnswerCheck, type Evaluation, type FormDefinition, type FormImage, type QuestionType } from '../core/index.js'
+import { checkExtensions, checksOf, createQuestionTypes, evaluateForm, extensionData, validateDefinition, validateFollowUps, type ActionInfo, type AnswerCheck, type Answers, type Evaluation, type FormDefinition, type FormImage, type QuestionType } from '../core/index.js'
 import { PanelBoundary } from '../extend/context.js'
 import type { AdminExtension, OutlinePanelProps } from '../extend/types.js'
 import { Boundary } from '../react/Boundary.js'
 import type { FieldProps, FormContext } from '../react/fields.js'
 import { fontStacks } from '../react/look.js'
-import { PayloadForm } from '../react/PayloadForm.js'
+import { PayloadForm, type SendResult } from '../react/PayloadForm.js'
 import { createTexts } from '../react/texts.js'
 import { themes as builtInThemes, type Theme } from '../templates/index.js'
 import { Canvas } from './Canvas.js'
@@ -73,6 +73,8 @@ export interface BuilderProps extends BuilderExtensions {
   uploads?: boolean
   /** Whether the site says who sees restricted answers, so that editors can restrict questions. */
   canRestrict?: boolean
+  /** Checks the answers of a test like the live form would. */
+  test?: (draft: Draft, answers: Answers) => Promise<SendResult>
   /** The person working on the form, as a first address for emails. */
   me?: string
 }
@@ -136,7 +138,14 @@ export function Builder(props: BuilderProps) {
   const fonts = useMemo(() => ({ ...ownFonts, ...Object.fromEntries(Object.entries(fontStacks).map(([name, stack]) => [name, { label: FONT_LABELS[name] ?? name, stack }])) }), [ownFonts])
   const stacks = useMemo(() => Object.fromEntries(Object.entries(fonts).map(([name, { stack }]) => [name, stack])), [fonts])
   const context = useMemo<FormContext>(() => ({ locale, fallbackLocale: defaultLocale, texts: createTexts(messages), messages, origin, types, components }), [locale, defaultLocale, messages, origin, types, components])
-  const edit = useCallback<Editor['edit']>((update, tag) => { if (!props.readOnly) change((draft) => ({ definition: update(draft.definition) }), tag) }, [change, props.readOnly])
+  // Newer than `definition` while several changes come before the next render. Each has to start from the one before it.
+  const newest = useRef(definition)
+  newest.current = definition
+  const edit = useCallback<Editor['edit']>((update, tag) => {
+    if (props.readOnly) return
+    const next = newest.current = update(newest.current)
+    change({ definition: next }, tag)
+  }, [change, props.readOnly])
   const editor = useMemo<Editor>(() => {
     const words = { definition, types, locale, fallback: defaultLocale }
     return {
@@ -218,7 +227,10 @@ export function Builder(props: BuilderProps) {
   const { published, changed } = status
   const around: Omit<OutlinePanelProps, 'children'> = {
     definition, locale, readOnly: props.readOnly === true, selected, select,
-    move: (id, to) => editor.move(typeof to === 'number' ? ops.stepQuestion(definition, id, to) : ops.findQuestion(definition, id) && ops.moveQuestion(definition, id, to.page, to.index)),
+    move: (id, to) => {
+      const now = newest.current
+      return editor.move(typeof to === 'number' ? ops.stepQuestion(now, id, to) : ops.findQuestion(now, id) && ops.findPage(now, to.page) && ops.moveQuestion(now, id, to.page, to.index))
+    },
   }
   // The first extension is closest to the list. If one breaks, what is inside it is still there.
   const outline = extensions.reduce<React.ReactNode>((children, { name, label, panels }) => (panels?.outline
@@ -311,7 +323,7 @@ export function Builder(props: BuilderProps) {
                 <Device device={device}>
                   <PayloadForm
                     key={attempt} form={{ id: 'test', version: 1, definition, checks: checksOf(draft.followUps, props.actions ?? []) }} answerChecks={answerChecks} locale={locale} fallbackLocale={defaultLocale} questionTypes={allTypes} components={components} fonts={stacks} messages={messages}
-                    serverURL={origin} remember={false} send={async () => ({ ok: true })} upload={async () => ({ file: 'test' + Math.random().toString(36).slice(2) })} onChange={(_, evaluation) => setSeen(evaluation)}
+                    serverURL={origin} remember={false} send={async ({ answers }) => props.test?.(draft, answers) ?? { ok: true }} upload={async () => ({ file: 'test' + Math.random().toString(36).slice(2) })} onChange={(_, evaluation) => setSeen(evaluation)}
                   />
                 </Device>
                 </>

@@ -9,7 +9,7 @@ import { updateIf } from './updateIf.js'
 
 type Id = number | string
 /** Stored with a response, so that someone else can go on when the server stops halfway. */
-export interface Todo { files: Id[]; followUps: PlannedFollowUp[] }
+export interface Todo { files: Id[]; restricted?: Id[]; followUps: PlannedFollowUp[] }
 /**
  * Without transactions, a response is stored in steps. It is `open` while its
  * files are attached. Then one write decides: either it is `accepted`, and from
@@ -56,7 +56,7 @@ export async function complete(context: FormsContext, payload: Payload, { id, fo
   if (!state) return []
   if (state === 'cancelled') return
   if (state === 'open') {
-    if (!(await attachFiles(context, payload, id, todo?.files ?? [], req))) return
+    if (!(await attachFiles(context, payload, id, todo ?? { files: [] }, req))) return
     let problem: unknown
     const accepted = await updateIf(payload, responses, { and: [{ id: { equals: id } }, { state: { equals: 'open' } }] }, { state: 'accepted' }, req).catch((error: unknown) => {
       // A transaction is broken now.

@@ -1,8 +1,7 @@
 import type { Payload, PayloadRequest } from 'payload'
-import { checksOf, missingTypes, type FormDefinition } from '../core/index.js'
+import { checksOf, missingTypes, outdated, type FormDefinition } from '../core/index.js'
 import { maxFileBytes } from './files.js'
 import type { FormsContext, LiveForm } from './options.js'
-import { outdated } from './versions.js'
 
 export interface VersionDoc {
   id: number | string

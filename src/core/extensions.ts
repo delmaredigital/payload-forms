@@ -1,3 +1,4 @@
+import { defaultMessages } from './messages.js'
 import type { AnswerCheck, AnswerError, FormDefinition, Question, QuestionTypes } from './types.js'
 import { isRecord, own } from './util.js'
 
@@ -36,6 +37,10 @@ export const isShortName = (name: unknown): name is string => typeof name === 's
 export const withFullNames = <T>(extension: string, record: Readonly<Record<string, T>> | undefined): Record<string, T> =>
   Object.fromEntries(Object.entries(record ?? {}).map(([name, value]) => [fullName(extension, name), value]))
 
+/** Two extensions can use the same code for different problems, so each gets its own. The built-in ones mean the same everywhere. */
+export const ownError = (extension: string | undefined, error: AnswerError): AnswerError =>
+  (extension && !Object.hasOwn(defaultMessages, error.code) && !error.code.includes('/') ? { ...error, code: fullName(extension, error.code) } : error)
+
 /** The key beside the settings of all extensions that says which version each is. No extension can be called that. */
 export const VERSIONS = '$versions'
 
@@ -48,13 +53,24 @@ export const checkAnswers = (names: Readonly<Record<string, readonly string[]>> 
     for (const name of own(names ?? {}, question.id) ?? []) {
       try {
         const error = own(checks ?? {}, name)?.(value, question)
-        if (error) return error
+        if (error) return ownError(extensionOf(name), error)
       } catch (error) {
         // A mistake in it must not keep anyone from sending the form.
         console.error(`[payload-forms] the answer check "${name}" failed: ${error instanceof Error ? error.name : 'unknown error'}`)
       }
     }
   }
+
+const stampsOf = (value: unknown) => (isRecord(value) ? value : {})
+/** Extensions whose data can't be used: it comes from a newer version than this one, or it couldn't be brought up to date. */
+export const outdated = (extensions: readonly { name: string; version?: number }[], definition: unknown, settings: unknown): string[] =>
+  extensions.filter(({ name, version = 1 }) => [isRecord(definition) && definition.versions, isRecord(settings) && settings[VERSIONS]].some((stamps) => {
+    const stamp = own(stampsOf(stamps), name)
+    return stamp !== undefined && stamp !== version
+  })).map(({ name }) => name)
+/** Notes which versions data was made with, where that isn't known yet. What isn't used is dropped again when it is saved. */
+export const stamped = (extensions: readonly { name: string; version?: number }[], stamps: unknown): Record<string, unknown> =>
+  ({ ...Object.fromEntries(extensions.map(({ name, version = 1 }) => [name, version])), ...stampsOf(stamps) })
 
 /** What an extension keeps on a form or a question. */
 export const extensionData = (data: unknown, name: string): unknown => (isRecord(data) ? own(data, name) ?? undefined : undefined)
@@ -63,7 +79,8 @@ export const extensionData = (data: unknown, name: string): unknown => (isRecord
 export function checkExtensions(extensions: readonly { name: string; check?: ExtensionCheck }[], data: unknown, definition: FormDefinition, types: QuestionTypes): ExtensionIssue[] {
   return extensions.flatMap(({ name, check }) => {
     try {
-      return check?.({ definition, settings: extensionData(data, name), types }) ?? []
+      // A copy, so that looking at the form can't change it.
+      return check?.({ definition: structuredClone(definition), settings: structuredClone(extensionData(data, name)), types }) ?? []
     } catch (error) {
       // Publishing something nobody could check would be worse than not publishing.
       return [{ message: `The extension "${name}" couldn’t check this form: ${error instanceof Error ? error.message : 'unknown error'}` }]

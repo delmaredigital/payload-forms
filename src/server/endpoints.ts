@@ -1,5 +1,5 @@
 import { commitTransaction, headersWithCors, initTransaction, killTransaction, type Endpoint, type Payload, type PayloadRequest, type Where } from 'payload'
-import { checkAnswers, checkFile, checksOf, evaluateForm, extensionData, fileType, missingTypes, readAnswers, ruleHolds, type AnswerError, type FileSettings } from '../core/index.js'
+import { checkAnswers, checkFile, checksOf, evaluateForm, extensionData, fileType, missingTypes, outdated, readAnswers, ruleHolds, validateDefinition, type AnswerError, type FileSettings, type FormDefinition } from '../core/index.js'
 import { isRecord } from '../core/util.js'
 import { findLive, followUpsOf, forVisitors, toId, type FormLookup, type VersionDoc } from './live.js'
 import type { FormsContext, VerifyArgs } from './options.js'
@@ -12,7 +12,8 @@ import { newId } from './ids.js'
 import { cancel, complete, digestOf, findStarted, settleStarted, type StartedResponse, type Todo } from './responses.js'
 import { createMemoryStore } from './rateLimit.js'
 import { restrictedIn } from './restricted.js'
-import { outdated } from './versions.js'
+import { planAutomatic } from './extensions.js'
+import { upgradeDefinition, upgradeSettings } from './versions.js'
 
 export type SubmitErrorCode =
   | 'badRequest' | 'tooLarge' | 'tooManyRequests' | 'notFound' | 'notAllowed'
@@ -52,6 +53,17 @@ export function createEndpoints(context: FormsContext): Endpoint[] {
       if (live.closed) return refuse(req, 'closed')
       return reply(req, forVisitors(context, live), 200)
     },
+  }
+
+  /** Checks answers like the live form does, also for what only happens for some of them. */
+  const evaluate = (version: Pick<VersionDoc, 'definition' | 'followUps' | 'automatic'>, input: unknown) => {
+    const run = (checks: Record<string, string[]>) => evaluateForm(version.definition, input, types, checkAnswers(checks, options.answerChecks))
+    const followUps = followUpsOf(version)
+    const seen = run(checksOf(followUps, actions))
+    if (Object.keys(seen.errors).length) return { seen, errors: seen.errors }
+    // What only happens for some responses asks for something only of those. The browser wasn't told.
+    const late = checksOf(followUps, actions, ({ when }) => when !== undefined && ruleHolds(when, seen))
+    return { seen, errors: Object.keys(late).length ? run(late).errors : {} }
   }
 
   const submit: Endpoint = {
@@ -114,12 +126,11 @@ export function createEndpoints(context: FormsContext): Endpoint[] {
       const version = await usableVersion(req, form.id, latest, body.version as number)
       if (!version) return refuse(req, 'formChanged')
 
-      const seen = evaluateForm(version.definition, body.answers, types, checkAnswers(checksOf(followUpsOf(version), actions), options.answerChecks))
-      if (Object.keys(seen.errors).length) return refuse(req, 'invalidAnswers', seen.errors)
-      // What only happens for some responses asks for something only of those. The browser wasn't told.
-      const { errors: late } = evaluateForm(version.definition, body.answers, types, checkAnswers(checksOf(followUpsOf(version), actions, ({ when }) => ruleHolds(when, seen)), options.answerChecks))
-      if (Object.keys(late).length) return refuse(req, 'invalidAnswers', late)
-      const { answers, files, errors } = options.uploads ? await findFiles(context, req, form.id, version.definition, seen.answers) : { answers: seen.answers, files: [], errors: undefined }
+      const { seen, errors: wrong } = evaluate(version, body.answers)
+      if (Object.keys(wrong).length) return refuse(req, 'invalidAnswers', wrong)
+      // Whoever restricts a question expects that from then on, also from those who still have the form of before.
+      const restricted = [...new Set([...restrictedIn(version.definition), ...restrictedIn(latest.definition)])]
+      const { answers, files, restricted: hidden, errors } = options.uploads ? await findFiles(context, req, form.id, version.definition, seen.answers, restricted) : { answers: seen.answers, files: [], restricted: undefined, errors: undefined }
       // The other copy of the same request may have used the files a moment ago.
       if (errors) return await repeated() ?? refuse(req, 'invalidAnswers', errors)
 
@@ -129,14 +140,13 @@ export function createEndpoints(context: FormsContext): Endpoint[] {
 
       const locale = toLocale(body.locale)
       const fileQuestions = new Set(version.definition.pages.flatMap(({ questions }) => questions).filter(({ type }) => type === 'file').map(({ id }) => id))
-      const todo: Todo = { files, followUps: planFollowUps(version, seen) }
+      const todo: Todo = { files, ...(hidden && { restricted: hidden }), followUps: planFollowUps(version, seen) }
       const created: StartedResponse = { id: newId(), form: form.id, todo, state: files.length || todo.followUps.length ? 'open' : null }
       let ready: (number | string)[] | undefined
       // The response and what has to happen next are stored together, where the database has transactions.
       const own = await initTransaction(req)
       try {
-        const texts = options.responses?.encrypt ? [] : readAnswers(version.definition, answers, types, locale).filter(({ answer, restricted }) => !restricted && typeof answer !== 'boolean').map(({ text }) => text)
-        const restricted = restrictedIn(version.definition)
+        const texts = options.responses?.encrypt ? [] : readAnswers(version.definition, answers, types, locale).filter(({ id, answer }) => !restricted.includes(id) && typeof answer !== 'boolean').map(({ text }) => text)
         await payload.create({
           collection: slugs.responses, depth: 0,
           data: {
@@ -242,7 +252,7 @@ export function createEndpoints(context: FormsContext): Endpoint[] {
       if (problem) return bad(problem)
       if (!contentFits(ending, data as Buffer)) return bad({ code: 'fileContent' })
       try {
-        return reply(req, { ok: true, file: await storeFile(context, req, { form: live.form.id, question: question.id, restricted: question.restricted, ending, data: data as Buffer }) } satisfies UploadResult, 200)
+        return reply(req, { ok: true, file: await storeFile(context, req, { form: live.form.id, question: question.id, restricted: question.restricted || restrictedIn(live.latest.definition).includes(question.id), ending, data: data as Buffer }) } satisfies UploadResult, 200)
       } catch (error) {
         payload.logger.error({ msg: `[payload-forms] could not store a file for form ${live.form.id}: ${safeMessage(error)}` })
         return refuse(req, 'unavailable')
@@ -263,6 +273,26 @@ export function createEndpoints(context: FormsContext): Endpoint[] {
     const [version, next] = docs as unknown as VersionDoc[]
     if (!version || !next || version.number !== number || missingTypes(version.definition, types).length || outdated(options.extensions ?? [], version.definition, version.extensions).length) return
     return Date.now() - Date.parse(next.createdAt) <= graceMinutes * 60_000 ? version : undefined
+  }
+
+  /** Lets the builder's test check answers like the live form would. Stores nothing. */
+  const test: Endpoint = {
+    path: '/:id/test', method: 'post',
+    handler: async (req) => {
+      const { payload } = req
+      const id = toId(context, payload, req.routeParams?.id)
+      // Only for those who may see the form.
+      if (!req.user || id === undefined || !(await payload.findByID({ collection: slugs.forms, id, draft: true, depth: 0, disableErrors: true, req, overrideAccess: false }))) return refuse(req, 'notFound')
+      const body = await readJson(req, 2_000_000)
+      if (body === 'tooLarge') return refuse(req, 'tooLarge')
+      if (!isRecord(body)) return refuse(req, 'badRequest')
+      const own = options.extensions ?? []
+      const [definition, extensions] = [upgradeDefinition(own, body.definition, 'current') as FormDefinition, upgradeSettings(own, body.extensions, 'current')]
+      // What is wrong with the form itself comes up when it is published.
+      if (validateDefinition(definition, types).length || outdated(own, definition, extensions).length) return accept(req)
+      const { errors } = evaluate({ definition, followUps: body.followUps, automatic: planAutomatic(options, { definition, extensions }, types, actions).planned }, body.answers)
+      return reply(req, (Object.keys(errors).length ? { ok: false, error: 'invalidAnswers', answers: errors } : { ok: true }) satisfies SubmitResult, 200)
+    },
   }
 
   /** The pictures the templates use. */
@@ -325,7 +355,7 @@ export function createEndpoints(context: FormsContext): Endpoint[] {
     },
   }
 
-  return [picture, read, submit, exportCsv, ...(options.uploads ? [upload] : [])]
+  return [picture, read, submit, test, exportCsv, ...(options.uploads ? [upload] : [])]
 }
 
 /** Responses read at once for an export. */

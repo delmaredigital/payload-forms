@@ -1,5 +1,5 @@
 import { commitTransaction, initTransaction, killTransaction, type Payload, type PayloadRequest } from 'payload'
-import { extensionOf, isRecord, readAnswers, ruleHolds, writeEmail, type AnsweredQuestion, type Answers, type Evaluation, type FileAnswer, type FollowUp, type FormDefinition } from '../core/index.js'
+import { extensionOf, hideAnswers, isRecord, outdated, readAnswers, ruleHolds, writeEmail, type AnsweredQuestion, type Answers, type Evaluation, type FileAnswer, type FollowUp, type FormDefinition } from '../core/index.js'
 import { own } from '../core/util.js'
 import type { FormAction } from './actions.js'
 import { isEncrypted } from './encrypt.js'
@@ -7,6 +7,7 @@ import { newId } from './ids.js'
 import { followUpsOf, latestVersion, type VersionDoc } from './live.js'
 import { PlainError, withoutAnswers } from './log.js'
 import type { FormsContext } from './options.js'
+import { restrictedIn } from './restricted.js'
 import { updateIf } from './updateIf.js'
 import { keepSettings, readSettings } from './versions.js'
 
@@ -131,7 +132,7 @@ async function run(context: FormsContext, payload: Payload, { id, form: formId, 
   const { slugs, types, options } = context
   // In the transaction, if there is one: another connection may not be free.
   const full = { depth: 0, overrideAccess: true, req } as const
-  const response = (await payload.findByID({ collection: slugs.responses, id: responseId, ...full })) as unknown as { id: Id; createdAt: string; version: Id; answers: Answers; locale?: string | null }
+  const response = (await payload.findByID({ collection: slugs.responses, id: responseId, ...full })) as unknown as { id: Id; createdAt: string; version: Id; answers: Answers; locale?: string | null; restricted?: string[] | null }
   const [version, form] = await Promise.all([
     payload.findByID({ collection: slugs.versions, id: response.version, ...full }) as unknown as Promise<{ definition: FormDefinition }>,
     payload.findByID({ collection: slugs.forms, id: formId, draft: false, ...full }) as unknown as Promise<{ id: Id; title: string }>,
@@ -139,7 +140,12 @@ async function run(context: FormsContext, payload: Payload, { id, form: formId, 
   const locale = response.locale ?? undefined
   if (isEncrypted(response.answers)) throw new PlainError('The answers can’t be read with the current key.')
   const answers = isRecord(response.answers) ? response.answers : {}
-  const questions = readAnswers(version.definition, answers, types, locale)
+  // An action could otherwise do something with settings or answers it misreads.
+  const old = outdated(options.extensions ?? [], version.definition, undefined)
+  if (old.length) throw new PlainError(`What these extensions keep in this form is from another version: ${old.join(', ')}.`)
+  // Also what was restricted only after the visitor opened the form.
+  const restricted = [...new Set([...restrictedIn(version.definition), ...(response.restricted ?? [])])]
+  const questions = readAnswers(version.definition, answers, types, locale).map((question) => (restricted.includes(question.id) ? { ...question, restricted: true as const } : question))
   // Kept for the caller, which must not write any of it into an error message.
   const remember = (value: unknown): void => { if (typeof value === 'string') typed.push(value); else if (typeof value === 'object' && value) Object.values(value).forEach(remember) }
   questions.forEach(({ answer, text }) => { remember(answer); remember(text) })
@@ -148,8 +154,8 @@ async function run(context: FormsContext, payload: Payload, { id, form: formId, 
     const toVisitor = 'question' in followUp.to
     const to = 'question' in followUp.to ? own(answers, followUp.to.question) : followUp.to.addresses
     if (typeof to !== 'string' && !Array.isArray(to)) throw new PlainError('There is no address to send this to.')
-    const replyTo = followUp.replyTo && !questions.find(({ id }) => id === followUp.replyTo)?.restricted && own(answers, followUp.replyTo)
-    const content = writeEmail(followUp, questions, { locale: toVisitor ? locale : undefined, toVisitor })
+    const replyTo = followUp.replyTo && !restricted.includes(followUp.replyTo) && own(answers, followUp.replyTo)
+    const content = writeEmail(followUp, hideAnswers(version.definition, questions, restricted, locale), { locale: toVisitor ? locale : undefined, toVisitor })
     await payload.sendEmail({ to, ...content, ...(typeof replyTo === 'string' && { replyTo }), ...(options.followUps?.from && { from: options.followUps.from }) })
     return
   }
