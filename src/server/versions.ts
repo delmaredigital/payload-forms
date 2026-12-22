@@ -74,7 +74,9 @@ export function upgradeDefinition(extensions: Extensions, value: unknown, missin
       } catch (error) {
         if (!known) throw error
         // The form closes, and the answers to its other questions stay readable.
-        question.unreadable = (error instanceof Error && error.message) || 'its settings could not be brought up to date'
+        question.unreadable = 'its settings could not be brought up to date'
+        // Only here, because the reason above is also kept with follow-ups.
+        payload?.logger.error({ msg: `[payload-forms] the extension "${name}" could not bring the settings of "${question.id}" from version ${from} up to date: ${error instanceof Error ? error.message : 'unknown error'}` })
       }
     }
     // Only when all of it worked.

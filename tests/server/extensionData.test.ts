@@ -136,7 +136,7 @@ describe('settings that aren’t valid after an update', () => {
     await other.payload.db.updateOne({ collection: 'form-versions', id: version.id, data: { definition: old } } as never)
     expect((await other.request('GET', `/forms/${id}/live`)).status).toBe(410)
     const { docs: [after] } = await other.payload.find({ collection: 'form-versions', ...full } as never) as any
-    expect(after.definition).toMatchObject({ pages: [{ questions: [{ settings: { count: 5 }, unreadable: expect.stringContaining('has to return') }, {}] }] })
+    expect(after.definition).toMatchObject({ pages: [{ questions: [{ settings: { count: 5 }, unreadable: 'its settings could not be brought up to date' }, {}] }] })
     // Nothing was written, so a corrected extension finds what it needs.
     expect(await raw2(other, version.id)).toEqual(old)
   })
