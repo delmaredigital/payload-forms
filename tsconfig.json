@@ -10,6 +10,7 @@
     "jsx": "react-jsx",
     "isolatedModules": true,
     "noEmit": true,
+    "allowImportingTsExtensions": true,
     "types": ["node"],
     "paths": { "@delmaredigital/payload-forms": ["./src/index.js"], "@delmaredigital/payload-forms/*": ["./src/*/index.js"] }
   },

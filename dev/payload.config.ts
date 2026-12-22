@@ -4,7 +4,7 @@ import { sqliteAdapter } from '@payloadcms/db-sqlite'
 import { buildConfig } from 'payload'
 import sharp from 'sharp'
 import { formsPlugin, webhook } from '@delmaredigital/payload-forms'
-import { people } from './extensions/people/index.js'
+import { people } from './extensions/people/index.ts'
 
 const dir = path.dirname(fileURLToPath(import.meta.url))
 

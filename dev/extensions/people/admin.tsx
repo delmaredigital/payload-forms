@@ -2,7 +2,7 @@
 
 import { Check, createAdminExtension, Section, SelectRow, type FormPanelProps, type QuestionPanelProps, type ResponsePanelProps } from '@delmaredigital/payload-forms/extend'
 import { useEffect, useState } from 'react'
-import { check, NAME, ROLES, ROLE_TYPES, rolesOf, type Role, type Settings } from './shared.js'
+import { check, NAME, ROLES, ROLE_TYPES, rolesOf, type Role, type Settings } from './shared.ts'
 
 const LABELS: Record<Role, string> = { name: 'Their name', email: 'Their email', phone: 'Their phone number' }
 

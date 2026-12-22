@@ -1,5 +1,5 @@
 import type { ServerExtension } from '@delmaredigital/payload-forms'
-import { check, NAME, rolesOf, type Settings } from './shared.js'
+import { check, NAME, rolesOf, type Settings } from './shared.ts'
 
 /**
  * An example of an extension that uses most of what there is. Editors say which
