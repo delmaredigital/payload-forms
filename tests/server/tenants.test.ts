@@ -612,6 +612,22 @@ it('asks again when a request is used for someone else', async () => {
   expect(await read()).not.toContain('Secret')
 })
 
+it('lets nobody who may not see responses hand them to another team', async () => {
+  // The site lets this person build forms of both teams, but the responses are for others.
+  const site = await createSite({
+    access: { manage: () => false },
+    overrides: { forms: (collection) => ({ ...collection, access: { ...collection.access, read: ({ req }) => Boolean(req.user), update: ({ req }) => (req.user ? { tenant: { in: [1, 2] } } : false) }, fields: [...collection.fields, tenantField as never] }) },
+  }, { collections: [{ slug: 'tenants', fields: [{ name: 'name', type: 'text' }] }] })
+  for (const name of ['One', 'Two']) await site.payload.create({ collection: 'tenants' as never, data: { name } as never, overrideAccess: true })
+  const { id } = await site.createForm({ tenant: 1 })
+  const move = (tenant: number, more: object = {}) => site.request('PATCH', `/forms/${id}?depth=0`, { tenant, ...more }, { as: site.tokens.editor })
+  // Without responses, there is nothing to give away.
+  expect([(await move(2)).status, (await move(1)).status]).toEqual([200, 200])
+  await site.submit(id, { answers: { email: 'secret@example.com' } })
+  expect((await move(2)).body.errors[0].message).toContain('only someone who has access to them')
+  expect((await move(1, { title: 'Other title' })).body.doc).toMatchObject({ tenant: 1, title: 'Other title' })
+})
+
 it('starts a form for the team that the site picks', async () => {
   const site = await createSite({
     access: { manage: ({ req }) => (req.user ? { tenant: { equals: 1 } } : false) },

@@ -79,8 +79,9 @@ export const keepInReach = (context: FormsContext): CollectionBeforeChangeHook =
   if (!changedIn(paths, data, stored, flattenedFields).length || !(await hasResponses(context, req, id))) {
     if (await meets(change, where)) return data
   } else {
-    // Those who move responses have to be allowed to see them, here and there.
-    if (!(await meets({ ...change, data: stored, before: stored }, byOwner(where)))) {
+    // Those who move responses have to be allowed to see them, here and there. `manage` can also
+    // be a plain no, for people who build forms and never see what is sent.
+    if (!manage || !(await meets({ ...change, data: stored, before: stored }, byOwner(where)))) {
       throw new APIError('This form has responses, so only someone who has access to them now can move it.', 403, null, true)
     }
     if (await meets(change, byOwner(where))) return data
