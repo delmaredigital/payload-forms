@@ -12,6 +12,8 @@ import { upgradeDefinition, upgradeHooks, upgradeSettings } from './versions.js'
 import { latestVersion, type VersionDoc } from './live.js'
 import { keepInReach, keepResponses, noteRestore, refuseShorter } from './moves.js'
 import { claim, lockCollection, release } from './locks.js'
+import { clearDeletion, finishDeletions, noteDeletion } from './deletions.js'
+import { inTransaction, isConflict } from './mongo.js'
 import { deleteRegister, givePlacesBack, placesCollection } from './places.js'
 import { safeMessage } from './log.js'
 import type { BuilderSettings, FormsContext } from './options.js'
@@ -130,6 +132,8 @@ export function createCollections(context: FormsContext): CollectionConfig[] {
             if (!(await claim(req.payload, slugs.locks, key, req))) throw changedMeanwhile()
             req.context.payloadFormsLock = key
           }
+          // JSON has nothing undefined, and MongoDB would make it null. That is not the same to an extension.
+          for (const field of ['definition', 'followUps', 'extensions']) if (data[field]) data[field] = JSON.parse(JSON.stringify(data[field]))
           return { ...data, autosaved: savedByBuilder(req) && data._status !== 'published' }
         },
       ],
@@ -167,10 +171,10 @@ export function createCollections(context: FormsContext): CollectionConfig[] {
             throw new APIError('This form has responses. Delete them first, or stop accepting responses instead.', 409, null, true)
           }
         },
-        remember(slugs.versions, 'form'),
-        ...(options.uploads ? [remember(slugs.files, 'form')] : []),
+        remember(context, slugs.versions, 'form'),
+        ...(options.uploads ? [remember(context, slugs.files, 'form')] : []),
       ],
-      afterDelete: [forget, ({ id, req }) => deleteRegister(context, req.payload, id, req)],
+      afterDelete: [forget(context), ({ id, req }) => deleteRegister(context, req.payload, id, req)],
       afterError: [
         async ({ req }) => {
           // A save that failed must not stand in the way of the next one. With transactions the lock is gone already.
@@ -254,15 +258,15 @@ export function createCollections(context: FormsContext): CollectionConfig[] {
     indexes: [{ fields: ['form', 'key'], unique: true }, { fields: ['form', 'createdAt'] }],
     endpoints: createResponseEndpoints(context),
     hooks: {
-      beforeDelete: [remember(slugs.deliveries, 'response'), ...(options.uploads ? [remember(slugs.files, 'response')] : [])],
-      afterDelete: [forget, async ({ doc, id, req }) => {
+      beforeDelete: [remember(context, slugs.deliveries, 'response'), ...(options.uploads ? [remember(context, slugs.files, 'response')] : [])],
+      afterDelete: [forget(context), async ({ doc, id, req }) => {
         const form = isRecord(doc.form) ? doc.form.id as number | string : doc.form as number | string | null | undefined
         if (form === null || form === undefined) return
         try {
           await givePlacesBack(context, req.payload, { form, id }, req)
         } catch (error) {
           // With transactions, this brings the response back. Without, it is gone, and its place comes free later: see `dropGone`.
-          if (req.transactionID) throw error
+          if (await inTransaction(req)) throw isConflict(error) ? new APIError('Someone else is getting a place in this form right now. Try again.', 409, null, true) : error
           req.payload.logger.error({ msg: `[payload-forms] could not give back the place of response ${id} yet: ${safeMessage(error)}` })
         }
       }],
@@ -350,20 +354,21 @@ const changedMeanwhile = () => new APIError('Someone else changed this form in t
  * document open, and without transactions nothing would bring the rest back.
  * The database clears the relationships, so the ids are looked up before.
  */
-type Parts = Map<string, Map<CollectionSlug, (number | string)[]>>
+type Parts = Map<string, Map<CollectionSlug, { field: string; ids: (number | string)[] }>>
 const partsOf = (req: PayloadRequest) => (req.context.payloadFormsParts ??= new Map()) as Parts
-const remember = (part: CollectionSlug, field: string): CollectionBeforeDeleteHook => async ({ id, req, collection }) => {
+const remember = ({ slugs }: FormsContext, part: CollectionSlug, field: string): CollectionBeforeDeleteHook => async ({ id, req, collection }) => {
   // Payload has already checked that this user may delete the document.
   const { docs } = await req.payload.find({ collection: part, where: { [field]: { equals: id } }, depth: 0, pagination: false, select: {}, req, overrideAccess: true })
   const parts = partsOf(req)
   const owner = `${collection.slug}:${id}`
   // Replaces what an earlier, refused deletion left here.
-  parts.set(owner, new Map(parts.get(owner)).set(part, docs.map((doc) => (doc as { id: number | string }).id)))
+  parts.set(owner, new Map(parts.get(owner)).set(part, { field, ids: docs.map((doc) => (doc as { id: number | string }).id) }))
+  if (docs.length) await noteDeletion(req, slugs.locks, { owner: collection.slug as CollectionSlug, id, part, field })
 }
-const forget: CollectionAfterDeleteHook = async ({ id, req, collection }) => {
+const forget = ({ slugs }: FormsContext): CollectionAfterDeleteHook => async ({ id, req, collection }) => {
   const parts = partsOf(req)
   const owner = `${collection.slug}:${id}`
-  for (const [part, ids] of parts.get(owner) ?? []) {
+  for (const [part, { field, ids }] of parts.get(owner) ?? []) {
     if (!ids.length) continue
     const { errors } = await req.payload.delete({ collection: part, where: { id: { in: ids } }, depth: 0, req, overrideAccess: true })
     // Payload only lists them. With transactions this brings everything back. Without, `deleteLeftovers` finishes it.
@@ -371,6 +376,7 @@ const forget: CollectionAfterDeleteHook = async ({ id, req, collection }) => {
       req.payload.logger.error({ msg: `[payload-forms] could not delete everything in "${part}": ${undeleted(errors)}` })
       throw new APIError('Not everything that belongs to this could be deleted. Try again, or ask your developer to look at the server’s log.', 500, null, true)
     }
+    await clearDeletion(req, slugs.locks, { owner: collection.slug as CollectionSlug, id, part, field })
   }
   parts.delete(owner)
 }
@@ -404,4 +410,5 @@ export async function deleteLeftovers({ slugs }: FormsContext, payload: Payload)
     const { errors } = await payload.delete({ collection, where: { [field]: { exists: false } }, depth: 0, overrideAccess: true })
     if (errors.length) payload.logger.error({ msg: `[payload-forms] could not tidy up "${collection}": ${undeleted(errors)}` })
   }
+  await finishDeletions(payload, slugs.locks)
 }

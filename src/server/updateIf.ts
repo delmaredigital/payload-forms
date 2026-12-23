@@ -1,4 +1,5 @@
 import type { CollectionSlug, Payload, PayloadRequest, Where } from 'payload'
+import { isMongo } from './mongo.js'
 
 /**
  * Changes one document if it still is as described. The database looks and
@@ -9,6 +10,6 @@ import type { CollectionSlug, Payload, PayloadRequest, Where } from 'payload'
  */
 export async function updateIf(payload: Payload, collection: CollectionSlug, where: Where, data: Record<string, unknown>, req?: PayloadRequest): Promise<boolean> {
   // MongoDB always works like this. The SQL databases do when asked.
-  const options = payload.db.name === 'mongoose' ? undefined : { atomic: true }
+  const options = isMongo(payload) ? undefined : { atomic: true }
   return Boolean(await payload.db.updateOne({ collection, where, data, ...(options && { options }), ...(req && { req }) }))
 }

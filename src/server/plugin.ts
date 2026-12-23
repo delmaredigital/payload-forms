@@ -7,6 +7,7 @@ import { deleteAbandonedFiles } from './files.js'
 import { deleteExpired, deliverDue } from './followUps.js'
 import { findLive, forVisitors } from './live.js'
 import { release } from './locks.js'
+import { alone } from './mongo.js'
 import { placesNow } from './places.js'
 import { settleStarted } from './responses.js'
 import type { FormsContext, FormsPluginOptions, LiveForm } from './options.js'
@@ -101,11 +102,16 @@ export async function deleteForms(payload: Payload, { where, req }: { where: Whe
   const count = { forms: 0, responses: 0 }
   // One form after the other, so that a problem with one says which it was.
   for (const { id } of docs as { id: number | string }[]) {
-    const responses = await payload.delete({ collection: slugs.responses, where: { form: { equals: id } }, ...full })
-    const [problem] = responses.errors
-    if (problem) throw new Error(`[payload-forms] could not delete the responses to form ${id}: ${problem.message}`)
+    for (;;) {
+      // A few at a time: MongoDB ends a transaction that takes longer than a minute.
+      const { docs: next } = await payload.find({ collection: slugs.responses, where: { form: { equals: id } }, limit: 50, pagination: false, select: {}, ...full })
+      if (!next.length) break
+      const responses = await payload.delete({ collection: slugs.responses, where: { id: { in: next.map((doc) => (doc as { id: string }).id) } }, ...full, ...alone(payload) })
+      const [problem] = responses.errors
+      if (problem) throw new Error(`[payload-forms] could not delete the responses to form ${id}: ${problem.message}`)
+      count.responses += responses.docs.length
+    }
     await payload.delete({ collection: slugs.forms, id, ...full })
-    count.responses += responses.docs.length
     count.forms++
   }
   return count

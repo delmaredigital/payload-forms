@@ -123,7 +123,9 @@ async function meets(change: Change, where: Where): Promise<boolean | undefined>
   const results: (boolean | undefined)[] = []
   for (const [key, condition] of Object.entries(where)) {
     if (/^(and|or)$/i.test(key) && Array.isArray(condition)) {
-      const parts = await Promise.all(condition.map((part) => meets(change, part)))
+      const parts: (boolean | undefined)[] = []
+      // One after the other: MongoDB doesn't support more at once in a transaction.
+      for (const part of condition) parts.push(await meets(change, part))
       const either = key.toLowerCase() === 'or' && parts.length > 0
       results.push(either ? parts.includes(true) || (parts.includes(undefined) ? undefined : false) : every(parts))
     } else results.push(await fits(change, key, condition as Record<string, unknown>))

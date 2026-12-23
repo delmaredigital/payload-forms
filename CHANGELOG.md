@@ -8,6 +8,11 @@
 - A waiting list. Your team gives and cancels places under Responses, and each follow-up says whether it's for those who have a place, those who wait, or everyone.
 - Visitors can take back their answer to an optional question with one choice.
 - `fromFormBuilder` turns upload fields into file questions when you give it `payload` and `uploads` is on.
+- Preparations for MongoDB, with and without a replica set. It has not run on a MongoDB server yet.
+
+### Fixed
+
+- On a database without transactions, deleting a response no longer reports a failure when the response is gone and only its place could not be given back yet.
 
 ## [0.0.1]
 
@@ -19,6 +24,11 @@
 - Follow-ups: emails, signed webhooks and new records, with retries and a log.
 - A responses inbox with search, status, notes, CSV export, automatic deletion and optional encryption.
 - File questions, with checked content and private storage, when `uploads` is on.
+- Preparations for MongoDB, with and without a replica set. It has not run on a MongoDB server yet.
+
+### Fixed
+
+- On a database without transactions, deleting a response no longer reports a failure when the response is gone and only its place could not be given back yet.
 - Extensions: one package that adds question types, actions, automatic follow-ups, checks, and panels in the builder and the inbox.
   - What an extension adds is stored under its own name, such as `newsletter/subscribe`, so it can't change the site's forms or take over another extension's work.
   - `version` and `migrate` bring what an older version kept up to date when it is read.

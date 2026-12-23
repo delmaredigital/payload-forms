@@ -1,4 +1,4 @@
-import { commitTransaction, headersWithCors, initTransaction, killTransaction, type Endpoint, type Payload, type PayloadRequest, type Where } from 'payload'
+import { commitTransaction, headersWithCors, killTransaction, type Endpoint, type Payload, type PayloadRequest, type Where } from 'payload'
 import { checkAnswers, checkFile, checksOf, evaluateForm, extensionData, fileType, FORM_POOL, misfits, missingTypes, outdated, placeLimits, readAnswers, ruleHolds, validateDefinition, validateFollowUps, type AnswerError, type FileSettings, type FormDefinition } from '../core/index.js'
 import { isRecord, own } from '../core/util.js'
 import { findLive, followUpsOf, forVisitors, latestVersion, toId, type FormLookup, type VersionDoc } from './live.js'
@@ -10,6 +10,8 @@ import { deleteExpired, deliver, deliverDue, planFollowUps } from './followUps.j
 import { contentFits, deleteAbandonedFiles, findFiles, maxFileBytes, storeFile, tooManyWaiting } from './files.js'
 import { safeMessage } from './log.js'
 import { newId } from './ids.js'
+import { finishDeletions } from './deletions.js'
+import { alone, startSteps } from './mongo.js'
 import { openRegister, placesNow, type Booking, type Full } from './places.js'
 import { cancel, complete, digestOf, findStarted, settleStarted, type Completed, type StartedResponse, type Todo } from './responses.js'
 import { createMemoryStore } from './rateLimit.js'
@@ -157,7 +159,7 @@ export function createEndpoints(context: FormsContext): Endpoint[] {
       let done: Completed | undefined
       // The response and what has to happen next are stored together, where the database has transactions.
       if (limited) await openRegister(context, payload, form.id)
-      const own = await initTransaction(req)
+      const own = await startSteps(req)
       try {
         const texts = options.responses?.encrypt ? [] : readAnswers(version.definition, answers, types, locale).filter(({ id, answer }) => !restricted.includes(id) && typeof answer !== 'boolean').map(({ text }) => text)
         await payload.create({
@@ -167,7 +169,7 @@ export function createEndpoints(context: FormsContext): Endpoint[] {
             ...(texts.length > 0 && { summary: texts.slice(0, 2).join(', ').replace(/\s+/g, ' ').slice(0, 120), search: texts.join('\n').slice(0, 20_000) }),
           } as never,
           // Nobody may create responses directly. This is the checked way in.
-          overrideAccess: true, req,
+          overrideAccess: true, req, ...alone(payload),
         })
         done = await complete(context, payload, created, own ? { req } : {})
         if ('refused' in done) {
@@ -204,6 +206,7 @@ export function createEndpoints(context: FormsContext): Endpoint[] {
       await settleStarted(context, payload)
       await deliverDue(context, payload, 5)
       if (keepDays) await deleteExpired(context, payload, form.id)
+      await finishDeletions(payload, slugs.locks)
       await deleteAbandonedFiles(context, payload)
     }
     const quietly = () => work().catch((error: unknown) => payload.logger.error({ msg: `[payload-forms] follow-ups stopped: ${safeMessage(error)}` }))

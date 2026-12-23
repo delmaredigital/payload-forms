@@ -1,5 +1,6 @@
-import { commitTransaction, initTransaction, killTransaction, type Payload, type PayloadRequest } from 'payload'
+import { commitTransaction, killTransaction, type Payload, type PayloadRequest } from 'payload'
 import { newId } from './ids.js'
+import { startSteps } from './mongo.js'
 import type { FormsContext } from './options.js'
 import { givePlacesBack, grantPlaces, openRegister, placeFrom, type Booking } from './places.js'
 import { complete, lookAgain, settleGrant, type StartedResponse } from './responses.js'
@@ -28,7 +29,7 @@ export async function changeBooking(context: FormsContext, payload: Payload, id:
   else if (first.state) await complete(context, payload, first)
   await openRegister(context, payload, form)
 
-  const own = await initTransaction(req)
+  const own = await startSteps(req)
   const inside = own ? req : undefined
   const change = async (): Promise<BookingResult> => {
     const now = await lookAgain(context, payload, id, inside)
