@@ -1,5 +1,5 @@
-import { APIError, type Access, type CollectionAfterDeleteHook, type CollectionBeforeDeleteHook, type CollectionConfig, type CollectionSlug, type Payload, type PayloadRequest } from 'payload'
-import { checkExtensions, outdated, validateDefinition, validateFollowUps, VERSIONS, type FormDefinition } from '../core/index.js'
+import { APIError, type Access, type CollectionAfterDeleteHook, type CollectionBeforeChangeHook, type CollectionBeforeDeleteHook, type CollectionConfig, type CollectionSlug, type Payload, type PayloadRequest } from 'payload'
+import { checkExtensions, checkStages, outdated, readStages, validateDefinition, validateFollowUps, VERSIONS, type FormDefinition } from '../core/index.js'
 import { isRecord, stableStringify } from '../core/util.js'
 import { encryptionHooks } from './encrypt.js'
 import { idField } from './ids.js'
@@ -34,7 +34,7 @@ export function createCollections(context: FormsContext): CollectionConfig[] {
   const actions = (options.followUps?.actions ?? []).map(({ name, label, description, inputs, hidden }) => ({ name, label, description, inputs, ...(hidden && { hidden }) }))
   const media = options.media === undefined ? undefined : [options.media].flat()
 
-  const custom = { payloadForms: { formURL: options.formURL, media, slugs, actions, encrypted: Boolean(encrypt), uploads: Boolean(options.uploads), restricted: Boolean(options.access?.readRestricted), extensions: extensions.map(({ name, version = 1, admin }) => ({ name, version, ...(admin && { admin: true }) })) } satisfies BuilderSettings }
+  const custom = { payloadForms: { formURL: options.formURL, media, slugs, users: context.users, actions, encrypted: Boolean(encrypt), uploads: Boolean(options.uploads), restricted: Boolean(options.access?.readRestricted), extensions: extensions.map(({ name, version = 1, admin }) => ({ name, version, ...(admin && { admin: true }) })) } satisfies BuilderSettings }
 
   const encryption = encrypt ? encryptionHooks(encrypt) : undefined
   const upgrades = (upgrade: typeof upgradeDefinition) => (extensions.length ? { hooks: upgradeHooks(extensions, upgrade) } : {})
@@ -106,6 +106,10 @@ export function createCollections(context: FormsContext): CollectionConfig[] {
           if (!problems.length) problems.push(...planAutomatic(options, { definition, extensions: value }, types, actions).problems)
           return problems.slice(0, 5).join(' ') || true
         },
+      },
+      {
+        // For the team. The inbox goes by what is published, like everything else about the form.
+        name: 'stages', type: 'json', admin: { hidden: builder !== false }, validate: (value: unknown) => checkStages(value) ?? true,
       },
       { name: 'keepDays', type: 'number', min: 1, max: 3650, admin: { position: 'sidebar', description: 'Delete responses after this many days. Leave empty to keep them.' } },
       // Marks versions the builder saved by itself, so that they can be thinned out.
@@ -227,9 +231,12 @@ export function createCollections(context: FormsContext): CollectionConfig[] {
       },
       ...restrictedFields(context),
       {
-        name: 'status', type: 'select', required: true, defaultValue: 'new', index: true, options: [{ value: 'new', label: 'New' }, { value: 'done', label: 'Done' }],
+        name: 'status', type: 'select', required: true, defaultValue: 'new', index: true, options: [{ value: 'new', label: 'New' }, { value: 'open', label: 'In progress' }, { value: 'done', label: 'Done' }],
         admin: { position: 'sidebar' },
       },
+      // One of the form's own stages. It decides the status: see `keepStage`.
+      { name: 'stage', type: 'text', index: true, admin: { hidden: true } },
+      { name: 'assignee', label: 'Assigned to', type: 'relationship', relationTo: context.users, index: true, admin: { position: 'sidebar' } },
       { name: 'note', type: 'textarea', admin: { position: 'sidebar', description: 'For your team. The visitor never sees it.' } },
       { name: 'locale', type: 'text', ...sent, admin: { readOnly: true, position: 'sidebar', condition: (data) => Boolean(data?.locale) } },
       // The first answers and all of them as text, for lists and search. Left empty when answers are encrypted.
@@ -254,6 +261,7 @@ export function createCollections(context: FormsContext): CollectionConfig[] {
     indexes: [{ fields: ['form', 'key'], unique: true }, { fields: ['form', 'createdAt'] }],
     endpoints: createResponseEndpoints(context),
     hooks: {
+      beforeChange: [keepStage(context)],
       beforeDelete: [remember(slugs.deliveries, 'response'), ...(options.uploads ? [remember(slugs.files, 'response')] : [])],
       afterDelete: [forget, async ({ doc, id, req }) => {
         const form = isRecord(doc.form) ? doc.form.id as number | string : doc.form as number | string | null | undefined
@@ -298,6 +306,21 @@ export function createCollections(context: FormsContext): CollectionConfig[] {
   const all: Partial<Record<keyof typeof slugs, CollectionConfig>> = { forms, versions, responses, deliveries, locks: lockCollection(slugs.locks), places: placesCollection(slugs.places), ...files }
   for (const { slug, fields } of Object.values(all)) context.fields.set(slug, new Set(fields.flatMap((field) => ('name' in field ? [field.name] : []))))
   return (Object.entries(all) as [keyof typeof slugs, CollectionConfig][]).map(([name, collection]) => options.overrides?.[name]?.(collection) ?? collection)
+}
+
+/** Stage and status say the same thing, one in the form's own words. Whichever someone changes decides. */
+const keepStage = ({ slugs }: FormsContext): CollectionBeforeChangeHook => async ({ data, operation, originalDoc, req }) => {
+  if (operation !== 'update' || !originalDoc) return data
+  const stage = data.stage === undefined ? undefined : data.stage || null
+  if (stage !== undefined && stage !== (originalDoc.stage ?? null)) {
+    if (stage === null) return { ...data, stage, ...((data.status ?? originalDoc.status) === originalDoc.status && { status: 'new' }) }
+    // Whoever may change a response may not always read its form.
+    const form = await req.payload.findByID({ collection: slugs.forms, id: isRecord(originalDoc.form) ? originalDoc.form.id as number : originalDoc.form, draft: false, depth: 0, disableErrors: true, select: { stages: true } as never, req, overrideAccess: true }) as { stages?: unknown } | null
+    const found = readStages(form?.stages).find(({ id }) => id === stage)
+    if (!found) throw new APIError('This form has no such stage. It may have been changed.', 400, null, true)
+    return { ...data, status: found.done ? 'done' : 'open' }
+  }
+  return data.status !== undefined && data.status !== originalDoc.status ? { ...data, stage: null } : data
 }
 
 /**

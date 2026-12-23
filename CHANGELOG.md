@@ -10,6 +10,8 @@
 - `fill`, a prop of `PayloadForm` and `FormLoader`, for answers your page already knows.
 - Calculations: a question that adds up a price or points from earlier answers. Visitors see the result as they go, rules can use it, and the server works it out again.
 - Visitors can take back their answer to an optional question with one choice.
+- Stages of your own between “New” and “Done”, such as “Interview”, set per form. The inbox filters by them, moves several responses at once, and the CSV export has their names.
+- Responses can be assigned to someone on your team.
 
 ## [0.0.1]
 

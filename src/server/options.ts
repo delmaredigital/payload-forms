@@ -144,6 +144,8 @@ export interface Slugs {
 export interface FormsContext {
   options: FormsPluginOptions
   slugs: Record<keyof Slugs, CollectionSlug>
+  /** The collection of the people who sign in to the admin panel. */
+  users: CollectionSlug
   types: QuestionTypes
   /** The names of the types that the site and its extensions bring. Kept here, because Next.js can load our own twice. */
   custom: ReadonlySet<string>
@@ -169,6 +171,8 @@ export interface BuilderSettings {
   formURL?: string
   media?: string[]
   slugs: Slugs
+  /** The collection of the people who can be given a response. */
+  users?: string
   actions: ActionInfo[]
   encrypted: boolean
   uploads: boolean

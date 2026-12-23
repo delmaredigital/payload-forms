@@ -1,5 +1,5 @@
 import { commitTransaction, headersWithCors, initTransaction, killTransaction, type Endpoint, type Payload, type PayloadRequest, type Where } from 'payload'
-import { checkAnswers, checkFile, checksOf, evaluateForm, extensionData, fileType, FORM_POOL, misfits, missingTypes, outdated, placeLimits, readAnswers, ruleHolds, validateDefinition, validateFollowUps, type AnswerError, type FileSettings, type FormDefinition } from '../core/index.js'
+import { checkAnswers, checkFile, checksOf, evaluateForm, extensionData, fileType, FORM_POOL, misfits, missingTypes, outdated, placeLimits, readAnswers, readStages, ruleHolds, sayStage, validateDefinition, validateFollowUps, type AnswerError, type FileSettings, type FormDefinition } from '../core/index.js'
 import { isRecord, own } from '../core/util.js'
 import { findLive, followUpsOf, forVisitors, latestVersion, toId, type FormLookup, type VersionDoc } from './live.js'
 import type { FormsContext, VerifyArgs } from './options.js'
@@ -339,15 +339,17 @@ export function createEndpoints(context: FormsContext): Endpoint[] {
       // Only what this user may read.
       const mine = { req, overrideAccess: false, depth: 0 } as const
       const form = await payload.findByID({ collection: slugs.forms, id, draft: true, disableErrors: true, ...mine }) as unknown as { title?: string } | null
+      const { stages } = (await payload.findByID({ collection: slugs.forms, id, draft: false, disableErrors: true, ...mine }) ?? {}) as { stages?: unknown }
+      const known = readStages(stages)
       if (!form) return refuse(req, 'notFound')
       const { docs } = await payload.find({ collection: slugs.versions, where: { form: { equals: id } }, sort: '-number', pagination: false, ...mine })
       const versions = docs as unknown as VersionDoc[]
       const cols = columns(versions, types)
-      const status = req.query?.status
+      const { status, stage, assignee } = req.query ?? {}
       const booking = req.query?.booking
       const limited = versions.some(({ definition }) => placeLimits(definition).size > 0)
-      const where: Where = { and: [{ form: { equals: id } }, ...bookingFilter(booking), ...(status === 'new' || status === 'done' ? [{ status: { equals: status } }] : [])] }
-      interface Row { id: number | string; version: number | string; answers: unknown; withheld?: string[]; createdAt: string; booking?: string; status?: string; note?: string; locale?: string }
+      const where: Where = { and: [{ form: { equals: id } }, ...bookingFilter(booking), ...(status === 'new' || status === 'open' || status === 'done' ? [{ status: { equals: status } }] : []), ...(typeof stage === 'string' && stage ? [{ stage: { equals: stage } }] : []), ...(typeof assignee === 'string' && assignee ? [{ assignee: assignee === 'none' ? { exists: false } : { equals: assignee } }] : [])] }
+      interface Row { id: number | string; version: number | string; answers: unknown; withheld?: string[]; createdAt: string; booking?: string; status?: string; stage?: string; note?: string; locale?: string }
       const until = new Date().toISOString()
       // Continues after the last row and not at a page number: the list can change while it is read.
       const after = async (last: Row | undefined) => (await payload.find({
@@ -365,7 +367,7 @@ export function createEndpoints(context: FormsContext): Endpoint[] {
           const docs = await after(last)
           for (const response of docs) {
             const version = versions.find((version) => version.id === response.version)
-            text += row([String(response.id), response.createdAt, response.status === 'done' ? 'Done' : 'New', ...(limited ? [PLACE[response.booking ?? 'confirmed'] ?? ''] : []), ...responseRow(response, cols, version?.definition, types), response.note ?? '', response.locale ?? ''])
+            text += row([String(response.id), response.createdAt, sayStage(known, response), ...(limited ? [PLACE[response.booking ?? 'confirmed'] ?? ''] : []), ...responseRow(response, cols, version?.definition, types), response.note ?? '', response.locale ?? ''])
           }
           last = docs.at(-1)
           done = docs.length < BATCH

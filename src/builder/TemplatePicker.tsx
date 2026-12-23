@@ -1,5 +1,5 @@
 import { useLayoutEffect, useRef, useState } from 'react'
-import { createQuestionTypes, defaultQuestionTypes, evaluateForm, getSteps, resolveText, type FormDefinition, type QuestionType } from '../core/index.js'
+import { createQuestionTypes, defaultQuestionTypes, evaluateForm, getSteps, resolveText, type FormDefinition, type QuestionType, type Stage } from '../core/index.js'
 import type { FormContext } from '../react/fields.js'
 import { Frame, Screen, StepView } from '../react/stage.js'
 import { createTexts } from '../react/texts.js'
@@ -35,7 +35,7 @@ function Cover({ definition, context, fonts }: { definition: FormDefinition; con
 }
 
 /** What a template brings besides what visitors see. */
-export type TemplateRest = Pick<Template, 'followUps' | 'extensions'>
+export type TemplateRest = Pick<Template, 'followUps' | 'extensions'> & { stages?: Stage[] }
 
 export interface TemplatePickerProps {
   templates: readonly Template[]

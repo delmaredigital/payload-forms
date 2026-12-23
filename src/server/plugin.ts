@@ -32,7 +32,9 @@ export const formsPlugin = (given: FormsPluginOptions = {}): Plugin => (config) 
       throw new Error(`[payload-forms] There is already a collection called "${slug}". Choose another name with the \`slugs\` option.`)
     }
   }
-  const context: FormsContext = { options, slugs, types: questionTypes(options), custom: new Set(options.questionTypes?.map(({ name }) => name)), fields: new Map() }
+  // The same choice that Payload makes.
+  const users = (config.admin?.user ?? config.collections?.find(({ auth }) => auth)?.slug ?? 'users') as FormsContext['users']
+  const context: FormsContext = { options, slugs, users, types: questionTypes(options), custom: new Set(options.questionTypes?.map(({ name }) => name)), fields: new Map() }
   const mark = {}
   contexts.set(mark, context)
   const extensions = options.extensions ?? []

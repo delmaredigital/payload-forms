@@ -13,6 +13,7 @@ export { checkFile, FILE_KINDS, fileEnding, fileEndings, fileType, isUploading, 
 export { countPlaces, FORM_POOL, placeLimits, placesFor, placesLeft, poolOf, tooFullFor, type Places, type PlacesTaken } from './places.js'
 export { CALCULATION, calculate, canCalculate, computedIn, MAX_PARTS, sourcesOf, type CalculationPart, type CalculationSettings } from './calculation.js'
 export { answersFrom, canLink, givenIn, isLinkName, linkedQuestions, linkWith, withoutHidden, type Given } from './prefill.js'
+export { checkStages, MAX_STAGES, readStages, sayStage, type Stage } from './stages.js'
 export { getSteps, type Step } from './steps.js'
 export {
   answersIn, answerText, checksOf, fitsInput, FOLLOW_UPS_FOR, hideAnswers, isEmail, placeholdersIn, readAnswers, ruleHolds, validateFollowUps, writeEmail,

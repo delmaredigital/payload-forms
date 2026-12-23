@@ -8,7 +8,7 @@ import { useCallback, useContext, useEffect, useMemo, useRef, useState, type Com
 import { Builder, withArt, type BuilderExtensions, type SaveResult } from '../builder/Builder.js'
 import { TemplatePicker, type TemplateRest } from '../builder/TemplatePicker.js'
 import type { Draft } from '../builder/useDraft.js'
-import { defaultDesign, fullName, isRecord, outdated, stamped, VERSIONS, withFullNames, type Answers, type FollowUp, type FormDefinition, type FormImage } from '../core/index.js'
+import { defaultDesign, fullName, isRecord, outdated, readStages, stamped, VERSIONS, withFullNames, type Answers, type FollowUp, type FormDefinition, type FormImage } from '../core/index.js'
 import { AdminExtensions } from '../extend/context.js'
 import type { AdminExtension } from '../extend/types.js'
 import { withVisitorExtensions } from '../react/extensions.js'
@@ -27,7 +27,7 @@ export interface FormBuilderProps extends BuilderExtensions {
   templates?: readonly Template[]
 }
 
-type FormDoc = Data & { id: number | string; title?: string; definition?: unknown; updatedAt: string; _status?: string; acceptingResponses?: boolean; closesAt?: string | null; template?: boolean; followUps?: unknown; extensions?: unknown; keepDays?: number | null }
+type FormDoc = Data & { id: number | string; title?: string; definition?: unknown; updatedAt: string; _status?: string; acceptingResponses?: boolean; closesAt?: string | null; template?: boolean; followUps?: unknown; extensions?: unknown; stages?: unknown; keepDays?: number | null }
 
 const isDefinition = (value: unknown): value is FormDefinition =>
   isRecord(value) && Array.isArray(value.pages) && value.pages.length > 0 && value.pages.every((page) => isRecord(page) && Array.isArray(page.questions))
@@ -122,15 +122,15 @@ function Start({ slug, request, versions, templates, artBase, additions, origin,
     void request<{ docs: FormDoc[] }>('?draft=true&depth=0&limit=100&sort=title&where[template][equals]=true').then((result) => {
       // Without them, the built-in templates are still there.
       if (gone || !result.ok) return
-      setOwn(result.data.docs.flatMap((form) => (isDefinition(form.definition) ? [{ id: form.id, name: form.title || 'Untitled form', definition: form.definition, rest: { followUps: Array.isArray(form.followUps) ? form.followUps : undefined, extensions: isRecord(form.extensions) ? form.extensions : undefined } }] : [])))
+      setOwn(result.data.docs.flatMap((form) => (isDefinition(form.definition) ? [{ id: form.id, name: form.title || 'Untitled form', definition: form.definition, rest: { followUps: Array.isArray(form.followUps) ? form.followUps : undefined, extensions: isRecord(form.extensions) ? form.extensions : undefined, stages: readStages(form.stages) } }] : [])))
     })
     return () => { gone = true }
   }, [request])
   const ready = useMemo(() => templates.map((template) => ({ ...template, definition: withArt(template.definition, ART_PREFIX, artBase) })), [templates, artBase])
-  const pick = async (name: string, definition: FormDefinition, { followUps, extensions }: TemplateRest = {}) => {
+  const pick = async (name: string, definition: FormDefinition, { followUps, extensions, stages }: TemplateRest = {}) => {
     setBusy(true)
     setError('')
-    const result = await request<{ doc: FormDoc }>('?draft=true&depth=0&start=true', 'POST', { title: name || 'Untitled form', followUps: followUps ?? null, ...withVersions(versions, definition, extensions), acceptingResponses: true, _status: 'draft' })
+    const result = await request<{ doc: FormDoc }>('?draft=true&depth=0&start=true', 'POST', { title: name || 'Untitled form', followUps: followUps ?? null, ...(stages?.length && { stages }), ...withVersions(versions, definition, extensions), acceptingResponses: true, _status: 'draft' })
     if (result.ok) return onCreated(result.data.doc)
     setError(result.message ?? 'The form couldn’t be created. Try again.')
     setBusy(false)
@@ -155,7 +155,7 @@ function Edit({ doc, request, settings, extensions, additions, artBase, readOnly
   // A form made through the API can be empty or broken. Start it over instead of failing.
   const initial = useRef<Draft>({
     title: doc.title ?? '', acceptingResponses: doc.acceptingResponses !== false, closesAt: doc.closesAt ?? null, template: doc.template === true, keepDays: doc.keepDays ?? null, followUps: Array.isArray(doc.followUps) ? (doc.followUps as FollowUp[]) : [],
-    extensions: isRecord(doc.extensions) ? doc.extensions : {},
+    extensions: isRecord(doc.extensions) ? doc.extensions : {}, stages: readStages(doc.stages),
     definition: isDefinition(doc.definition) ? doc.definition : { design: defaultDesign, pages: [{ id: 'page-1', questions: [] }] },
   }).current
   const updatedAt = useRef(doc.updatedAt)

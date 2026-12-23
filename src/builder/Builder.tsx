@@ -19,6 +19,7 @@ import * as ops from './ops.js'
 import { Outline } from './Outline.js'
 import { PlacesSettings } from './Places.js'
 import { builderStyles } from './styles.js'
+import { Stages } from './Stages.js'
 import { TestPanel } from './TestPanel.js'
 import { Check, Confirm, IconButton, Menu, NumberRow, Row, Segments, Select } from './ui.js'
 import { useAutosave, useDraft, type Draft } from './useDraft.js'
@@ -323,6 +324,10 @@ export function Builder(props: BuilderProps) {
                   </PanelBoundary>
                 </section>
               ))}
+              <section>
+                <h2>Working through responses</h2>
+                <Stages stages={draft.stages ?? []} onChange={(stages, tag) => { if (!props.readOnly) change({ stages }, tag) }} />
+              </section>
               <section>
                 <h2>Template</h2>
                 <Check label="Offer this form as a template" checked={draft.template === true} onChange={(template) => change({ template })} hint="Your team can start new forms from it. Changes here don’t touch forms already made." />
