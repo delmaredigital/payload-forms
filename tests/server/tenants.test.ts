@@ -465,11 +465,21 @@ describe('what a rule on forms means for what belongs to them', () => {
   })
 
   it('a rule can look at what is sent', async () => {
-    const site = await createSite({ overrides: { forms: (collection) => ({ ...collection, access: { ...collection.access, update: ({ data }) => Boolean(data) && data!.keepDays === undefined && data!.title !== 'No' } }) } })
+    // The site takes out what stays the same, and saves another form on the way.
+    let other: Id | undefined
+    const site = await createSite({ overrides: { forms: (collection) => ({ ...collection, hooks: { ...collection.hooks,
+      beforeOperation: [...(collection.hooks?.beforeOperation ?? []), ({ args, operation }: any) => { if (operation.startsWith('update') && args.data.keepDays === 30) delete args.data.keepDays; return args }],
+      beforeValidate: [...(collection.hooks?.beforeValidate ?? []), async ({ data, originalDoc, req }: any) => {
+        if (other !== undefined && originalDoc?.id !== other) await req.payload.update({ collection: 'forms', id: other, data: { title: 'No', keepDays: 5 }, req, overrideAccess: true })
+        return data
+      }],
+    }, access: { ...collection.access, update: ({ data }) => Boolean(data) && data!.keepDays === undefined && data!.title !== 'No' } }) } })
     const { id } = await site.createForm({ keepDays: 30 })
     const change = async (data: object, query = '') => (await site.request('PATCH', `/forms/${id}?depth=0${query}`, data, { as: site.tokens.editor })).status
-    for (const query of ['', '&draft=true']) {
-      expect(await change({ title: 'New', _status: query ? 'draft' : 'published' }, query)).toBe(200)
+    for (const query of ['', '&draft=true', '', '&draft=true']) {
+      other ??= query && (await site.createForm()).id || undefined
+      expect(await change({ title: 'New' + query, _status: query ? 'draft' : 'published' }, query)).toBe(200)
+      expect(await change({ title: 'Newer' + query, keepDays: 30, _status: query ? 'draft' : 'published' }, query)).toBe(200)
       expect(await change({ title: 'No' }, query)).toBe(403)
       expect(await change({ keepDays: 40 }, query)).toBe(403)
     }

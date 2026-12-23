@@ -27,12 +27,11 @@ export function changedIn(paths: readonly string[], data: unknown, before: unkno
   return paths.filter((path) => { const value = valueAt(data, path, fields); return value !== undefined && stableStringify(value) !== stableStringify(valueAt(before, path, fields) ?? null) })
 }
 
-/** Remembers what was asked for: Payload fills in everything else before a change, and says only here that a version is restored as a draft. */
-export const noteRequest: CollectionBeforeOperationHook = ({ args, operation, req }) => {
-  const { draft, data } = args as { draft?: boolean; data?: Record<string, unknown> }
-  if (operation === 'restoreVersion') Object.assign(req.context, { payloadFormsRestoresDraft: draft === true, payloadFormsSent: undefined })
+/** Remembers that a version is restored, and whether as a draft. Payload says so only here. */
+export const noteRestore: CollectionBeforeOperationHook = ({ args, operation, req }) => {
+  if (operation === 'restoreVersion') Object.assign(req.context, { payloadFormsRestores: true, payloadFormsRestoresDraft: (args as { draft?: boolean }).draft === true })
   // A request can be used again.
-  else if (operation === 'update' || operation === 'updateByID') Object.assign(req.context, { payloadFormsRestoresDraft: false, payloadFormsSent: { ...data } })
+  else if (operation === 'update' || operation === 'updateByID') Object.assign(req.context, { payloadFormsRestores: false, payloadFormsRestoresDraft: false })
 }
 
 /**
@@ -59,8 +58,10 @@ export const keepInReach = (context: FormsContext): CollectionBeforeChangeHook =
   // Payload asked before, but a rule can look at the form or at what is sent. A published version that is restored
   // as a draft still says that it is published here.
   const result = req.context.payloadFormsRestoresDraft ? { ...data, _status: 'draft' } : data
-  // Asked like Payload does, with only what was sent: a rule can look at which fields someone changes.
-  const allowed = await access.update({ req, id, data: (req.context.payloadFormsSent as typeof data | undefined) ?? result })
+  let allowed = await access.update({ req, id, data: result })
+  // Payload has filled in everything that wasn't sent. A rule that looks at which fields someone changes has to
+  // see only those. Of a version that is restored, Payload's own check saw nothing, so there the full one counts.
+  if (!allowed && !req.context.payloadFormsRestores) allowed = await access.update({ req, id, data: changesTo(originalDoc, result) })
   if (!allowed) throw new APIError('You can’t make this change to the form.', 403, null, true)
   // `access.manage` decides who gets the responses, also when a site lets more people edit its forms.
   const queries = [manage, allowed].filter((query) => typeof query === 'object')
@@ -100,6 +101,9 @@ export const keepResponses = (context: FormsContext): CollectionBeforeChangeHook
   await refuseShorter(context, req, id, days, (await latestVersion(context, req.payload, id, req))?.keepDays)
   return data
 }
+
+const changesTo = (before: Record<string, unknown>, data: Record<string, unknown>) => Object.fromEntries(Object.entries(data).filter(([key, value]) =>
+  value !== undefined && !['id', 'createdAt', 'updatedAt'].includes(key) && stableStringify(value) !== stableStringify(before[key] ?? null)))
 
 /** Asked before the form is saved, and again where it starts to count: what is a draft can differ per language. */
 export async function refuseShorter(context: FormsContext, req: PayloadRequest, id: number | string, days: number | null | undefined, live: number | null | undefined) {
