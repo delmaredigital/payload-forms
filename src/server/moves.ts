@@ -1,6 +1,6 @@
 import { APIError, type CollectionBeforeChangeHook, type CollectionBeforeOperationHook, type CollectionSlug, type FlattenedField, type PayloadRequest, type Where } from 'payload'
 import { isRecord, stableStringify } from '../core/util.js'
-import { addedFields, byOwner, fieldsIn, formMatches, isAdminUser, isLocalized, locate, mayDeleteResponses, pathOf, pathsOf, rewrite, valueAt } from './access.js'
+import { addedFields, byOwner, fieldsIn, formMatches, isAdminUser, isLocalized, locate, mayDeleteResponses, pathOf, pathsOf, valueAt } from './access.js'
 import { exactly } from './exactly.js'
 import { latestVersion } from './live.js'
 import type { FormsContext } from './options.js'
@@ -122,6 +122,10 @@ export async function refuseShorter(context: FormsContext, req: PayloadRequest, 
   if (!days || (live && days >= live) || await mayDeleteResponses(context, req, id)) return
   throw new APIError(`Deleting responses after ${days} ${days === 1 ? 'day' : 'days'} takes someone who may delete them.`, 403, null, true)
 }
+
+/** Puts a condition on something else than it was written for. Everything it says is kept, at any depth. */
+const rewrite = (where: Where, rename: (key: string) => string): Where => Object.fromEntries(Object.entries(where).map(([key, value]) =>
+  (/^(and|or)$/i.test(key) && Array.isArray(value) ? [key, value.map((part) => rewrite(part, rename))] : [rename(key), value]))) as Where
 
 interface Change { context: FormsContext; req: PayloadRequest; id: number | string; data: unknown; before: unknown; stored: unknown; fields: readonly FlattenedField[] }
 

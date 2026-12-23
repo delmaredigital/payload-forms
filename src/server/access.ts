@@ -1,15 +1,11 @@
 import type { Access, CollectionConfig, CollectionSlug, FlattenedBlock, FlattenedField, Payload, PayloadRequest, SanitizedCollectionConfig, Where } from 'payload'
 import { isRecord } from '../core/util.js'
 import { exactly } from './exactly.js'
-import { isMongo } from './mongo.js'
 import type { FormsContext } from './options.js'
 
 /** Sites often have customer logins too, so being signed in is not enough. */
 export const isAdminUser: Access = ({ req }) => Boolean(req.user) && req.user?.collection === req.payload.config.admin.user
 
-/** Puts a condition on something else than it was written for. Everything it says is kept, at any depth. */
-export const rewrite = (where: Where, rename: (key: string) => string): Where => Object.fromEntries(Object.entries(where).map(([key, value]) =>
-  (/^(and|or)$/i.test(key) && Array.isArray(value) ? [key, value.map((part) => rewrite(part, rename))] : [rename(key), value]))) as Where
 /**
  * The same condition, where being a draft counts for nothing. Whoever may open
  * drafts may work on a form, but that says nothing about who gets what visitors
@@ -17,17 +13,19 @@ export const rewrite = (where: Where, rename: (key: string) => string): Where =>
  */
 export const byOwner = (where: Where): Where => ({ and: Object.entries(where).map(([key, value]) =>
   (key === '_status' ? { id: { in: [] } } : { [key]: /^(and|or)$/i.test(key) && Array.isArray(value) ? value.map(byOwner) : value }) as Where) })
+
 /**
  * Turns a condition on forms into one on what belongs to them. `link` is what
  * points to the form there. In Payload's own history of a form, that is
  * `parent`. So it asks the form and not what the form was back then: a form
  * that moved to another team takes its history along.
+ *
+ * The forms are asked first, and not through the relationship. There, "not"
+ * means something else for a field with several values, and what has no form
+ * counts as a form without values.
  */
 export async function ofForm({ slugs }: FormsContext, req: PayloadRequest, where: Where, link = 'form'): Promise<Where> {
-  const exact = await exactly(req, slugs.forms, where)
-  if (!isMongo(req.payload)) return rewrite(exact, (key) => `${link}.${key}`)
-  // Payload's adapter for MongoDB can't be trusted with a relationship: see `exactly.ts`.
-  const { docs } = await req.payload.find({ collection: slugs.forms, where: exact, select: {}, depth: 0, pagination: false, trash: true, overrideAccess: true, req })
+  const { docs } = await req.payload.find({ collection: slugs.forms, where: await exactly(req, slugs.forms, where), select: {}, depth: 0, pagination: false, trash: true, overrideAccess: true, req })
   return { [link]: { in: docs.map((doc) => (doc as { id: number | string }).id) } }
 }
 
