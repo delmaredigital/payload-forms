@@ -56,7 +56,8 @@ export const keepInReach = (context: FormsContext): CollectionBeforeChangeHook =
   const id = originalDoc.id as number | string
   // Payload asked before, but a rule can look at the form or at what is sent. A published version that is restored
   // as a draft still says that it is published here.
-  const allowed = await access.update({ req, id, data: req.context.payloadFormsRestoresDraft ? { ...data, _status: 'draft' } : data })
+  const result = req.context.payloadFormsRestoresDraft ? { ...data, _status: 'draft' } : data
+  const allowed = await access.update({ req, id, data: result })
   if (!allowed) throw new APIError('You can’t make this change to the form.', 403, null, true)
   // `access.manage` decides who gets the responses, also when a site lets more people edit its forms.
   const queries = [manage, allowed].filter((query) => typeof query === 'object')
@@ -66,7 +67,7 @@ export const keepInReach = (context: FormsContext): CollectionBeforeChangeHook =
   const paths = fieldsIn(where).filter((path) => path !== '_status')
   refuseLocalized(req, paths, flattenedFields)
   const stored = await storedForm(context, req, id)
-  const change = { context, req, id, data, before: originalDoc, stored, fields: flattenedFields }
+  const change = { context, req, id, data: result, before: originalDoc, stored, fields: flattenedFields }
   // All of it is about the stored form. That there is a draft too says nothing about who has the responses.
   if (changedIn(paths, data, stored, flattenedFields).length && await hasResponses(context, req, id) && !(await meets({ ...change, data: stored, before: stored }, where))) {
     throw new APIError('This form has responses, so only someone who has access to it now can move it.', 403, null, true)
@@ -99,7 +100,8 @@ const every = (results: (boolean | undefined)[]) => (results.includes(false) ? f
 
 async function fits({ context, req, id, data, before, stored, fields }: Change, key: string, condition: Record<string, unknown>): Promise<boolean | undefined> {
   const path = pathOf(key)
-  if (path === '_status') return compare([valueAt(before, path, fields)], condition)
+  // The one it will have, as with everything else.
+  if (path === '_status') return compare([valueAt(data, path, fields) ?? valueAt(before, path, fields)], condition)
   const sent = locate(data, path, fields)
   const { value, field, rest } = sent.value === undefined ? locate(before, path, fields) : sent
   const same = (doc: unknown) => stableStringify(value ?? null) === stableStringify(valueAt(doc, path, fields) ?? null)

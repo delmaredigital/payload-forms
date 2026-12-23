@@ -378,6 +378,9 @@ describe('what a rule on forms means for what belongs to them', () => {
       mine = { tenant: { equals: team } }
       expect(await change(id, { _status: 'published' })).toBe(403)
     }
+    // Neither does someone who may manage every draft, but only the live forms of one team.
+    mine = { or: [{ _status: { equals: 'draft' } }, { tenant: { equals: 1 } } as Where] }
+    expect(await change(id, { _status: 'published' })).toBe(403)
     // Someone of both teams can.
     mine = { tenant: { in: [1, 2] } }
     expect(await change(id, { _status: 'published' })).toBe(200)
@@ -410,6 +413,16 @@ describe('what a rule on forms means for what belongs to them', () => {
       const { status, body } = await site.request('PATCH', `/forms/${id}?depth=0${query}`, { place, _status: 'published' }, { as: site.tokens.editor })
       expect([status, body.errors?.[0].message]).toEqual([400, expect.stringContaining('each language')])
     }
+  })
+
+  it.each([['offices.region', 'array'], ['parts.region', 'blocks']])('nor one inside a list: %s', async (path) => {
+    const region = { name: 'region', type: 'text' as const, localized: true }
+    const site = await createSite({
+      access: { readRestricted: () => ({ [path]: { equals: 'North' } }) },
+      overrides: { forms: (collection) => ({ ...collection, fields: [...collection.fields, { name: 'offices', type: 'array', fields: [region] }, { name: 'parts', type: 'blocks', blocks: [{ slug: 'part', fields: [region] }] }] }) },
+    }, { plugins: [(config) => ({ ...config, localization: { locales: ['en', 'de'], defaultLocale: 'en' } })] })
+    const { status, body } = await site.request('POST', '/forms', { title: 'New', definition: relabeled('Email') }, { as: site.tokens.editor })
+    expect([status, body.errors?.[0].message]).toEqual([400, expect.stringContaining('each language')])
   })
 
   it('a rule that fails does not blame a field per language', async () => {

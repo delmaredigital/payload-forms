@@ -72,11 +72,12 @@ export function locate(doc: unknown, path: string, fields: readonly FlattenedFie
 }
 /** Whether a path leads through something that has a value per language. */
 export function isLocalized(path: string, fields: readonly FlattenedField[]): boolean {
-  let inside: readonly FlattenedField[] | undefined = fields
+  let inside: readonly FlattenedField[] = fields
   for (const part of path.split('.')) {
-    const field: FlattenedField | undefined = inside?.find(({ name }) => name === part)
-    if (field && 'localized' in field && field.localized) return true
-    inside = field && (field.type === 'group' || field.type === 'tab') ? field.flattenedFields : undefined
+    const found = inside.filter(({ name }) => name === part)
+    if (found.some((field) => 'localized' in field && field.localized)) return true
+    // Blocks can each have a field of that name.
+    inside = found.flatMap((field) => (field.type === 'blocks' ? field.blocks.flatMap((block) => block.flattenedFields) : 'flattenedFields' in field ? field.flattenedFields : []))
   }
   return false
 }
