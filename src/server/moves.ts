@@ -15,11 +15,15 @@ export async function hasResponses({ slugs, options }: FormsContext, req: Payloa
 export const storedForm = async ({ slugs }: FormsContext, req: PayloadRequest, id: number | string) =>
   await req.payload.findByID({ collection: slugs.forms, id, draft: false, depth: 0, disableErrors: true, showHiddenFields: true, trash: true, req, overrideAccess: true }) as unknown as Record<string, unknown> | null
 
-/** Which of these paths a change would give another value. What isn't sent stays as it is. */
-export function changedIn(req: PayloadRequest, paths: readonly string[], data: unknown, before: unknown, fields: readonly FlattenedField[]): string[] {
-  // A form could belong to someone in one language and to someone else in another, and a change says nothing about the rest.
+/** A form could belong to someone in one language and to someone else in another, and a change says nothing about the rest. */
+function refuseLocalized(req: PayloadRequest, paths: readonly string[], fields: readonly FlattenedField[]) {
   const localized = req.payload.config.localization && paths.find((path) => isLocalized(path, fields))
   if (localized) throw new APIError(`“${localized}” decides who may do what with this form, so it can’t have a value for each language. Ask your developer.`, 400, null, true)
+}
+
+/** Which of these paths a change would give another value. What isn't sent stays as it is. */
+export function changedIn(req: PayloadRequest, paths: readonly string[], data: unknown, before: unknown, fields: readonly FlattenedField[]): string[] {
+  refuseLocalized(req, paths, fields)
   return paths.filter((path) => { const value = valueAt(data, path, fields); return value !== undefined && stableStringify(value) !== stableStringify(valueAt(before, path, fields) ?? null) })
 }
 
@@ -35,26 +39,33 @@ export function changedIn(req: PayloadRequest, paths: readonly string[], data: u
  * It runs before anything is written: many databases can't take it back.
  */
 export const keepInReach = (context: FormsContext): CollectionBeforeChangeHook => async ({ data, operation, originalDoc, overrideAccess, req }) => {
-  if (operation !== 'update' || overrideAccess || !req.user) return data
+  if (overrideAccess || !req.user) return data
   const { access, flattenedFields } = req.payload.collections[context.slugs.forms]!.config
+  const manage = await (context.options.access?.manage ?? isAdminUser)({ req })
+  if (operation !== 'update') {
+    // Whether it is theirs is asked once it exists. See `afterChange`.
+    refuseLocalized(req, [manage, await access.create({ req, data }), await access.update({ req })].flatMap((query) => (typeof query === 'object' ? fieldsIn(query) : [])), flattenedFields)
+    return data
+  }
   const id = originalDoc.id as number | string
-  const allowed = await access.update({ req, id, data })
-  // Payload asked before, but a rule can look at the form or at what is sent.
+  // Payload asked before, but a rule can look at the form or at what is sent. A published version that is restored
+  // as a draft still says that it is published here, and only Payload knows better.
+  const allowed = await access.update({ req, id, data }) || await access.update({ req, id, data: { ...data, _status: 'draft' } })
   if (!allowed) throw new APIError('You can’t make this change to the form.', 403, null, true)
   // `access.manage` decides who gets the responses, also when a site lets more people edit its forms.
-  const queries = [await (context.options.access?.manage ?? isAdminUser)({ req }), allowed].filter((query) => typeof query === 'object')
+  const queries = [manage, allowed].filter((query) => typeof query === 'object')
   if (!queries.length) return data
   const where: Where = { and: queries }
   // Whether it is a draft isn't about where it belongs. Those who may only edit drafts can still work on a published form.
   const paths = fieldsIn(where).filter((path) => path !== '_status')
   const stored = await storedForm(context, req, id)
-  const changed = [...new Set([originalDoc, stored].flatMap((before) => changedIn(req, paths, data, before, flattenedFields)))]
-  if (!changed.length) return data
   const change = { context, req, id, data, before: originalDoc, stored, fields: flattenedFields }
-  if (await hasResponses(context, req, id) && !(await meets({ ...change, data: stored, before: { ...stored, _status: originalDoc._status } }, where))) {
+  if (changedIn(req, paths, data, stored, flattenedFields).length && await hasResponses(context, req, id) && !(await meets({ ...change, data: stored, before: { ...stored, _status: originalDoc._status } }, where))) {
     throw new APIError('This form has responses, so only someone who has access to it now can move it.', 403, null, true)
   }
-  if (await meets(change, where)) return data
+  // What the latest draft says already is what Payload asked about.
+  const changed = changedIn(req, paths, data, originalDoc, flattenedFields)
+  if (!changed.length || await meets(change, where)) return data
   throw new APIError(`You can’t set ${changed.map((path) => `“${path}”`).join(', ')} to this, because the form would no longer be yours to edit.`, 403, null, true)
 }
 
@@ -83,7 +94,12 @@ async function fits({ context, req, id, data, before, stored, fields }: Change, 
   if (path === '_status') return compare([valueAt(before, path, fields)], condition)
   const sent = locate(data, path, fields)
   const { value, field, rest } = sent.value === undefined ? locate(before, path, fields) : sent
-  if (path === 'id' || stableStringify(value ?? null) === stableStringify(valueAt(stored, path, fields) ?? null)) return formMatches(context, req, id, { [key]: condition } as Where)
+  const same = (doc: unknown) => stableStringify(value ?? null) === stableStringify(valueAt(doc, path, fields) ?? null)
+  if (path === 'id' || same(stored)) return formMatches(context, req, id, { [key]: condition } as Where)
+  if (same(before)) {
+    const { totalDocs } = await req.payload.countVersions({ collection: context.slugs.forms, where: { and: [{ parent: { equals: id } }, { latest: { equals: true } }, { [`version.${key}`]: condition }] } as Where, req, overrideAccess: true })
+    return totalDocs > 0
+  }
   const values = field && await asStored(req, field, value)
   if (!values) return undefined
   if (!rest || rest === 'id') return compare(values, condition)
@@ -104,7 +120,7 @@ async function asStored(req: PayloadRequest, field: FlattenedField, value: unkno
 /** The values as they will be stored, or nothing when the database could still make something else of them: drafts aren't validated. */
 function storable({ payload }: PayloadRequest, field: FlattenedField, value: unknown): unknown[] | undefined {
   const many = 'hasMany' in field && field.hasMany === true
-  if (Array.isArray(value) && !many) return undefined
+  if (value !== null && value !== undefined && Array.isArray(value) !== many) return undefined
   const values = [value].flat().filter((one) => one !== null && one !== undefined)
   const kind = () => {
     switch (field.type) {

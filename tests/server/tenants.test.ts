@@ -312,8 +312,9 @@ describe('what a rule on forms means for what belongs to them', () => {
 
   it('ordinary edits are not refused by mistake', async () => {
     let edit: () => Where
+    let draftsOnly = false
     const teams: CollectionConfig = { slug: 'tenants', fields: [{ name: 'name', type: 'text' }] }
-    const site = await createSite({ overrides: { forms: (collection) => ({ ...collection, trash: true, access: { ...collection.access, update: () => edit() }, fields: [...collection.fields, tenantField] }) } }, { collections: [teams] })
+    const site = await createSite({ overrides: { forms: (collection) => ({ ...collection, trash: true, access: { ...collection.access, update: ({ data }) => (draftsOnly && data?._status === 'published' ? false : edit()) }, fields: [...collection.fields, tenantField] }) } }, { collections: [teams] })
     for (const name of ['One', 'Two']) await site.payload.create({ collection: 'tenants' as never, data: { name } as never, overrideAccess: true })
     const { id } = await site.createForm({ title: 'Yearly', tenant: 1 })
     await site.submit(id, { answers: { email: 'a@example.com' } })
@@ -328,6 +329,19 @@ describe('what a rule on forms means for what belongs to them', () => {
     expect(await change({ title: 'Yearly', _status: 'published' })).toBe(200)
     expect(await change({ tenant: 2, _status: 'published' })).toBe(200)
     expect(await change({ tenant: null, _status: 'draft' }, '&draft=true')).toBe(403)
+    // The same while the draft differs from the live form. The rule accepts both.
+    edit = () => ({ tenant: { in: [1, 2] }, title: { like: 'Year' } })
+    expect(await change({ title: 'Yearly 4', tenant: 2, _status: 'draft' }, '&draft=true')).toBe(403)
+    await site.payload.update({ collection: 'forms' as never, id, draft: true, data: { title: 'Yearly 4', tenant: 2, _status: 'draft' } as never, overrideAccess: true })
+    expect(await change({ title: 'Yearly 4', keepDays: 9, _status: 'draft' }, '&draft=true')).toBe(200)
+    expect(await change({ title: 'Yearly 4', tenant: 1, _status: 'draft' }, '&draft=true')).toBe(200)
+    expect(await change({ title: 'Yearly 4', tenant: 2, _status: 'draft' }, '&draft=true')).toBe(200)
+    // Someone who may not publish can bring back a published version as a draft.
+    const { docs: [old] } = await site.payload.findVersions({ collection: 'forms' as never, where: { and: [{ parent: { equals: id } }, { 'version._status': { equals: 'published' } }] }, sort: '-createdAt', limit: 1, overrideAccess: true })
+    draftsOnly = true
+    expect((await site.request('POST', `/forms/versions/${old!.id}?draft=true`, undefined, { as: site.tokens.editor })).status).toBe(200)
+    expect(await change({ _status: 'published' })).toBe(403)
+    draftsOnly = false
     // Into the trash and back.
     edit = () => ({ tenant: { equals: 2 } })
     expect(await change({ deletedAt: new Date().toISOString() })).toBe(200)
