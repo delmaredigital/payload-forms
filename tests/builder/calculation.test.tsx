@@ -25,7 +25,7 @@ it('builds a price', async () => {
   await user.click(button('Add a question after this one'))
   await user.click(button('Calculation'))
   expect(screen.queryByRole('checkbox', { name: 'Visitors must answer this' })).toBeNull()
-  await user.click(button('Choose a question'))
+  await user.click(button('Choose what to add up'))
   await user.type(screen.getByRole('spinbutton', { name: 'Bread' }), '45')
   await user.type(screen.getByRole('spinbutton', { name: 'Cake' }), '60.5')
   await user.selectOptions(screen.getByRole('combobox', { name: 'Multiply by' }), 'People')
