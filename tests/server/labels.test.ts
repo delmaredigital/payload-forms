@@ -17,6 +17,8 @@ it('says what things are called in the languages of the admin panel', async () =
   // As Payload does for a tab: it looks the text up in the language in use, and gives back the name of one it doesn't find.
   const t = (language: string) => (key: string) => { const [group, name] = key.split(':') as [string, string]; return config.i18n.translations[language]?.[group]?.[name] ?? key }
   expect(['de', 'fr', 'nl', 'en'].map((language) => tab(config, 'responses')({ t: t(language) }))).toEqual(['Einsendungen', 'Envois', 'Responses', 'Responses'])
+  // Payload logs each name it doesn't find.
+  expect(['en', 'nl'].map((language) => config.i18n.translations[language].payloadForms.Details)).toEqual(['Details', 'Details'])
   expect(config.i18n.translations.de.payloadForms).toMatchObject({ Form: 'Fragebogen', Insights: 'Auswertung' })
 })
 

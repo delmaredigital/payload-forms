@@ -48,7 +48,7 @@ display:flex;flex-direction:column;min-height:560px;height:calc(100dvh - var(--p
 .pfb-input[aria-invalid=true]{border-color:var(--err)}
 textarea.pfb-input{resize:vertical;field-sizing:content;max-height:320px}
 .pfb-select{appearance:none;padding-inline-end:34px;background-image:linear-gradient(45deg,transparent 50%,currentColor 50%),linear-gradient(135deg,currentColor 50%,transparent 50%);background-position:calc(100% - 18px) 55%,calc(100% - 13px) 55%;background-size:5px 5px;background-repeat:no-repeat}
-.pfb-pair{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
+.pfb-pair{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;align-items:end}
 .pfb-hint,.pfb-problem{margin-top:6px!important;color:var(--mut)}
 .pfb-hint--indent{margin:2px 0 0 28px!important}
 .pfb-problem{color:var(--err)}
@@ -189,7 +189,7 @@ textarea.pfb-input{resize:vertical;field-sizing:content;max-height:320px}
 .pfb-work{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:12px}
 .pfb-inbox__bulk .pfb-select{width:auto;min-height:32px;padding-block:4px}
 .pfb-booking{display:flex;flex-wrap:wrap;gap:6px 18px;align-items:baseline}.pfb-booking span{font-weight:600;color:var(--strong)}
-.pfb-inbox__bulk{display:flex;flex-wrap:wrap;gap:18px}
+.pfb-inbox__bulk{display:flex;flex-wrap:wrap;gap:8px 18px}.pfb-note:has(.pfb-inbox__bulk)>:first-child{flex:none}
 .pfb-inbox__body{display:grid;grid-template-columns:minmax(0,1fr);border-top:1px solid var(--line)}
 .pfb-inbox__body--open{grid-template-columns:minmax(0,1fr) 400px}
 .pfb-table{overflow-x:auto}
@@ -240,5 +240,5 @@ a.pfb-button{display:inline-flex;align-items:center;text-decoration:none;color:i
 .pfb-bar,.pfb-note{padding-inline:14px}
 }
 @media (max-width:960px){.pfb-panel--early{order:1}.pfb-panel--early~*,.pfb-body:has(.pfb-panel--early)>.pfb-stage{order:2}.pfb-panel{scroll-margin-top:12px}}
-@media (max-width:560px){.pfb-canvas .pf__main{padding:26px 18px}.pfb-types{padding-inline:16px}.pfb-segments button{padding-inline:11px}}
+@media (max-width:560px){.pfb-canvas .pf__main{padding:26px 18px}.pfb-types{padding-inline:16px}.pfb-segments button{padding-inline:11px}.pfb-bar__title{flex-basis:110px}}
 `

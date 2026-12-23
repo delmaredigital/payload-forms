@@ -16,6 +16,9 @@
 - Stages of your own between “New” and “Done”, such as “Interview”, set per form. The inbox filters by them, moves several responses at once, and the CSV export has their names.
 - Responses can be assigned to someone on your team.
 - The buttons and messages of the form in German, Spanish, French, Italian, Dutch and Portuguese: `languages={{ de }}` on `FormsProvider`, from `@delmaredigital/payload-forms/languages/de`.
+- The builder, the responses and the insights in German, Spanish and French. Each person sees the language they chose in Payload, once it's among the `i18n.supportedLanguages` of your Payload config.
+  - `i18n.translations.<language>.payloadForms` in that config changes a text or adds a language, by the English text.
+  - Extensions translate their panels with `translations` in `createAdminExtension` and the hook `useT`. `FormBuilder` takes `translations` too.
 - `submissions.save`, also for extensions, stores your own records together with a response: either all of it or nothing. It needs a database with transactions.
 
 ## [0.0.1] - 2026-12-23

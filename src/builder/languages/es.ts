@@ -20,7 +20,7 @@ import type { Dictionary } from '../translate.js'
 export const es: Dictionary = {
   texts: {
     // The builder
-    'Same as your site': 'Como su sitio web',
+    'Same as your site': 'Su sitio web',
     'Sans serif': 'Sin serifa',
     Humanist: 'Humanista',
     Geometric: 'Geométrica',

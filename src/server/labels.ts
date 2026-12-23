@@ -36,9 +36,10 @@ export function labelsOf(i18n: Config['i18n']): Labels {
     }) as unknown as string),
     i18n: {
       ...i18n,
-      translations: { ...translations, ...Object.fromEntries(languages.map((language) => [language, {
+      // English and languages without a translation too, because Payload logs each name it doesn't find.
+      translations: { ...translations, ...Object.fromEntries(['en', ...languages.filter((language) => language !== 'en')].map((language) => [language, {
         ...translations[language],
-        payloadForms: { ...Object.fromEntries(TABS.flatMap((text) => { const found = find(language, text); return found === undefined ? [] : [[text, found]] })), ...translations[language]?.payloadForms },
+        payloadForms: { ...Object.fromEntries(TABS.map((text) => [text, find(language, text) ?? text])), ...translations[language]?.payloadForms },
       }])) } as NonNullable<Config['i18n']>['translations'],
     },
   }
