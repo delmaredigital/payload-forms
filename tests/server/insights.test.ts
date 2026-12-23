@@ -403,6 +403,12 @@ describe('summaries', () => {
     expect(extreme.bars).toEqual([])
     expect(numbers(...Array.from({ length: 12 }, (_, index) => index * 5e-324)).bars).toEqual([])
   })
+  it('never add up numbers and stars', () => {
+    const version = (id: number, type: string) => ({ id, number: id, definition: { pages: [{ id: 'p', questions: [{ id: 'q', type, label: 'Q' }] }] } }) as never
+    const summary = createSummary([version(2, 'rating'), version(1, 'number')], createQuestionTypes())
+    summary.add(1, { q: 1e12 }); summary.add(2, { q: 4 })
+    expect(summary.result()).toMatchObject([{ id: 'q', asked: 1, answered: 1, numbers: { high: 4 } }])
+  })
   it('take odd answers as they come', () => {
     const summary = createSummary([{ id: 1, definition }], createQuestionTypes())
     for (const answers of [{ meal: ['soup'], stars: 'x', extras: 'a', ok: 'yes', day: 5 }, null, 'x', { meal: null }]) summary.add(1, answers)

@@ -232,7 +232,7 @@ function Choices({ bars }: { bars: readonly Bar[] }) {
 
 function Numbers({ numbers: { average, median, low, high, bars }, answered: of, question, name }: { numbers: NonNullable<QuestionSummary['numbers']>; answered: number; question: Question; name: (value: number) => string }) {
   // The scale can have had more steps before.
-  const rating = question.type === 'rating' ? Math.max((question.settings?.max as number | undefined) ?? 5, high) : 0
+  const rating = question.type === 'rating' ? Math.min(10, Math.max((question.settings?.max as number | undefined) ?? 5, high)) : 0
   const shown = [
     // All of a rating's steps, because one that nobody picked says something too.
     ...Array.from({ length: rating }, (_, index) => index + 1).filter((step) => !bars.some(({ from }) => from === step)).map((step) => ({ from: step, to: step, count: 0 })),
