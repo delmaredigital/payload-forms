@@ -1,5 +1,5 @@
 import { commitTransaction, headersWithCors, initTransaction, killTransaction, type Endpoint, type Payload, type PayloadRequest, type Where } from 'payload'
-import { checkAnswers, checkFile, checksOf, evaluateForm, extensionData, fileType, FORM_POOL, getSteps, misfits, missingTypes, outdated, placeLimits, readAnswers, readStages, paymentDue, PAYMENT_STATES, priceBasis, ruleHolds, sayStage, validateDefinition, validateFollowUps, type AnswerError, type Evaluation, type FileSettings, type FormDefinition } from '../core/index.js'
+import { checkAnswers, checkFile, checksOf, evaluateForm, extensionData, fileType, FORM_POOL, getSteps, misfits, missingTypes, outdated, placeLimits, readAnswers, readStages, isPriceOpen, paymentDue, PAYMENT_STATES, priceBasis, ruleHolds, sayStage, validateDefinition, validateFollowUps, type AnswerError, type Evaluation, type FileSettings, type FormDefinition } from '../core/index.js'
 import { isRecord, own } from '../core/util.js'
 import { findLive, followUpsOf, forVisitors, latestVersion, toId, toIdOf, type FormLookup, type VersionDoc } from './live.js'
 import type { FormsContext, SaveArgs, VerifyArgs } from './options.js'
@@ -16,7 +16,7 @@ import { safeMessage } from './log.js'
 import { newId } from './ids.js'
 import { finishDeletions } from './deletions.js'
 import { alone, startSteps } from './mongo.js'
-import { belongsTo, findByReference, pay, PAYMENT_LABELS, paymentStatus, payingLink, readToken, readyFor, RETURN, returnPage, sayNotReady, settleOverdue, settlePayment, startPayment, stopPaying, tokenOf, type PaymentStatus } from './payments.js'
+import { belongsTo, pay, PAYMENT_LABELS, paymentStatus, payingLink, readToken, readyFor, RETURN, returnPage, sayNotReady, settleOverdue, settlePayment, startPayment, stopPaying, tokenOf, type PaymentStatus } from './payments.js'
 import { openRegister, placesNow, type Booking, type Full } from './places.js'
 import { cancel, complete, digestOf, findStarted, lookAgain, settleStarted, type Completed, type StartedResponse, type Todo } from './responses.js'
 import { createMemoryStore } from './rateLimit.js'
@@ -175,6 +175,10 @@ export function createEndpoints(context: FormsContext): Endpoint[] {
       // The other copy of the same request may have used the files a moment ago.
       if (errors) return await repeated() ?? refuse(req, 'invalidAnswers', errors)
 
+      if (isPriceOpen(version.definition)) {
+        payload.logger.error({ msg: `[payload-forms] the price of form ${form.id} comes from a hidden question, which anyone can answer with a link. It takes no responses until someone changes that and publishes it again.` })
+        return refuse(req, 'unavailable')
+      }
       const due = paymentDue(version.definition, answers)
       const account = due && await readyFor(context, payload, form)
       const page = due && await returnPage(context, req, body.page, form, version.definition)
@@ -524,9 +528,10 @@ export function createEndpoints(context: FormsContext): Endpoint[] {
         }
         // Other things can happen on the same account.
         if (about === 'other') return ok()
-        const id = about.response ?? (about.reference && (await findByReference(context, payload, account, about.reference) ?? await connection.responseOf(about.reference)))
-        if (id === undefined || !(await belongsTo(context, payload, String(id), account))) return ok()
-        const settled = await settlePayment(context, payload, id)
+        // The id we stored could be gone, so what Stripe has with the payment counts as well.
+        const page = 'session' in about ? about : await connection.pageOf(about.reference)
+        if (!page || !(await belongsTo(context, payload, page.response, account))) return ok()
+        const settled = await settlePayment(context, payload, page.response, page)
         if (settled?.ready.length) await inBackground(payload, async () => { for (const one of settled.ready) await deliver(context, payload, one) })
         return ok()
       } catch (error) {

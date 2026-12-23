@@ -9,6 +9,7 @@ import { latestVersion, toId, type VersionDoc } from './live.js'
 import { safeMessage } from './log.js'
 import { alone, isMongo } from './mongo.js'
 import type { FormsContext } from './options.js'
+import { deliver } from './followUps.js'
 import { settleOverdue } from './payments.js'
 import { settleStarted } from './responses.js'
 import { updateIf } from './updateIf.js'
@@ -288,7 +289,12 @@ export async function placesNow(context: FormsContext, payload: Payload, form: I
   await openRegister(context, payload, form)
   if (context.options.payments && isTime(`${payload.config.serverURL}:${context.slugs.places}:${form}:paid`)) {
     // A place that nobody paid for is free again, also when the payment service couldn't say so. Whoever opens the form doesn't wait long for it.
-    const work = settleOverdue(context, payload, { form, limit: 5 }).catch((error: unknown) => { payload.logger.error({ msg: `[payload-forms] could not look after the payments of form ${form}: ${safeMessage(error)}` }) })
+    const work = settleOverdue(context, payload, { form, limit: 5 }).then(async (ready) => {
+      const { background } = context.options.followUps ?? {}
+      // One of them can turn out to be paid. What was waiting for that goes out now.
+      const send = async () => { for (const id of ready) await deliver(context, payload, id) }
+      if (ready.length) await (background ? background(send) : send())
+    }).catch((error: unknown) => { payload.logger.error({ msg: `[payload-forms] could not look after the payments of form ${form}: ${safeMessage(error)}` }) })
     await Promise.race([work, new Promise((done) => setTimeout(done, 3000).unref())])
   }
   const ledger = await decideOnce(context, payload, form, undefined, async ({ ledger: before }) => {

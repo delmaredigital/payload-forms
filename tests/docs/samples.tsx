@@ -49,7 +49,7 @@ export const paidPerTenant = stripePayments({
     return [`https://${domain}`]
   },
 })
-export const paidForm = <PayloadForm form={form} onSent={(answers, { booking, payment }) => console.log(answers, booking, payment?.amount, payment?.currency)} />
+export const paidForm = <PayloadForm form={form} onSent={(answers, { booking, payment }) => console.log(answers, booking, payment?.amount, payment?.currency)} onPaid={({ amount, currency }) => console.log(amount, currency)} />
 export async function c(data: unknown) {
   await runFormTasks(payload)
   const { title, definition, followUps, notes } = fromFormBuilder(data, { payload })

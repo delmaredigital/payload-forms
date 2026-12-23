@@ -875,6 +875,7 @@ export const es: Dictionary = {
     'The payment is not valid.': 'Los datos del pago no son válidos.',
     'Choose a currency that people can pay in.': 'Elija una moneda en la que se pueda pagar.',
     'The price can’t come from an answer that only some people may see, because everyone who sees responses sees what was paid.': 'El precio no puede salir de una respuesta confidencial, porque quien ve los envíos ve también lo que se pagó.',
+    'The price can’t be calculated with a hidden question, because anyone could change it with a link.': 'El precio no puede calcularse con una pregunta oculta, porque cualquiera podría cambiarlo con un enlace.',
     'The price can’t come from a hidden question, because visitors have to see what they pay.': 'El precio no puede salir de una pregunta oculta, porque los visitantes tienen que ver lo que pagan.',
     'The question that says how much to pay is gone. Choose another one.': 'La pregunta que indica cuánto se paga ya no existe. Elija otra.',
     'The payment and the calculation it comes from need the same currency.': 'El pago y el cálculo del que procede necesitan la misma moneda.',

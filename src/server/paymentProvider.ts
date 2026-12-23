@@ -12,6 +12,8 @@ export interface PaymentOrder {
   form: string
   /** Stays the same when the same page is asked for again. Two requests with one key make one page. */
   key: string
+  /** Which page of this response it is, from 1. */
+  number: number
   /** In the smallest unit of the currency. */
   units: number
   currency: string
@@ -26,6 +28,9 @@ export interface PaymentOrder {
   cancel: string
 }
 
+/** Which page of which response something at the payment service is about, by what it was made with. */
+export interface PaymentPage { response: string; session: string; number?: number }
+
 /** How a payment page and its payment stand right now. */
 export type PaymentLook =
   | { state: 'open'; url: string }
@@ -39,15 +44,15 @@ export type PaymentLook =
 export interface PaymentAccount {
   /** No real money moves. */
   test: boolean
-  /** `late` when no page was made, because the time it should close at is too near. */
+  /** `late` when no page was made, because the time it should close at is too near. Fails when there is another page for the same key. */
   create(order: PaymentOrder): Promise<{ id: string; url: string } | 'late'>
   look(id: string): Promise<PaymentLook>
   /** Closes a page, if nobody has paid there yet, and says how it stands then. */
   close(id: string): Promise<PaymentLook>
   /** Undefined when the signature is wrong, `other` when it is about something else, `thin` when the endpoint was set up with a format that can't be read. */
-  read(body: Buffer, headers: Headers): Promise<{ response?: string; /** The payment, when the event doesn't say which response it is for. */ reference?: string } | 'other' | 'thin' | undefined>
-  /** Which response a payment is for. */
-  responseOf(reference: string): Promise<string | undefined>
+  read(body: Buffer, headers: Headers): Promise<PaymentPage | { /** The payment, when the event names nothing else. */ reference: string } | 'other' | 'thin' | undefined>
+  /** Which page a payment was made on. */
+  pageOf(reference: string): Promise<PaymentPage | undefined>
 }
 /** `live` when the key moves real money, and the site hasn't said that it may. */
 export type AccountProblem = 'missing' | 'live'

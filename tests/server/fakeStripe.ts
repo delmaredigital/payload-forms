@@ -168,6 +168,7 @@ export async function fakeStripe({ port = 0 }: { port?: number } = {}) {
     if (kind === 'payment_intents') return account.intents.get(one!) ?? (() => { throw missing('payment_intent') })()
     if (kind === 'checkout' && one === 'sessions') {
       const [sessionId, action] = path.split('/').slice(4)
+      if (!sessionId && method === 'GET') return { ...list([]), data: [...account.sessions.values()].filter(({ payment_intent }) => payment_intent === params.payment_intent).map((session) => say(session)) }
       if (!sessionId) return say(create(account, params))
       const session = account.sessions.get(sessionId)
       if (!session) throw missing('checkout.session')

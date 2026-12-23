@@ -19,9 +19,12 @@ export type BookingResult = { ok: true; booking: Booking; /** Follow-ups that ar
  * on when the server stops halfway.
  *
  * `hold` is for places that are only kept until someone has paid. Then nothing
- * changes if it isn't what it was. Without it, the place no longer depends on that.
+ * changes if anything about the payment did since it was decided: `revision` is
+ * the one that was looked at. Without it, the place no longer depends on that.
+ * Either way the revision goes up, so that whoever is about to change the
+ * payment has to look again.
  */
-export async function changeBooking(context: FormsContext, payload: Payload, id: Id, wanted: 'confirmed' | 'canceled', { over = false, req, hold }: { over?: boolean; req: PayloadRequest; hold?: { from: 'held' | 'ended'; to: 'held' | 'ended' | null } }): Promise<BookingResult> {
+export async function changeBooking(context: FormsContext, payload: Payload, id: Id, wanted: 'confirmed' | 'canceled', { over = false, req, hold }: { over?: boolean; req: PayloadRequest; hold?: { from: 'held' | 'ended'; to: 'held' | 'ended' | null; revision: number } }): Promise<BookingResult> {
   const { responses } = context.slugs
   const changed = { ok: false, error: 'changed' } as const
   const first = await lookAgain(context, payload, id)
@@ -38,10 +41,11 @@ export async function changeBooking(context: FormsContext, payload: Payload, id:
     const now = await lookAgain(context, payload, id, inside)
     if (!now || now.state) return changed
     const booking = now.booking ?? null
+    const revision = hold?.revision ?? now.paymentRevision ?? 0
     /** Changes the response only if nobody else did in the meantime. */
     const write = (data: Record<string, unknown>) =>
       updateIf(payload, responses, { and: [{ id: { equals: id } }, { state: { exists: false } }, booking ? { booking: { equals: booking } } : { booking: { exists: false } },
-        ...(now.payment ? [{ paymentRevision: { equals: now.paymentRevision } }] : []), ...(hold ? [{ paymentHold: { equals: hold.from } }] : [])] }, data, inside)
+        ...(now.payment ? [{ paymentRevision: { equals: revision } }] : []), ...(hold ? [{ paymentHold: { equals: hold.from } }] : [])] }, { ...data, ...(now.payment && { paymentRevision: revision + 1 }) }, inside)
     const paymentHold = context.options.payments ? { paymentHold: hold?.to ?? null } : {}
 
     if (wanted === 'canceled') {

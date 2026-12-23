@@ -3,7 +3,7 @@ import type { Payload } from 'payload'
 import { localesFor } from '../core/util.js'
 import { PlainError } from '../server/log.js'
 import type { FormInfo } from '../server/options.js'
-import type { AccountProblem, PaymentAccount, PaymentLook, PaymentProvider } from '../server/paymentProvider.js'
+import type { AccountProblem, PaymentAccount, PaymentLook, PaymentPage, PaymentProvider } from '../server/paymentProvider.js'
 
 /*
  * Payments with Stripe's own payment page. This is the only file that loads
@@ -43,6 +43,7 @@ export const stripeEvents = [
 const NAME = /^[\w-]{1,64}$/
 const RESPONSE = 'payload_forms_response'
 const FORM = 'payload_forms_form'
+const NUMBER = 'payload_forms_page'
 const LOCALES = new Set(['bg', 'cs', 'da', 'de', 'el', 'en', 'en-GB', 'es', 'es-419', 'et', 'fi', 'fil', 'fr', 'fr-CA', 'hr', 'hu', 'id', 'it', 'ja', 'ko', 'lt', 'lv', 'ms', 'mt', 'nb', 'nl', 'pl', 'pt', 'pt-BR', 'ro', 'ru', 'sk', 'sl', 'sv', 'th', 'tr', 'vi', 'zh', 'zh-HK', 'zh-TW'])
 
 /** Only what helps to find it in Stripe's log. The message can quote a key or an address. */
@@ -54,6 +55,11 @@ function plain(error: unknown): Error {
   return error instanceof PlainError ? error : new PlainError('Stripe could not be reached.')
 }
 const attempt = async <Result>(work: () => Promise<Result>): Promise<Result> => { try { return await work() } catch (error) { throw plain(error) } }
+/** Undefined when it isn't one of ours. */
+const pageIn = ({ id, metadata }: { id?: string; metadata?: Record<string, string> | null }): PaymentPage | undefined => {
+  const [response, number] = [metadata?.[RESPONSE], Number(metadata?.[NUMBER])]
+  return id && response ? { response, session: id, ...(Number.isInteger(number) && { number }) } : undefined
+}
 const idOf = (value: string | { id: string } | null | undefined) => (typeof value === 'string' ? value : value?.id)
 /** Anything else about a card or a bank can be tried again on the page. These end it. */
 const OVER = new Set(['requires_payment_method', 'canceled'])
@@ -102,7 +108,7 @@ function connect(secretKey: string, webhookSecret: string, test: boolean, apiURL
   return {
     test,
     create: async (order) => {
-      const metadata = { [RESPONSE]: order.response, [FORM]: order.form }
+      const metadata = { [RESPONSE]: order.response, [FORM]: order.form, [NUMBER]: String(order.number) }
       const make = (email: string | undefined, key: string) => stripe.checkout.sessions.create({
         mode: 'payment',
         line_items: [{ quantity: 1, price_data: { currency: order.currency.toLowerCase(), unit_amount: order.units, product_data: { name: order.description } } }],
@@ -125,6 +131,7 @@ function connect(secretKey: string, webhookSecret: string, test: boolean, apiURL
         return { id: session.id, url: session.url }
       } catch (error) {
         if (refusedFor(error, 'expires_at')) return 'late'
+        if (error instanceof Stripe.errors.StripeIdempotencyError) throw new PlainError('Stripe already has another payment page for this. Nobody can pay on a new one before it says how that one ended.')
         throw plain(error)
       }
     },
@@ -148,13 +155,13 @@ function connect(secretKey: string, webhookSecret: string, test: boolean, apiURL
       }
       if (!event.id || event.livemode === test) return 'other'
       // Only ids are read here: how the rest looks depends on the version that was chosen for the endpoint.
-      const about = event.data.object as { object?: string; metadata?: Record<string, string> | null; payment_intent?: string | { id: string } | null }
-      if (event.type.startsWith('checkout.session.')) { const response = about.metadata?.[RESPONSE]; return response ? { response } : 'other' }
+      const about = event.data.object as { id?: string; object?: string; metadata?: Record<string, string> | null; payment_intent?: string | { id: string } | null }
+      if (event.type.startsWith('checkout.session.')) return pageIn(about) ?? 'other'
       if (!/^(refund|charge\.refund|charge\.refunded|charge\.dispute)\b/.test(event.type)) return 'other'
       const reference = idOf(about.payment_intent)
       return reference ? { reference } : 'other'
     },
-    responseOf: (reference) => attempt(async () => (await stripe.paymentIntents.retrieve(reference)).metadata[RESPONSE]),
+    pageOf: (reference) => attempt(async () => { const [session] = (await stripe.checkout.sessions.list({ payment_intent: reference, limit: 1 })).data; return session && pageIn(session) }),
   }
 }
 

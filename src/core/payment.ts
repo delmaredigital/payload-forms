@@ -1,5 +1,5 @@
 import { CALCULATION, round, sourcesOf } from './calculation.js'
-import type { AnswerError, Answers, FormDefinition, LocalizedText, QuestionType } from './types.js'
+import type { AnswerError, Answers, FormDefinition, LocalizedText, Question, QuestionType } from './types.js'
 import { isRecord, localeTag, own, stableStringify } from './util.js'
 
 /*
@@ -71,6 +71,30 @@ export function formatMoney(amount: number, currency: string, locale?: string): 
   } catch { return `${amount} ${currency}` }
 }
 
+type Asked = Pick<Question, 'type' | 'settings' | 'hidden'>
+/** Every question whose answer the price is worked out from, also through other calculations. */
+function behindPrice({ amountFrom, times }: Pick<Payment, 'amountFrom' | 'times'>, questionOf: (id: string) => Asked | undefined): Map<string, Asked> {
+  const found = new Map<string, Asked>()
+  const visit = (id: string | undefined) => {
+    const question = id === undefined || found.has(id) ? undefined : questionOf(id)
+    if (!question) return
+    found.set(id!, question)
+    sourcesOf(question).forEach(visit)
+  }
+  visit(amountFrom)
+  if (amountFrom === undefined) visit(times)
+  return found
+}
+/** The questions that decide the price, by their id. */
+export function pricedBy({ payment, pages }: Pick<FormDefinition, 'payment' | 'pages'>): ReadonlyMap<string, Asked> {
+  if (!payment) return new Map()
+  const all = new Map(pages.flatMap(({ questions }) => questions.map((question) => [question.id, question] as const)))
+  return behindPrice(payment, (id) => all.get(id))
+}
+/** A link can answer a hidden question, so it must not decide a price. A calculation always works itself out. */
+const canBeLinked = (questions: ReadonlyMap<string, Asked>) => [...questions.values()].some(({ type, hidden }) => hidden && type !== CALCULATION)
+export const isPriceOpen = (definition: Pick<FormDefinition, 'payment' | 'pages'>): boolean => canBeLinked(pricedBy(definition))
+
 export interface Due { amount: number; currency: string }
 /** What these answers cost, why that can't be paid, or undefined when there is nothing to pay. Expects checked answers. */
 export function paymentDue({ payment }: Pick<FormDefinition, 'payment'>, answers: Answers): Due | { question?: string; error: AnswerError } | undefined {
@@ -125,6 +149,7 @@ export function paymentProblems(input: unknown, questions: ReadonlyMap<string, S
     if (!source || source.type.kind !== 'number' || source.type.name === 'rating') return void problems.push([key, gone])
     if (source.restricted) problems.push([key, 'The price can’t come from an answer that only some people may see, because everyone who sees responses sees what was paid.'])
     if (source.hidden) problems.push([key, 'The price can’t come from a hidden question, because visitors have to see what they pay.'])
+    else if (canBeLinked(behindPrice({ amountFrom: id as string }, (one) => { const found = questions.get(one); return found && { ...found, type: found.type.name } }))) problems.push([key, 'The price can’t be calculated with a hidden question, because anyone could change it with a link.'])
     return source
   }
   if (amountFrom !== undefined) {

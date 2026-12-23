@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { errorMessage, evaluateForm, formatMoney, paymentDue, paymentLimits, validateDefinition, validateFollowUps, writeEmail, type EmailFollowUp, type FormDefinition, type Payment, type Question } from '../../src/core/index.js'
+import { errorMessage, evaluateForm, formatMoney, isPriceOpen, paymentDue, paymentLimits, validateDefinition, validateFollowUps, writeEmail, type EmailFollowUp, type FormDefinition, type Payment, type Question } from '../../src/core/index.js'
 import { fromUnits, toUnits } from '../../src/core/payment.js'
 
 const people: Question = { id: 'people', type: 'number', label: 'People', settings: { min: 1, integer: true } }
@@ -34,6 +34,21 @@ describe('what there is to pay', () => {
     // The server says it at the calculation that comes from it.
     expect(evaluateForm(form({ amountFrom: 'sum' }), { people: 100_000 }).errors).toEqual({ sum: { code: 'amountTooLarge', limit: 'EUR 999999.99' } })
   })
+  it('can’t be lowered with a number below zero', () => {
+    const extra: Question = { id: 'extra', type: 'number', label: 'Extra', settings: { min: -10 } }
+    const other: Question = { id: 'other', type: 'number', label: 'Other' }
+    const inner: Question = { ...sum({ parts: [{ question: 'extra' }] }), id: 'inner' }
+    const total = sum({ start: 100, parts: [{ question: 'inner', times: 'gift' }] })
+    const all = [extra, gift, other, inner, total]
+    const seen = (answers: object, payment: object | null = { amountFrom: 'sum' }) => evaluateForm(form(payment ?? undefined, all), answers)
+    // Directly, as a multiplier, through another calculation, and also when the question itself allows it.
+    expect(seen({ extra: -5, gift: 1 }).errors).toEqual({ extra: { code: 'tooSmall', limit: 0 } })
+    expect(seen({ extra: 5, gift: -1 }).errors).toEqual({ gift: { code: 'tooSmall', limit: 0 } })
+    expect(evaluateForm(form({ amountFrom: 'gift' }), { gift: -5 }).errors).toEqual({ gift: { code: 'tooSmall', limit: 0 } })
+    expect(seen({ extra: 0, gift: 0, other: -5 }).errors).toEqual({})
+    // Nothing else changes.
+    expect(seen({ extra: -5, gift: -1 }, null).errors).toEqual({})
+  })
   it('is counted in the smallest unit', () => {
     expect([toUnits(19.99, 'USD'), toUnits(1.005, 'USD'), toUnits(500, 'JPY'), toUnits(500, 'ISK'), toUnits(500, 'UGX'), toUnits(4.35, 'EUR')]).toEqual([1999, 101, 500, 50_000, 50_000, 435])
     expect([fromUnits(1999, 'USD'), fromUnits(500, 'JPY'), fromUnits(50_000, 'ISK')]).toEqual([19.99, 500, 500])
@@ -65,6 +80,9 @@ describe('publishing a form with a payment', () => {
     ['another kind of question', { amountFrom: 'email' }, undefined, 'The question that says how much to pay is gone.'],
     ['a calculation in another currency', { amountFrom: 'sum', currency: 'USD' }, undefined, 'need the same currency'],
     ['a hidden question, which a link can fill in', { amountFrom: 'gift' }, [{ ...gift, hidden: true, link: 'gift' }], 'can’t come from a hidden question'],
+    ['a hidden question in a calculation', { amountFrom: 'sum' }, [{ ...people, hidden: true, link: 'people' }, sum()], 'can’t be calculated with a hidden question'],
+    ['a hidden question that a calculation multiplies by', { amountFrom: 'sum' }, [gift, { ...people, hidden: true }, sum({ parts: [{ question: 'gift', times: 'people' }] })], 'can’t be calculated with a hidden question'],
+    ['a hidden question deep inside', { amountFrom: 'sum' }, [{ ...people, hidden: true }, { ...sum(), id: 'a' }, { ...sum({ parts: [{ question: 'a' }] }), id: 'b' }, sum({ parts: [{ question: 'b' }] })], 'can’t be calculated with a hidden question'],
     ['a restricted question', { amountFrom: 'gift' }, [{ ...gift, restricted: true }], 'only some people may see'],
     ['half a person', { amount: 25, times: 'people' }, [{ ...people, settings: { min: 1 } }], 'whole number of 1 or more'],
     ['nobody', { amount: 25, times: 'people' }, [{ ...people, settings: { integer: true } }], 'whole number of 1 or more'],
@@ -75,6 +93,19 @@ describe('publishing a form with a payment', () => {
   ])('is refused with %s', (_, payment, questions, message) => {
     expect(problems(payment, questions).join(' ')).toContain(message)
     expect(validateDefinition(form(payment, questions)).find((issue) => issue.message.includes(message))!.id).toBe('payment')
+  })
+})
+
+describe('a price that a link could change', () => {
+  it('is found also in a form that was stored before', () => {
+    const hidden = { ...people, hidden: true }
+    expect(isPriceOpen(form({ amountFrom: 'sum' }))).toBe(false)
+    expect(isPriceOpen(form({ amountFrom: 'sum' }, [hidden, sum()]))).toBe(true)
+    expect(isPriceOpen(form({ amount: 5, times: 'people' }, [hidden]))).toBe(true)
+    expect(isPriceOpen(form({ amount: 5 }, [hidden]))).toBe(false)
+    // A hidden subtotal is still worked out by the form.
+    const subtotal = [people, { ...sum(), id: 'a', hidden: true }, sum({ parts: [{ question: 'a' }] })]
+    expect([isPriceOpen(form({ amountFrom: 'sum' }, subtotal)), problems({ amountFrom: 'sum', currency: 'EUR' }, [people, { ...sum(), id: 'a', hidden: true }, sum({ currency: 'EUR', parts: [{ question: 'a' }] })])]).toEqual([false, []])
   })
 })
 

@@ -121,6 +121,19 @@ describe('a payment', () => {
   })
 })
 
+describe('a price that a link could change', () => {
+  it('is refused when publishing, and nobody pays it when it was stored before', async () => {
+    const definition = course({ amountFrom: 'sum' })
+    const hidden = structuredClone(definition)
+    hidden.pages[0]!.questions[1]!.hidden = true
+    await expect(site.createForm({ definition: hidden })).rejects.toMatchObject({ data: { errors: [{ message: expect.stringContaining('can’t be calculated with a hidden question') }] } })
+    const { id } = await site.createForm({ definition })
+    await site.payload.db.updateMany({ collection: 'form-versions', where: { form: { equals: id } }, data: { definition: hidden } } as never)
+    expect((await send(id, { people: 1 })).body).toEqual({ ok: false, error: 'unavailable' })
+    expect([await all(id), errors.join()]).toEqual([[], expect.stringContaining('comes from a hidden question')])
+  })
+})
+
 describe('a price that changed', () => {
   const publish = (id: unknown, definition: FormDefinition) => site.payload.update({ collection: 'forms', id, data: { definition, _status: 'published' }, overrideAccess: true } as never)
   const sum = (each: number, more: object = {}): FormDefinition => {
