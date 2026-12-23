@@ -1,8 +1,8 @@
 import { createHmac } from 'node:crypto'
 import type { Endpoint, Payload, PayloadRequest, Where } from 'payload'
 import { LIMITS, type FormDefinition } from '../core/index.js'
-import { isRecord } from '../core/util.js'
-import { isOurs, mayReadLike } from './access.js'
+import { isRecord, stableStringify } from '../core/util.js'
+import { likeForm, mayReadLike } from './access.js'
 import { addCounts, dayOf, isCounted, type CountDoc, type Counted } from './counts.js'
 import { isEncrypted } from './encrypt.js'
 import { readJson, reply } from './http.js'
@@ -155,8 +155,11 @@ export function createInsightsEndpoints(context: FormsContext, { limit, mayRespo
 
   /** Whether a form without responses may tell something. A site's own rule can't be asked about responses that aren't there, so only a plain yes counts. */
   async function isTold(req: PayloadRequest): Promise<boolean> {
-    const { read } = req.payload.collections[slugs.responses]!.config.access
-    return isOurs(read) || (await read({ req })) === true
+    const rule = await req.payload.collections[slugs.responses]!.config.access.read({ req })
+    if (typeof rule !== 'object') return rule
+    // The plugin's own rule asks the form, as `mayReadLike` just did. Payload can have wrapped it, so what counts is what it says.
+    const form = await likeForm(context, 'read')({ req })
+    return Boolean(form) && stableStringify(rule) === stableStringify({ and: [...(typeof form === 'object' ? [form] : []), ACCEPTED] })
   }
 
   /** Reads what was sent, the newest first, and only what this user may see of it. */

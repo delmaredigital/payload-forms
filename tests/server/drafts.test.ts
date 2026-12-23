@@ -88,7 +88,7 @@ describe('the route', () => {
     expect(args.system).toContain('We are a parish in Ohio.')
     // What the editor typed is a description, and never part of the rules.
     expect(args.system).not.toContain('A cleanup in spring')
-    expect((await site.payload.count({ collection: 'forms' as never })).totalDocs).toBe(0)
+    expect((await site.payload.count({ collection: 'forms', overrideAccess: true } as never)).totalDocs).toBe(0)
     const { definition } = body
     expect((await site.createForm({ definition })).id).toBeDefined()
   })

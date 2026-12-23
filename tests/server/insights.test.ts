@@ -148,7 +148,7 @@ describe('counting visits', () => {
 
 describe('counting on SQLite with transactions', () => {
   it('never costs a response', async () => {
-    const save = async ({ req }: { req: any }) => { await req.payload.count({ collection: 'users', req }) }
+    const save = async ({ req }: { req: any }) => { await req.payload.count({ collection: 'users', req, overrideAccess: true }) }
     const site = await createSite({ submissions: { rateLimit: false, save } }, { transactions: true })
     const { tell, see } = tools(site)
     const { id } = await site.createForm({ definition })

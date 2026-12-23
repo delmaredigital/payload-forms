@@ -23,6 +23,21 @@ export default buildConfig({
     formURL: '/form/:id',
     extensions: [people({ admin: '/extensions/people/admin#PeopleAdmin' })],
     uploads: { staticDir: path.join(dir, '.data/files') },
+    // Stands in for a model, so the draft box can be tried without an account. It always writes the same form.
+    drafts: { generate: async () => {
+      await new Promise((done) => setTimeout(done, 1500))
+      const question = (id: string, type: string, label: string, more = {}) => ({ id, type, label, help: null, required: false, halfWidth: false, choices: [], min: null, max: null, showWhen: null, ...more })
+      return {
+        name: 'Parish picnic', theme: 'site', oneQuestionAtATime: false, welcome: null, submitLabel: 'Sign up', thanks: { title: 'See you there!', message: null },
+        pages: [{ title: 'Who’s coming?', description: null, questions: [
+          question('name', 'shortText', 'Your name', { required: true, halfWidth: true }), question('email', 'email', 'Email', { required: true, halfWidth: true }),
+          question('people', 'number', 'How many people are coming?', { required: true, min: 1 }),
+          question('bring', 'radio', 'Can you bring something?', { choices: ['A salad', 'A dessert', 'Not this time'] }),
+          question('what', 'shortText', 'What will you bring?', { showWhen: { question: 'bring', operator: 'isNot', value: 'Not this time' } }),
+          question('allergies', 'longText', 'Any allergies?', { showWhen: { question: 'nothing', operator: 'is', value: 'x' } }),
+        ] }],
+      }
+    } },
     followUps: { actions: [
       // Nothing listens there, so this shows what a failure looks like.
       webhook({ name: 'crm', label: 'Send to the CRM', url: 'http://127.0.0.1:9/forms' }),

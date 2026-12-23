@@ -66,7 +66,7 @@ export function TemplatePicker({ templates, own = [], onPick, draft, busy, error
     <div className="pfb pfb-start">
       <style href="payload-forms-builder" precedence="medium">{builderStyles}</style>
       <div className="pfb-start__head">
-        <div><h2>Start a form</h2><p>Pick the closest one. You can change everything about it.</p></div>
+        <div><h2>Start a form</h2><p>{draft ? 'Describe what you need, or pick the closest one.' : 'Pick the closest one.'} You can change everything about it.</p></div>
         <div className="pfb-start__tools">
           <input className="pfb-input" type="search" aria-label="Search templates" placeholder="Search templates" value={search} onChange={(event) => setSearch(event.target.value)} />
           <Select aria-label="Category" value={category} options={[{ value: '', label: 'All categories' }, ...categories.map((name) => ({ value: name, label: name }))]} onChange={setCategory} />
