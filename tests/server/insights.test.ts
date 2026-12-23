@@ -230,7 +230,7 @@ describe('insights', () => {
     other.pages[0]!.questions[0] = { id: 'name', type: 'number', label: 'How many?' }
     await publish(other)
     await tell(id, { version: 3, page: 'one' })
-    await site.submit(id, { version: 3, answers: { name: 7 } })
+    await site.submit(id, { version: 3, answers: { name: 7 }, counted: true })
     const { pages, answers, visits } = await see(id)
     expect(pages).toEqual({ since: today, list: [{ id: 'welcome', reached: 0, stopped: 0 }, { id: 'one', reached: 1, stopped: 0 }, { id: 'two', reached: 0, stopped: 0 }] })
     expect(visits.opened).toBe(1)
@@ -318,7 +318,7 @@ describe.each([['as they are', undefined], ['encrypted', true]])('insights and r
     await tell(id, { opened: true, page: 'one' })
     await tell(id, { started: true, page: 'two', from: 'one' })
     await tell(id, { page: 'three', from: 'two' })
-    await site.submit(id, { answers: { meal: 'soup', ill: 'yes', since: 1987 } })
+    await site.submit(id, { answers: { meal: 'soup', ill: 'yes', since: 1987 }, counted: true })
     const all = await see(id, '', lead)
     expect(all.pages.list).toEqual([{ id: 'one', reached: 2, stopped: 0 }, { id: 'two', reached: 2, stopped: 1 }, { id: 'three', reached: 1, stopped: 0 }])
     expect(all.withheld).toEqual({ pages: [], questions: [] })
