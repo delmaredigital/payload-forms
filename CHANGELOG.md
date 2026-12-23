@@ -17,4 +17,9 @@
   - The list of pages and questions in the builder can be replaced or added to.
   - `FormsProvider` takes the visitor's part once for the whole site.
 - Restricted questions: `access.readRestricted` says who sees their answers. They are left out of the API, the inbox, exports, search, emails and files for everyone else.
+- Several tenants on one site, with `@payloadcms/plugin-multi-tenant` or a rule of your own. Responses, files, follow-ups and published versions are open only to those who may see their form.
+  - `access.manage` and `access.readRestricted` can return a query on forms.
+  - `getLiveForm` and `getFormsInPage` take `where`, so a page shows only its own tenant's forms.
+  - Your code gets the stored form as `form.doc`, and `followUps.from` can be a function.
+  - `deleteForms` deletes forms together with their responses.
 - `fromFormBuilder`, to move forms from `@payloadcms/plugin-form-builder`.

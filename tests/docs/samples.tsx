@@ -1,6 +1,6 @@
 // The code samples of the docs site, so the type check notices when they no longer fit.
 import { after } from 'next/server.js'
-import { createRecord, formsPlugin, webhook, fromFormBuilder, getFormsInPage, runFormTasks, type QuestionType } from '../../src/index.js'
+import { createRecord, deleteForms, formsPlugin, getLiveForm, webhook, fromFormBuilder, getFormsInPage, runFormTasks, type QuestionType } from '../../src/index.js'
 import { FormBuilder } from '../../src/admin/index.js'
 import type { ExtensionCheck, ServerExtension } from '../../src/index.js'
 import { createAdminExtension, TextRow, type FormPanelProps } from '../../src/extend/index.js'
@@ -67,3 +67,22 @@ const FormPanel = ({ value, onChange }: FormPanelProps<Settings>) => <TextRow la
 export const NewsletterAdmin = createAdminExtension({ name: 'newsletter', label: 'Newsletter', check, panels: { form: FormPanel } })
 const extensions = [{ name: 'seats', questionTypes: [seatRow], components: { seatRow: SeatRow }, messages: { noSuchRow: 'We don’t have that row.' } }]
 export const d = <PayloadForm form={form} extensions={extensions} />
+
+declare const teamsLedBy: (user: unknown) => number[]
+export const teams = formsPlugin({
+  access: { manage: ({ req }) => (req.user ? { team: { in: teamsLedBy(req.user) } } : false), readRestricted: ({ req }) => ({ tenant: { in: teamsLedBy(req.user) } }) },
+  followUps: {
+    from: async ({ payload, form }) => {
+      const tenant = await payload.findByID({ collection: 'tenants' as never, id: form.doc.tenant as number, overrideAccess: true }) as unknown as { name: string }
+      return { name: tenant.name, address: 'forms@example.com' }
+    },
+    actions: [createRecord({ name: 'lead', label: 'Create a lead', collection: 'leads' as never, fields: [{ name: 'email', label: 'Email', required: true }], data: (inputs, { form }) => ({ ...inputs, tenant: form.doc.tenant }) })],
+  },
+  overrides: { forms: (forms) => ({ ...forms, fields: [...forms.fields, { name: 'team', type: 'relationship', relationTo: 'teams' as never, required: true, defaultValue: ({ user }: { user: { teams?: number[] } | null }) => user?.teams?.[0] }] }) },
+})
+export async function leave(id: number, data: unknown) {
+  const where = { tenant: { equals: id } }
+  await getLiveForm(payload, 1, { where })
+  await getFormsInPage(payload, data, { where })
+  await deleteForms(payload, { where })
+}

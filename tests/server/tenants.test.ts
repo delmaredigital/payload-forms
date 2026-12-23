@@ -22,7 +22,7 @@ const pdf = Buffer.from('%PDF-1.7\n1 0 obj\n<<>>\nendobj\ntrailer\n<<>>\n%%EOF')
 const tenants: CollectionConfig = {
   slug: 'tenants',
   // As the documentation says: Payload alone would keep forms that have responses.
-  hooks: { beforeDelete: [async ({ id, req }) => { await deleteForms(req.payload, { where: { tenant: { equals: id } }, req }) }] },
+  hooks: { beforeDelete: [async ({ id, req }) => { await deleteForms(req.payload, { where: { tenant: { equals: id } }, req }); await req.payload.delete({ collection: 'leads' as never, where: { tenant: { equals: id } } as never, req, overrideAccess: true }) }] },
   fields: [{ name: 'name', type: 'text' }, { name: 'from', type: 'text' }],
 }
 const leads: CollectionConfig = { slug: 'leads', versions: false, fields: [{ name: 'email', type: 'text' }] }
