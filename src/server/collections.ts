@@ -10,7 +10,7 @@ import { fileCollection } from './files.js'
 import { hideRestricted, keepRestricted, noFilters, readFiles, restrictedFields, restrictedIn } from './restricted.js'
 import { upgradeDefinition, upgradeHooks, upgradeSettings } from './versions.js'
 import { latestVersion, type VersionDoc } from './live.js'
-import { keepInReach, keepResponses, noteRestore } from './moves.js'
+import { keepInReach, keepResponses, noteRestore, refuseShorter } from './moves.js'
 import { claim, lockCollection, release } from './locks.js'
 import type { BuilderSettings, FormsContext } from './options.js'
 
@@ -132,7 +132,7 @@ export function createCollections(context: FormsContext): CollectionConfig[] {
         },
       ],
       afterChange: [
-        async ({ doc, operation, overrideAccess, req }) => {
+        async ({ data, doc, operation, overrideAccess, req }) => {
           // Payload can't check a query before something exists. Nobody may make a form for a team that isn't theirs, or
           // one in the builder that is gone right away because it belongs to none.
           if (operation === 'create' && req.user && !overrideAccess) {
@@ -147,7 +147,8 @@ export function createCollections(context: FormsContext): CollectionConfig[] {
               throw new APIError('You wouldn’t be able to open this form. If several teams share this site, choose yours in the menu, then try again.', 400, null, true)
             }
           }
-          if (doc._status === undefined || doc._status === 'published') await saveVersion(context, req, doc.id)
+          // The caller may have asked for only some fields.
+          if ((doc._status ?? data._status ?? 'published') === 'published') await saveVersion(context, req, doc.id, Boolean(req.user) && !overrideAccess)
           else if (savedByBuilder(req)) await thinVersions(slugs.forms, req, doc.id)
           return doc
         },
@@ -285,7 +286,7 @@ export function createCollections(context: FormsContext): CollectionConfig[] {
  * has them. Without one (SQLite by default), a failure here leaves the previous
  * version live, and publishing again repairs it.
  */
-async function saveVersion(context: FormsContext, req: PayloadRequest, id: number | string) {
+async function saveVersion(context: FormsContext, req: PayloadRequest, id: number | string, byUser: boolean) {
   const { slugs } = context
   // Read again, because the caller may have asked for only some fields. The user was just allowed to save it.
   const form = await req.payload.findByID({ collection: slugs.forms, id, draft: false, depth: 0, disableErrors: true, req, overrideAccess: true }) as unknown as { id: number | string; _status?: string; definition: unknown; followUps?: unknown; extensions?: unknown; keepDays?: number | null } | null
@@ -297,6 +298,7 @@ async function saveVersion(context: FormsContext, req: PayloadRequest, id: numbe
   if (problems.length) throw new APIError(problems.join(' '), 400, undefined, true)
   const settings = settingsOf({ ...form, automatic: automatic.length ? automatic : null })
   const latest = await latestVersion(context, req.payload, form.id, req)
+  if (byUser) await refuseShorter(context, req, form.id, form.keepDays, latest?.keepDays)
   const same = (one: unknown, other: unknown) => stableStringify(one) === stableStringify(other)
   if (latest && same(withoutEmpty(latest.definition, 'versions'), withoutEmpty(form.definition, 'versions'))) {
     if (!same(settingsOf(latest), settings)) {

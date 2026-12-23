@@ -95,8 +95,13 @@ export const keepResponses = (context: FormsContext): CollectionBeforeChangeHook
   const id = originalDoc.id as number | string
   const days = (data.keepDays === undefined ? originalDoc.keepDays : data.keepDays) as number | null | undefined
   if (!days) return data
-  const live = (await latestVersion(context, req.payload, id, req))?.keepDays
-  if ((live && days >= live) || await mayDeleteResponses(context, req, id)) return data
+  await refuseShorter(context, req, id, days, (await latestVersion(context, req.payload, id, req))?.keepDays)
+  return data
+}
+
+/** Asked before the form is saved, and again where it starts to count: what is a draft can differ per language. */
+export async function refuseShorter(context: FormsContext, req: PayloadRequest, id: number | string, days: number | null | undefined, live: number | null | undefined) {
+  if (!days || (live && days >= live) || await mayDeleteResponses(context, req, id)) return
   throw new APIError(`Deleting responses after ${days} ${days === 1 ? 'day' : 'days'} takes someone who may delete them.`, 403, null, true)
 }
 
