@@ -258,8 +258,14 @@ export const removePage = (definition: FormDefinition, id: string, types: Questi
 /* Calculations */
 
 export function setCalculation(definition: FormDefinition, id: string, changes: Partial<CalculationSettings>): FormDefinition {
-  const next = updateSettings(definition, id, changes)
+  const before = findQuestion(definition, id)?.question
+  let next = updateSettings(definition, id, changes)
   const question = findQuestion(next, id)?.question
+  // Minus three people would make it cheaper. Editors can still allow it afterwards.
+  for (const source of question ? sourcesOf(question).filter((source) => !before || !sourcesOf(before).includes(source)) : []) {
+    const { type, settings: { min, max } = {} } = findQuestion(next, source)?.question ?? {}
+    if (type === 'number' && min === undefined && !(typeof max === 'number' && max < 0)) next = updateSettings(next, source, { min: 0 })
+  }
   const restricted = question && sourcesOf(question).some((source) => findQuestion(next, source)?.question.restricted)
   return restricted && !question.restricted ? updateQuestion(next, id, { restricted: true }) : next
 }

@@ -92,3 +92,33 @@ it('says it’s full when the course in the link is, and offers the waiting list
   await user.click(screen.getByRole('button', { name: 'Send' }))
   await waitFor(() => expect(screen.queryByRole('textbox')).toBeNull())
 })
+
+it('follows a new link while the page stays open, and keeps the answer when the address is tidied up', async () => {
+  visit('?course=bread')
+  const send = sent()
+  const { rerender } = render(<PayloadForm form={form} send={send} />)
+  await user.type(box('Name'), 'Bo')
+  // As Next.js does: another address, and the same form again.
+  history.pushState(null, '', '/?course=cake')
+  rerender(<PayloadForm form={form} send={send} />)
+  await waitFor(() => expect(screen.queryByRole('textbox', { name: 'Flour' })).toBeNull())
+  expect(box('Name').value).toBe('Bo')
+  history.replaceState(null, '', '/')
+  rerender(<PayloadForm form={form} send={send} />)
+  await user.click(screen.getByRole('button', { name: 'Send' }))
+  await screen.findByRole('status')
+  expect(send.mock.lastCall![0].answers).toEqual({ course: 'cake', name: 'Bo' })
+})
+
+it('notices a new link on its own', async () => {
+  const navigation = new EventTarget()
+  vi.stubGlobal('navigation', navigation)
+  visit('?course=cake')
+  render(<PayloadForm form={form} />)
+  history.pushState(null, '', '/?course=bread')
+  navigation.dispatchEvent(new Event('currententrychange'))
+  expect(await screen.findByRole('textbox', { name: 'Flour' })).toBeTruthy()
+  history.replaceState(null, '', '/?course=cake')
+  dispatchEvent(new PopStateEvent('popstate'))
+  await waitFor(() => expect(screen.queryByRole('textbox', { name: 'Flour' })).toBeNull())
+})

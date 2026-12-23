@@ -49,6 +49,54 @@ it('never says it worked when the site hides an error that undid everything', as
   expect(await all(site, 'form-responses')).toHaveLength(1)
 })
 
+/** Every way we know to undo a transaction without `save` failing. */
+const quiet: [string, Save][] = [
+  ['a change to several that reports its errors', async ({ req, response }) => { await req.payload.update({ collection: 'leads', where: { email: { not_equals: 'taken@example.com' } }, data: { email: 'taken@example.com', response: String(response.id) }, req, overrideAccess: true } as never) }],
+  ['only the id of the transaction', async ({ req, response }) => { await req.payload.create({ collection: 'leads', data: { email: 'taken@example.com', response: String(response.id) }, req: { transactionID: req.transactionID }, overrideAccess: true } as never).catch(() => {}) }],
+  ['something else after a failure', async ({ req, response }) => {
+    await req.payload.create({ collection: 'leads', data: { email: 'taken@example.com' }, req, overrideAccess: true } as never).catch(() => {})
+    await req.payload.create({ collection: 'leads', data: { email: response.answers.email, response: 'alone' }, req, overrideAccess: true } as never)
+  }],
+  ['something else after a failure, which fails too', async ({ req }) => {
+    await req.payload.create({ collection: 'leads', data: { email: 'taken@example.com' }, req, overrideAccess: true } as never).catch(() => {})
+    await req.payload.update({ collection: 'leads', where: { email: { equals: 'taken@example.com' } }, data: { response: 'alone' }, req, overrideAccess: true } as never).catch(() => {})
+  }],
+  ['the database itself', async ({ req }) => { await req.payload.db.create({ collection: 'leads', data: { email: 'taken@example.com' }, req }).catch(() => {}) }],
+]
+it.each(quiet)('stores both or neither, whatever `save` leaves unnoticed: %s', async (name, wrong) => {
+  const site = await open()
+  const { id } = await site.createForm()
+  for (const email of ['taken@example.com', 'other@example.com']) await site.payload.create({ collection: 'leads', data: { email }, overrideAccess: true } as never)
+  save.mockImplementation(wrong)
+  const { status } = await send(site, id, 'a@example.com')
+  // SQLite goes on after an error of its own, so there the response is stored.
+  const goesOn = !process.env.POSTGRES_URL && (name === 'the database itself' || name.startsWith('a change to several'))
+  expect(status).toBe(goesOn ? 200 : 503)
+  expect(await all(site, 'form-responses')).toHaveLength(goesOn ? 1 : 0)
+  expect((await all(site, 'leads')).map(({ email, response }) => [email, response]).sort()).toEqual([['other@example.com', null], ['taken@example.com', null]])
+  save.mockImplementation(store)
+  expect(await send(site, id, 'b@example.com')).toMatchObject({ status: 200 })
+})
+
+it('may say what is wrong after it caught an error', async () => {
+  const site = await open()
+  const { id } = await site.createForm()
+  await site.payload.create({ collection: 'leads', data: { email: 'a@example.com' }, overrideAccess: true } as never)
+  save.mockImplementation(async (args) => { try { await store(args) } catch { return { email: { code: 'taken' } } } })
+  expect(await send(site, id, 'a@example.com')).toMatchObject({ status: 422, body: { answers: { email: { code: 'taken' } } } })
+  expect(await all(site, 'form-responses')).toHaveLength(0)
+})
+
+it('hands on a request that works like any other', async () => {
+  const site = await open()
+  const { id } = await site.createForm()
+  save.mockImplementation(async ({ req }) => {
+    req.context.seen = [req.headers.get('content-type'), req.method, typeof req.payload.find, req.t('general:save')]
+    expect(req.context.seen).toEqual([expect.stringContaining('json'), 'POST', 'function', expect.any(String)])
+  })
+  expect(await send(site, id, 'a@example.com')).toMatchObject({ status: 200 })
+})
+
 it('shows what is wrong at the question, and gives the place back', async () => {
   const site = await open()
   const { id } = await site.createForm({ definition: { places: { max: 1 }, pages: [{ id: 'p', questions: [{ id: 'email', type: 'email', label: 'Email' }] }] } })

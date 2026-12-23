@@ -3,6 +3,7 @@ import { act, cleanup, render, screen, waitFor, within } from '@testing-library/
 import { userEvent } from '@testing-library/user-event'
 import type { ReactNode } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { DraftForm, type DraftResult } from '../../src/builder/DraftForm.js'
 import { Language } from '../../src/builder/translate.js'
 import type { FormDefinition } from '../../src/core/index.js'
 import { createAdminExtension, useT } from '../../src/extend/index.js'
@@ -162,5 +163,35 @@ describe('in German', () => {
     expect(button('Sitzplatz buchen')).toBeTruthy()
     await user.click(button('Veröffentlichen'))
     expect(screen.getByText('Geben Sie an, wie viele Reihen „Hall A“ hat.')).toBeTruthy()
+  })
+})
+
+describe('a draft', () => {
+  const drafted = async (language: string, result: DraftResult, text = 'Hallo') => {
+    const { container } = await show(<Language language={language}><DraftForm draft={async () => result} onUse={() => {}} cover={() => null} /></Language>)
+    await user.click(await screen.findByRole('textbox'))
+    await user.paste(text)
+    const [write] = screen.getAllByRole<HTMLButtonElement>('button')
+    if (!write!.disabled) await user.click(write!)
+    return container.textContent
+  }
+  const found = (labels: number): DraftResult => ({ ok: true, name: '', definition, withoutRule: ['who'], leftOut: Array.from({ length: labels }, (_, index) => `Q${index + 1}`) })
+
+  it('says in whole sentences what to look at', async () => {
+    const german = await drafted('de', found(7))
+    expect(german).toContain('3 Fragen auf 2 Seiten')
+    expect(german).toContain('Vorerst immer sichtbar, weil die Regel nicht funktioniert hat: „Your name“. Im Editor können Sie eine hinzufügen.')
+    expect(german).toContain('Nicht im Entwurf, weil es sich nicht einrichten ließ: „Q1“, „Q2“, „Q3“, „Q4“, „Q5“ und 2 weitere.')
+    cleanup()
+    expect(await drafted('fr', found(6))).toContain('«\u00a0Q5\u00a0» et 1 autre.')
+    cleanup()
+    expect(await drafted('fr', found(7))).toContain('«\u00a0Q5\u00a0» et 2 autres.')
+  })
+  it('says what went wrong', async () => {
+    expect(await drafted('de', { ok: false, error: 'tooMany' })).toContain('Zu viele Entwürfe in kurzer Zeit.')
+    cleanup()
+    expect(await drafted('es', { ok: false, error: 'failed' })).toContain('El borrador no salió bien. Inténtelo de nuevo en un momento.')
+    cleanup()
+    expect(await drafted('de', { ok: false }, 'x'.repeat(12_000))).toContain('Das ist zu lang. Verwenden Sie höchstens 10.000 Zeichen. 12.000 von 10.000 Zeichen')
   })
 })

@@ -1,4 +1,4 @@
-import { APIError, type Access, type CollectionAfterDeleteHook, type CollectionBeforeChangeHook, type CollectionBeforeDeleteHook, type CollectionConfig, type CollectionSlug, type Payload, type PayloadRequest } from 'payload'
+import { APIError, type Access, type CollectionAfterDeleteHook, type CollectionBeforeChangeHook, type CollectionBeforeDeleteHook, type CollectionConfig, type CollectionSlug, type Payload, type PayloadRequest, type Where } from 'payload'
 import { checkExtensions, checkStages, outdated, readStages, validateDefinition, validateFollowUps, VERSIONS, type FormDefinition } from '../core/index.js'
 import { isRecord, stableStringify } from '../core/util.js'
 import { countsCollection, deleteCounts } from './counts.js'
@@ -10,7 +10,7 @@ import { planAutomatic } from './extensions.js'
 import { fileCollection } from './files.js'
 import { hideRestricted, keepRestricted, noFilters, readFiles, restrictedFields, restrictedIn } from './restricted.js'
 import { upgradeDefinition, upgradeHooks, upgradeSettings } from './versions.js'
-import { latestVersion, type VersionDoc } from './live.js'
+import { latestVersion, toIdOf, type VersionDoc } from './live.js'
 import { keepInReach, keepResponses, noteRestore, refuseShorter } from './moves.js'
 import { claim, lockCollection, release } from './locks.js'
 import { lookAgain } from './responses.js'
@@ -24,6 +24,7 @@ const nobody: Access = () => false
 export function createCollections(context: FormsContext): CollectionConfig[] {
   const { options, slugs, types, labels: { label, tab } } = context
   const manage = options.access?.manage ?? isAdminUser
+  // `insights.ts` recognizes the one for reading by what it says.
   const accepted = (access: Access): Access => async (args) => {
     const allowed = await access(args)
     if (!allowed) return false
@@ -36,7 +37,7 @@ export function createCollections(context: FormsContext): CollectionConfig[] {
   const actions = (options.followUps?.actions ?? []).map(({ name, label, description, inputs, hidden }) => ({ name, label, description, inputs, ...(hidden && { hidden }) }))
   const media = options.media === undefined ? undefined : [options.media].flat()
 
-  const custom = { payloadForms: { formURL: options.formURL, media, slugs, users: context.users, actions, encrypted: Boolean(encrypt), uploads: Boolean(options.uploads), restricted: Boolean(options.access?.readRestricted), extensions: extensions.map(({ name, version = 1, admin }) => ({ name, version, ...(admin && { admin: true }) })) } satisfies BuilderSettings }
+  const custom = { payloadForms: { formURL: options.formURL, media, slugs, users: context.users, actions, encrypted: Boolean(encrypt), uploads: Boolean(options.uploads), restricted: Boolean(options.access?.readRestricted), drafts: Boolean(options.drafts), extensions: extensions.map(({ name, version = 1, admin }) => ({ name, version, ...(admin && { admin: true }) })) } satisfies BuilderSettings }
 
   const encryption = encrypt ? encryptionHooks(encrypt) : undefined
   const upgrades = (upgrade: typeof upgradeDefinition) => (extensions.length ? { hooks: upgradeHooks(extensions, upgrade) } : {})
@@ -157,7 +158,10 @@ export function createCollections(context: FormsContext): CollectionConfig[] {
             }
           }
           // The caller may have asked for only some fields.
-          if ((doc._status ?? data._status ?? 'published') === 'published') await saveVersion(context, req, doc.id, !overrideAccess)
+          if ((doc._status ?? data._status ?? 'published') === 'published') {
+            await saveVersion(context, req, doc.id, !overrideAccess)
+            if (operation === 'update') await restage(context, req, doc.id)
+          }
           else if (savedByBuilder(req)) await thinVersions(slugs.forms, req, doc.id)
           return doc
         },
@@ -264,7 +268,7 @@ export function createCollections(context: FormsContext): CollectionConfig[] {
     indexes: [{ fields: ['form', 'key'], unique: true }, { fields: ['form', 'createdAt'] }],
     endpoints: createResponseEndpoints(context),
     hooks: {
-      beforeChange: [keepStage(context)],
+      beforeChange: [keepAssignee(context), keepStage(context)],
       beforeDelete: [remember(slugs.deliveries, 'response'), ...(options.uploads ? [remember(slugs.files, 'response')] : []), rememberForm(context)],
       afterDelete: [forget, async ({ id, req }) => {
         const form = formsOf(req).get(id)
@@ -312,19 +316,49 @@ export function createCollections(context: FormsContext): CollectionConfig[] {
   return (Object.entries(all) as [keyof typeof slugs, CollectionConfig][]).map(([name, collection]) => options.overrides?.[name]?.(collection) ?? collection)
 }
 
-/** Stage and status say the same thing, one in the form's own words. Whichever someone changes decides. */
+/**
+ * Stage and status say the same thing, one in the form's own words. Whichever
+ * someone changes decides. A response in a stage always has the status of that
+ * stage, and one that leaves its stage keeps its status unless that changes too.
+ */
 const keepStage = ({ slugs }: FormsContext): CollectionBeforeChangeHook => async ({ data, operation, originalDoc, req }) => {
   if (operation !== 'update' || !originalDoc) return data
-  const stage = data.stage === undefined ? undefined : data.stage || null
-  if (stage !== undefined && stage !== (originalDoc.stage ?? null)) {
-    if (stage === null) return { ...data, stage, ...((data.status ?? originalDoc.status) === originalDoc.status && { status: 'new' }) }
-    // Whoever may change a response may not always read its form.
-    const form = await req.payload.findByID({ collection: slugs.forms, id: isRecord(originalDoc.form) ? originalDoc.form.id as number : originalDoc.form, draft: false, depth: 0, disableErrors: true, select: { stages: true } as never, req, overrideAccess: true }) as { stages?: unknown } | null
-    const found = readStages(form?.stages).find(({ id }) => id === stage)
-    if (!found) throw new APIError('This form has no such stage. It may have been changed.', 400, null, true)
-    return { ...data, status: found.done ? 'done' : 'open' }
+  // Payload fills in what wasn't sent, so only a difference says that someone changed it.
+  const [before, stage] = [originalDoc.stage || null, data.stage === undefined ? originalDoc.stage || null : data.stage || null]
+  const moved = data.status !== undefined && data.status !== originalDoc.status
+  if (stage === null) return data.stage === undefined ? data : { ...data, stage }
+  // Whoever may change a response may not always read its form.
+  const form = await req.payload.findByID({ collection: slugs.forms, id: isRecord(originalDoc.form) ? originalDoc.form.id as number : originalDoc.form, draft: false, depth: 0, disableErrors: true, select: { stages: true } as never, req, overrideAccess: true }) as { stages?: unknown } | null
+  const found = readStages(form?.stages).find(({ id }) => id === stage)
+  if (!found && stage !== before) throw new APIError('This form has no such stage. It may have been changed.', 400, null, true)
+  const status = found && (found.done ? 'done' : 'open')
+  if (stage === before && moved && data.status !== status) return { ...data, stage: null }
+  return status ? { ...data, status } : data
+}
+
+/** The form can say later that a stage finishes a response, or no longer does. Then the responses in it follow. */
+async function restage({ slugs }: FormsContext, req: PayloadRequest, id: number | string) {
+  const form = await req.payload.findByID({ collection: slugs.forms, id, draft: false, depth: 0, disableErrors: true, select: { stages: true } as never, req, overrideAccess: true }) as { stages?: unknown } | null
+  const stages = readStages(form?.stages)
+  for (const [status, ids] of [['done', stages.filter(({ done }) => done)], ['open', stages.filter(({ done }) => !done)]] as const) {
+    const where: Where = { and: [{ form: { equals: id } }, { stage: { in: ids.map((stage) => stage.id) } }, { status: { not_equals: status } }] }
+    // There can be thousands, and nothing else about them changes.
+    if (ids.length && (await req.payload.count({ collection: slugs.responses, where, req, overrideAccess: true })).totalDocs) await req.payload.db.updateMany({ collection: slugs.responses, where, data: { status }, req, returning: false })
   }
-  return data.status !== undefined && data.status !== originalDoc.status ? { ...data, stage: null } : data
+}
+
+/** Only someone the user can see. Anything else would tell who else there is. */
+const keepAssignee = ({ users }: FormsContext): CollectionBeforeChangeHook => async ({ data, originalDoc, overrideAccess, req }) => {
+  const idOf = (value: unknown) => (isRecord(value) ? value.id : value) ?? null
+  const [assignee, before] = [idOf(data?.assignee), idOf(originalDoc?.assignee)]
+  if (overrideAccess || assignee === null || String(assignee) === String(before)) return data
+  const id = toIdOf(users, req.payload, assignee)
+  // Someone who sees nobody can still take a response.
+  const me = req.user?.collection === users && String(req.user.id) === String(id)
+  if (id === undefined || !(me || await req.payload.findByID({ collection: users, id, depth: 0, disableErrors: true, req, overrideAccess: false }).catch(() => null))) {
+    throw new APIError('There is nobody like that to assign it to.', 400, null, true)
+  }
+  return data
 }
 
 /**

@@ -1,4 +1,5 @@
 import { createContext, createElement, Fragment, Suspense, use, useContext, useMemo, type ReactNode } from 'react'
+import { localesFor, localeTag } from '../core/util.js'
 
 /*
  * The builder, the inbox and the insights in the language of the person who
@@ -46,19 +47,17 @@ export interface Translate {
 export const mark = <Text extends string>(text: Text): Text => text
 
 const HOLE = /\{(\w+)\}/g
-/** The texts for a language. `de-AT` also finds `de`. */
+/** The texts for a language. `de-AT` and `de_AT` also find `de`. */
 const textsFor = <T,>(all: Readonly<Record<string, T>> | undefined, language: string): T | undefined => {
-  for (const code of [language, language.split('-')[0]!]) if (all && Object.hasOwn(all, code)) return all[code]
+  for (const code of [language, ...localesFor(language)]) if (all && Object.hasOwn(all, code)) return all[code]
 }
 
 /** The browser knows how people write dates where they are, such as in Austria. Payload only knows that it's German. */
 function localeOf(language: string): string | undefined {
-  try {
-    // Payload writes `zhTw`.
-    const [code] = Intl.getCanonicalLocales(language.replace(/^([a-z]{2})([A-Z])/, '$1-$2'))
-    const here = new Intl.DateTimeFormat().resolvedOptions().locale
-    return here.split('-')[0] === code ? here : code
-  } catch { return undefined }
+  // Payload writes `zhTw`.
+  const code = localeTag(language.replace(/^([a-z]{2})([A-Z])/, '$1-$2'))
+  const here = new Intl.DateTimeFormat().resolvedOptions().locale
+  return here.split('-')[0] === code ? here : code
 }
 
 /** Values of these names can only be numbers, so that a sentence can't be taken for another one. */

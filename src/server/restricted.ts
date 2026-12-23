@@ -1,5 +1,5 @@
 import { APIError, type Access, type CollectionBeforeChangeHook, type Field, type FieldHook, type PayloadRequest, type Where } from 'payload'
-import type { FormDefinition, Rule } from '../core/index.js'
+import { sourcesOf, type FormDefinition, type Rule } from '../core/index.js'
 import { isRecord } from '../core/util.js'
 import { byOwner, fieldsIn, formMatches, ofForm, pathsOf } from './access.js'
 import { changedIn, hasResponses, refuseLocalized, storedForm } from './moves.js'
@@ -10,21 +10,33 @@ import type { FormsContext } from './options.js'
 /** The questions whose answers only some people may see. */
 export const restrictedIn = ({ pages }: FormDefinition): string[] => pages.flatMap(({ questions }) => questions).filter(({ restricted }) => restricted).map(({ id }) => id)
 
+/** The same with the results worked out from them. Publishing asks for that already, but a question can become restricted after someone opened the form. */
+export function withResults({ pages }: FormDefinition, restricted: readonly string[]): string[] {
+  const all = new Set(restricted)
+  // A calculation only looks at earlier questions, so once from top to bottom is enough.
+  for (const { questions } of pages) for (const question of questions) if (sourcesOf(question).some((id) => all.has(id))) all.add(question.id)
+  return [...all]
+}
+
 /**
  * What says something about a restricted answer just by being shown: how many
  * people got to a page for one answer is how many gave it. `questions` has the
- * restricted ones too.
+ * restricted ones too, and results that were worked out from them.
  */
 export function revealing({ pages }: FormDefinition, restricted: Iterable<string>): { pages: string[]; questions: string[] } {
   const questions = new Set(restricted)
   const tells = (rule?: Rule) => Boolean(rule?.conditions.some(({ question }) => questions.has(question)))
-  // A rule only looks at earlier questions, so once from top to bottom is enough.
+  // Rules and calculations only look at earlier questions, so once from top to bottom is enough.
   const found = pages.filter(({ showWhen, questions: all }) => {
     const page = tells(showWhen)
-    const shown = all.filter((question) => page || tells(question.showWhen))
-    for (const { id } of shown) questions.add(id)
-    // Without any questions left, a page is skipped.
-    return page || (all.length > 0 && shown.length === all.length)
+    let because = false
+    for (const question of all) {
+      const shown = page || tells(question.showWhen)
+      if (shown && !question.hidden) because = true
+      if (shown || sourcesOf(question).some((id) => questions.has(id))) questions.add(question.id)
+    }
+    // A page without anything to see is skipped. One question that everybody sees is enough to say nothing.
+    return page || (because && !all.some(({ hidden, showWhen }) => !hidden && !showWhen))
   })
   return { pages: found.map(({ id }) => id), questions: [...questions] }
 }

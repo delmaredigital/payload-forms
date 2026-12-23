@@ -29,3 +29,21 @@ it('doesn’t publish a result that tells what is restricted', async () => {
   const restricted: FormDefinition = { pages: [{ ...definition.pages[0]!, questions: definition.pages[0]!.questions.map((question) => (question.id === 'people' ? { ...question, restricted: true } : question)) }] }
   await expect(site.createForm({ definition: restricted })).rejects.toThrow()
 })
+
+it('keeps back a result that tells what became restricted after someone opened the form', async () => {
+  const open = await createSite({ access: { readRestricted: () => false } })
+  const ill = { id: 'ill', type: 'radio', label: 'Ill?', settings: { choices: [{ id: 'yes', label: 'Yes' }, { id: 'no', label: 'No' }] } }
+  const { id } = await open.createForm({ definition: { pages: [{ id: 'p', questions: [ill, { id: 'points', type: 'calculation', label: 'Points', settings: { parts: [{ question: 'ill', values: { yes: 70707 } }] } }, { id: 'double', type: 'calculation', label: 'Double', settings: { parts: [{ question: 'points', each: 2 }] } }] }] } })
+  await open.payload.update({ collection: 'forms', id, data: { definition: { pages: [{ id: 'p', questions: [{ ...ill, restricted: true }] }] }, _status: 'published' }, overrideAccess: true } as never)
+  expect((await open.submit(id, { version: 1, answers: { ill: 'yes' } })).status).toBe(200)
+  const { body: { docs: [response] } } = await open.request('GET', '/form-responses', undefined, { as: open.tokens.editor })
+  expect(response.answers).toEqual({})
+  expect(response.withheld.sort()).toEqual(['double', 'ill', 'points'])
+  // What each choice is worth is part of the form. What came out isn’t.
+  expect(JSON.stringify({ ...response, version: 1 })).not.toMatch(/70707|141414/)
+})
+
+it('refuses more than it can add up, instead of leaving the total out', async () => {
+  const { id } = await site.createForm({ definition })
+  expect((await site.submit(id, { answers: { course: 'bread', people: 1e12 } })).body).toMatchObject({ error: 'invalidAnswers', answers: { total: { code: 'invalid' } } })
+})

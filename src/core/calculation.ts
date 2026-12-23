@@ -1,5 +1,5 @@
 import type { AnswerKind, Answers, Choice, FormDefinition, LocalizedText, Question, QuestionType, QuestionTypes } from './types.js'
-import { isRecord, own, resolveText } from './util.js'
+import { isRecord, localeTag, own, resolveText } from './util.js'
 
 /*
  * A total that the form works out from earlier answers: a price, or the points
@@ -64,7 +64,9 @@ function worth({ question, each = 1, values = {} }: CalculationPart, answers: An
 export function calculate(settings: CalculationSettings, answers: Answers): number | undefined {
   // What someone hasn't said, or wasn't asked, multiplies by one: they come alone.
   const times = ({ times }: CalculationPart) => { const by = times === undefined ? 1 : own(answers, times); return typeof by === 'number' ? by : 1 }
-  const total = partsOf(settings).reduce((sum, part) => sum + worth(part, answers) * times(part), settings.start ?? 0)
+  // Computers add up 19.99 × 2.5 to a hair less than it is. Fifteen digits are as many as they get right.
+  const exact = (value: number) => Number(value.toPrecision(15))
+  const total = partsOf(settings).reduce((sum, part) => exact(sum + exact(worth(part, answers) * times(part))), settings.start ?? 0)
   return Number.isFinite(total) && Math.abs(total) <= MAX ? round(total, digits(settings)) : undefined
 }
 
@@ -72,7 +74,7 @@ function format(value: number, settings: CalculationSettings, locale?: string): 
   const { currency, decimals } = settings
   const options: Intl.NumberFormatOptions = { ...(currency ? { style: 'currency', currency } : {}), ...(decimals !== undefined ? { minimumFractionDigits: decimals, maximumFractionDigits: decimals } : currency ? {} : { maximumFractionDigits: 2 }) }
   const unit = resolveText(settings.unit, locale)
-  return `${new Intl.NumberFormat(locale, options).format(value)}${unit ? ` ${unit}` : ''}`
+  return `${new Intl.NumberFormat(localeTag(locale), options).format(value)}${unit ? ` ${unit}` : ''}`
 }
 
 const amount = (value: unknown) => (typeof value === 'number' && Math.abs(value) <= MAX ? undefined : 'must be a number')

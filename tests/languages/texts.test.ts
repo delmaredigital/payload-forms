@@ -22,8 +22,8 @@ const PIECES = /^\{part\} |^(choices|parts)\b|^min|^write a |^The (welcome|thank
 const PARTS = /^(A page|A question|[Tt]he [\w -]+|[a-z]+([A-Z]\w+)?)$/
 /** In the source, but not for these screens. */
 const ELSEWHERE = [
-  // What visitors read, and what an import says to the developer who runs it.
-  /^(core\/messages|server\/importForm)\.ts/,
+  // What visitors read, what an import says to the developer who runs it, what a model is told, and what is only logged.
+  /^(core\/messages|server\/(importForm|drafts|together))\.ts/,
 ]
 const shape = (text: string) => text.replace(/\{\w+\}/g, '{}')
 const holes = (text: string) => [...new Set(text.match(/\{\{?\w+\}?\}/g))].sort()

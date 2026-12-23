@@ -1,4 +1,5 @@
 import { defaultMessages } from '../core/index.js'
+import { localesFor } from '../core/util.js'
 
 /** Every English text the form shows by itself. Pass your own through `messages`. */
 export const defaultTexts: Record<string, string> = {
@@ -55,9 +56,8 @@ export type Languages = Readonly<Record<string, Readonly<Record<string, string>>
 /** The texts for a language. `de-AT` also finds `de`, and nothing of another language. */
 export function textsFor(languages: Languages | undefined, locale: string | undefined): Readonly<Record<string, string>> | undefined {
   if (!languages || !locale) return
-  const same = (code: string) => Object.keys(languages).find((key) => key.toLowerCase().replace('_', '-') === code)
-  const wanted = locale.toLowerCase().replace('_', '-')
-  const found = same(wanted) ?? same(wanted.split('-')[0]!)
+  const same = (code: string) => Object.keys(languages).find((key) => key.toLowerCase().replaceAll('_', '-') === code)
+  const found = localesFor(locale).map((code) => same(code.toLowerCase())).find((key) => key !== undefined)
   return found === undefined ? undefined : languages[found]
 }
 

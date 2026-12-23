@@ -10,6 +10,9 @@ const german = createT('de', [], de)
 const responses = { one: '{count} response', other: '{count} responses' }
 
 describe('a text', () => {
+  it('is found for a language of one country too', () => {
+    expect(['de-AT', 'de_AT', 'DE'].map((language) => createT(language, [{ de: { Yes: 'Ja' } }])('Yes'))).toEqual(['Ja', 'Ja', 'Ja'])
+  })
   it('is its own translation in English, and where nobody translated it', () => {
     expect(createT()('Remove {name}', { name: 'Age' })).toBe('Remove Age')
     expect(german('Nobody translated {name}.', { name: 'this' })).toBe('Nobody translated this.')

@@ -2,6 +2,7 @@ import type { Payload, Plugin, PayloadRequest, Where } from 'payload'
 import { createQuestionTypes } from '../core/index.js'
 import { addedFields } from './access.js'
 import { createCollections, deleteLeftovers } from './collections.js'
+import { savesTogether } from './together.js'
 import { deleteOldCounts } from './counts.js'
 import { applyExtensions } from './extensions.js'
 import { deleteAbandonedFiles } from './files.js'
@@ -118,7 +119,6 @@ export async function deleteForms(payload: Payload, { where, req }: { where: Whe
   return count
 }
 
-export const savesTogether = ({ submissions, extensions }: FormsPluginOptions): boolean => Boolean(submissions?.save || extensions?.some(({ save }) => save))
 
 /** Without them, half of it could stay behind, and nobody would know. Better to say so before the first visitor comes. */
 async function needTransactions({ db }: Payload) {
