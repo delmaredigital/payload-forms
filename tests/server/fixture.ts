@@ -4,6 +4,7 @@ import { join } from 'node:path'
 import { sqliteAdapter } from '@payloadcms/db-sqlite'
 import { buildConfig, getPayload, handleEndpoints, type CollectionConfig, type Payload, type Plugin, type SanitizedConfig } from 'payload'
 import { formsPlugin, type FormDefinition, type FormsPluginOptions } from '../../src/index.js'
+import { fakeMongo } from './fakeMongo.js'
 
 export const definition: FormDefinition = {
   pages: [{ id: 'p1', questions: [
@@ -19,8 +20,24 @@ export const relabeled = (label: string): FormDefinition => {
   return copy
 }
 
-/** SQLite, or Postgres when `POSTGRES_URL` is set (see scripts/test-postgres.sh). Always a new, empty database. */
-async function database(connections?: number) {
+/** MongoDB when `MONGODB_URL` is set: with transactions when it names a replica set, such as `mongodb://127.0.0.1:27017/?replicaSet=rs0`. `fake` and `fake-replica` are the stand-in in `fakeMongo.ts`. */
+const mongodb = process.env.MONGODB_URL
+export const databaseName = mongodb ? 'mongoose' : process.env.POSTGRES_URL ? 'postgres' : 'sqlite'
+/** Whether the plugin stores a response in one transaction here. It never does on MongoDB: see `mongo.ts`. */
+export const transactions = databaseName === 'postgres'
+
+async function mongoDatabase(url: string) {
+  const { mongooseAdapter } = await import('@payloadcms/db-mongodb')
+  if (url.startsWith('fake')) return mongooseAdapter({ url: 'mongodb://fake', afterCreateConnection: ({ connection }) => fakeMongo(connection as never, { transactions: url === 'fake-replica' }) })
+  const own = new URL(url)
+  own.pathname = `/forms_${process.pid}_${++count}`
+  // Without it, the first requests could come before the unique indexes are there.
+  return mongooseAdapter({ url: own.href, ensureIndexes: true })
+}
+
+/** SQLite, Postgres when `POSTGRES_URL` is set (see scripts/test-postgres.sh), or MongoDB. Always a new, empty database. */
+async function database(connections?: number, mongo = mongodb) {
+  if (mongo) return mongoDatabase(mongo)
   const server = process.env.POSTGRES_URL
   // A file, not memory: parallel requests then behave as they would on a real site.
   if (!server) return sqliteAdapter({ client: { url: `file:${join(mkdtempSync(join(tmpdir(), 'payload-forms-')), 'test.db')}` } })
@@ -53,13 +70,13 @@ export interface Site {
 
 export const key = () => `key-${String(++count).padStart(16, '0')}`
 
-export async function createSite(options: FormsPluginOptions = {}, { connections, collections = [], plugins = [] }: { connections?: number; collections?: CollectionConfig[]; plugins?: Plugin[] } = {}): Promise<Site> {
+export async function createSite(options: FormsPluginOptions = {}, { connections, mongo, collections = [], plugins = [] }: { connections?: number; mongo?: 'fake' | 'fake-replica'; collections?: CollectionConfig[]; plugins?: Plugin[] } = {}): Promise<Site> {
   const config = await buildConfig({
     secret: 'forms-test-secret',
     telemetry: false,
     typescript: { autoGenerate: false },
     logger: { options: { level: 'silent' } },
-    db: await database(connections),
+    db: await database(connections, mongo),
     admin: { user: 'users' },
     collections: [
       { slug: 'users', auth: true, fields: [] },
