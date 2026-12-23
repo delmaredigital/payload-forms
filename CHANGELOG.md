@@ -9,6 +9,7 @@
 - Visitors can take back their answer to an optional question with one choice.
 - `fromFormBuilder` turns upload fields into file questions when you give it `payload` and `uploads` is on.
 - Preparations for MongoDB, with and without a replica set. It has not run on a MongoDB server yet.
+  - Payload's adapter leaves out some conditions, such as `{ 'tenant.name': { exists: false } }`. In rules on forms, the plugin looks these up itself. What can't be asked is met by nothing, and the log says so.
 
 ### Fixed
 
@@ -25,6 +26,7 @@
 - A responses inbox with search, status, notes, CSV export, automatic deletion and optional encryption.
 - File questions, with checked content and private storage, when `uploads` is on.
 - Preparations for MongoDB, with and without a replica set. It has not run on a MongoDB server yet.
+  - Payload's adapter leaves out some conditions, such as `{ 'tenant.name': { exists: false } }`. In rules on forms, the plugin looks these up itself. What can't be asked is met by nothing, and the log says so.
 
 ### Fixed
 

@@ -2,6 +2,7 @@ import type { Payload, Plugin, PayloadRequest, Where } from 'payload'
 import { createQuestionTypes } from '../core/index.js'
 import { addedFields } from './access.js'
 import { createCollections, deleteLeftovers } from './collections.js'
+import { exactly } from './exactly.js'
 import { applyExtensions } from './extensions.js'
 import { deleteAbandonedFiles } from './files.js'
 import { deleteExpired, deliverDue } from './followUps.js'
@@ -98,7 +99,7 @@ export async function getLiveForm(payload: Payload, id: number | string, { req, 
 export async function deleteForms(payload: Payload, { where, req }: { where: Where; req?: PayloadRequest }): Promise<{ forms: number; responses: number }> {
   const { slugs } = contextOf(payload)
   const full = { depth: 0, trash: true, req, overrideAccess: true } as const
-  const { docs } = await payload.find({ collection: slugs.forms, where, pagination: false, select: {}, ...full })
+  const { docs } = await payload.find({ collection: slugs.forms, where: await exactly(req ?? { payload }, slugs.forms, where), pagination: false, select: {}, ...full })
   const count = { forms: 0, responses: 0 }
   // One form after the other, so that a problem with one says which it was.
   for (const { id } of docs as { id: number | string }[]) {

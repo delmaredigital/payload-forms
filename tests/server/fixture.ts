@@ -28,7 +28,7 @@ export const transactions = databaseName === 'postgres'
 
 async function mongoDatabase(url: string) {
   const { mongooseAdapter } = await import('@payloadcms/db-mongodb')
-  if (url.startsWith('fake')) return mongooseAdapter({ url: 'mongodb://fake', afterCreateConnection: ({ connection }) => fakeMongo(connection as never, { transactions: url === 'fake-replica' }) })
+  if (url.startsWith('fake')) return mongooseAdapter({ url: 'mongodb://fake', afterCreateConnection: ({ connection }) => fakeMongo(connection as never, { transactions: url !== 'fake', strict: url === 'fake-strict' }) })
   const own = new URL(url)
   own.pathname = `/forms_${process.pid}_${++count}`
   // Without it, the first requests could come before the unique indexes are there.
@@ -70,7 +70,7 @@ export interface Site {
 
 export const key = () => `key-${String(++count).padStart(16, '0')}`
 
-export async function createSite(options: FormsPluginOptions = {}, { connections, mongo, collections = [], plugins = [] }: { connections?: number; mongo?: 'fake' | 'fake-replica'; collections?: CollectionConfig[]; plugins?: Plugin[] } = {}): Promise<Site> {
+export async function createSite(options: FormsPluginOptions = {}, { connections, mongo, collections = [], plugins = [] }: { connections?: number; mongo?: 'fake' | 'fake-replica' | 'fake-strict'; collections?: CollectionConfig[]; plugins?: Plugin[] } = {}): Promise<Site> {
   const config = await buildConfig({
     secret: 'forms-test-secret',
     telemetry: false,

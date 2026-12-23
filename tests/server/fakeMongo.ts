@@ -81,7 +81,7 @@ const project = (doc: Doc, projection?: Doc): Doc => {
 }
 
 /** Puts the stand-in in place of a connection's server. `transactions` as with a replica set. */
-export function fakeMongo(connection: Connection, { transactions = false } = {}) {
+export function fakeMongo(connection: Connection, { transactions = false, strict = false } = {}) {
   const { BSON, MongoServerError } = connection.base.mongo
   let clock = 0
 
@@ -109,8 +109,8 @@ export function fakeMongo(connection: Connection, { transactions = false } = {})
   /** Runs one operation. An error ends the transaction it is in, and one that is alone waits for others. */
   async function run<Result>(session: Session | undefined, work: (transaction: Transaction | undefined, wait: (row: Row) => void) => Result): Promise<Result> {
     const transaction = session?.transaction
-    // The driver warns that this isn't supported. Here it fails, so that a test notices.
-    if (transaction?.busy) throw new Error('Two operations at once in one transaction.')
+    // The driver doesn't support this, though Payload does it when it deletes several documents. `strict` shows whether the plugin does.
+    if (strict && transaction?.busy) throw new Error('Two operations at once in one transaction.')
     if (transaction) transaction.busy = true
     await new Promise((done) => setImmediate(done))
     if (transaction) transaction.busy = false

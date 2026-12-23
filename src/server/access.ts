@@ -1,5 +1,6 @@
-import type { Access, FlattenedBlock, FlattenedField, Payload, PayloadRequest, SanitizedCollectionConfig, Where } from 'payload'
+import type { Access, CollectionConfig, CollectionSlug, FlattenedBlock, FlattenedField, Payload, PayloadRequest, SanitizedCollectionConfig, Where } from 'payload'
 import { isRecord } from '../core/util.js'
+import { exactly } from './exactly.js'
 import { isMongo } from './mongo.js'
 import type { FormsContext } from './options.js'
 
@@ -7,7 +8,7 @@ import type { FormsContext } from './options.js'
 export const isAdminUser: Access = ({ req }) => Boolean(req.user) && req.user?.collection === req.payload.config.admin.user
 
 /** Puts a condition on something else than it was written for. Everything it says is kept, at any depth. */
-const rewrite = (where: Where, rename: (key: string) => string): Where => Object.fromEntries(Object.entries(where).map(([key, value]) =>
+export const rewrite = (where: Where, rename: (key: string) => string): Where => Object.fromEntries(Object.entries(where).map(([key, value]) =>
   (/^(and|or)$/i.test(key) && Array.isArray(value) ? [key, value.map((part) => rewrite(part, rename))] : [rename(key), value]))) as Where
 /**
  * The same condition, where being a draft counts for nothing. Whoever may open
@@ -24,8 +25,8 @@ export const byOwner = (where: Where): Where => ({ and: Object.entries(where).ma
  */
 export async function ofForm({ slugs }: FormsContext, req: PayloadRequest, where: Where, link = 'form'): Promise<Where> {
   if (!isMongo(req.payload)) return rewrite(where, (key) => `${link}.${key}`)
-  // Payload's adapter for MongoDB drops `exists` when it follows a relationship, and then the condition is met by everything.
-  const { docs } = await req.payload.find({ collection: slugs.forms, where, select: {}, depth: 0, pagination: false, trash: true, overrideAccess: true, req })
+  // Payload's adapter for MongoDB can't be trusted with a relationship: see `exactly.ts`.
+  const { docs } = await req.payload.find({ collection: slugs.forms, where: await exactly(req, slugs.forms, where), select: {}, depth: 0, pagination: false, trash: true, overrideAccess: true, req })
   return { [link]: { in: docs.map((doc) => (doc as { id: number | string }).id) } }
 }
 
@@ -55,10 +56,11 @@ export async function mayDeleteResponses({ slugs }: FormsContext, req: PayloadRe
   if (allowed === true) return true
   const { docs } = await req.payload.find({ collection: slugs.responses, where: { form: { equals: id } }, depth: 0, pagination: false, select: {}, req, overrideAccess: true })
   if (!allowed) return !docs.length
+  const rule = await exactly(req, slugs.responses, allowed)
   // Asked about exactly these, because a new one can come in at any moment.
   for (let from = 0; from < docs.length; from += 500) {
     const ids = docs.slice(from, from + 500).map((doc) => (doc as { id: number | string }).id)
-    const { totalDocs } = await req.payload.count({ collection: slugs.responses, where: { and: [{ id: { in: ids } }, allowed] }, req, overrideAccess: true })
+    const { totalDocs } = await req.payload.count({ collection: slugs.responses, where: { and: [{ id: { in: ids } }, rule] }, req, overrideAccess: true })
     if (totalDocs !== ids.length) return false
   }
   return true
@@ -66,9 +68,18 @@ export async function mayDeleteResponses({ slugs }: FormsContext, req: PayloadRe
 /** The history of a form, for those who may read the form. */
 export const readHistory = (context: FormsContext): Access => like(context, 'read', (req, where) => ofForm(context, req, where, 'parent'))
 
+/** The rules of a finished collection, `overrides` included. On MongoDB, Payload would drop a part of some. */
+export const exactRules = (collection: CollectionConfig): CollectionConfig => ({
+  ...collection,
+  access: Object.fromEntries(Object.entries(collection.access ?? {}).map(([operation, rule]) => [operation, operation === 'admin' ? rule : async (args: Parameters<Access>[0]) => {
+    const allowed = await (rule as Access)(args)
+    return typeof allowed === 'object' && allowed ? exactly(args.req, collection.slug as CollectionSlug, allowed, operation === 'readVersions') : allowed
+  }])),
+})
+
 /** Whether a form meets a condition. The condition is the site's own, so it may use any field. */
 export async function formMatches({ slugs }: FormsContext, req: Pick<PayloadRequest, 'payload'> | PayloadRequest, id: number | string, where: Where): Promise<boolean> {
-  const { totalDocs } = await req.payload.count({ collection: slugs.forms, where: { and: [{ id: { equals: id } }, where] }, trash: true, overrideAccess: true, ...('context' in req && { req }) })
+  const { totalDocs } = await req.payload.count({ collection: slugs.forms, where: { and: [{ id: { equals: id } }, await exactly(req, slugs.forms, where)] }, trash: true, overrideAccess: true, ...('context' in req && { req }) })
   return totalDocs > 0
 }
 

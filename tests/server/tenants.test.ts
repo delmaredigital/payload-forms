@@ -276,7 +276,7 @@ describe('what a rule on forms means for what belongs to them', () => {
   it.each<[string, () => boolean | Where]>([
     ['everything', () => true], ['nothing', () => false], ['an empty query', () => ({})], ['an id', () => ({ id: { equals: forms[1] } })], ['ids', () => ({ id: { not_in: [forms[0]] } })],
     ['a relationship', () => ({ tenant: { equals: own } })], ['any but one', () => ({ tenant: { not_equals: own } })], ['none of a list', () => ({ tenant: { not_in: [own] } })], ['an empty list', () => ({ tenant: { in: [] } })],
-    ['one that is not set', () => ({ tenant: { exists: false } })], ['a field of a relationship', () => ({ 'tenant.name': { equals: 'Two' } })], ['a list in a relationship', () => ({ 'tenant.tags': { in: ['x'] } })],
+    ['one that is not set', () => ({ tenant: { exists: false } })], ['a field of a relationship', () => ({ 'tenant.name': { equals: 'Two' } })], ['a field of a relationship that is empty', () => ({ 'tenant.name': { exists: false } })], ['or not', () => ({ 'tenant.name': { exists: true } })], ['a list in a relationship', () => ({ 'tenant.tags': { in: ['x'] } })],
     ['several relationships', () => ({ others: { in: [own] } })], ['a hidden field', () => ({ rank: { greater_than: 1 } })], ['a group', () => ({ 'place.city': { equals: 'Rome' } })],
     ['several at once', () => ({ tenant: { equals: own }, rank: { equals: 1 } })], ['or', () => ({ or: [{ tenant: { equals: own } }, { rank: { equals: 3 } }] })],
     ['and with or in it', () => ({ and: [{ or: [{ rank: { equals: 1 } }, { rank: { equals: 2 } }] }, { tenant: { not_equals: own } }] })], ['or next to a field', () => ({ rank: { less_than: 3 }, or: [{ tenant: { equals: own } }, { id: { equals: forms[2] } }] })],

@@ -3,7 +3,7 @@ import { checkExtensions, outdated, validateDefinition, validateFollowUps, VERSI
 import { isRecord, stableStringify } from '../core/util.js'
 import { encryptionHooks } from './encrypt.js'
 import { idField } from './ids.js'
-import { addedFields, formMatches, isAdminUser, likeForm, readHistory } from './access.js'
+import { addedFields, exactRules, formMatches, isAdminUser, likeForm, readHistory } from './access.js'
 import { createEndpoints, createResponseEndpoints } from './endpoints.js'
 import { planAutomatic } from './extensions.js'
 import { fileCollection } from './files.js'
@@ -301,7 +301,7 @@ export function createCollections(context: FormsContext): CollectionConfig[] {
   const files = options.uploads ? { files: fileCollection(context, { create: nobody, read: readFiles(context, read), update: nobody, delete: nobody }) } : {}
   const all: Partial<Record<keyof typeof slugs, CollectionConfig>> = { forms, versions, responses, deliveries, locks: lockCollection(slugs.locks), places: placesCollection(slugs.places), ...files }
   for (const { slug, fields } of Object.values(all)) context.fields.set(slug, new Set(fields.flatMap((field) => ('name' in field ? [field.name] : []))))
-  return (Object.entries(all) as [keyof typeof slugs, CollectionConfig][]).map(([name, collection]) => options.overrides?.[name]?.(collection) ?? collection)
+  return (Object.entries(all) as [keyof typeof slugs, CollectionConfig][]).map(([name, collection]) => exactRules(options.overrides?.[name]?.(collection) ?? collection))
 }
 
 /**
