@@ -899,7 +899,7 @@ export const fr: Dictionary = {
     'This site doesn’t say what its own address is, so nobody could come back after paying. Ask your developer to set `serverURL`, or `origins` of `stripePayments`.': 'Ce site n’indique pas sa propre adresse : personne ne pourrait donc y revenir après avoir payé. Demandez à votre équipe de développement de définir `serverURL` ou `origins` de `stripePayments`.',
     'A payment for this response is on its way. Delete it once the payment has arrived or failed.': 'Un paiement pour cet envoi est en cours. Supprimez-le une fois que le paiement est arrivé ou a échoué.',
     'The payment page of this response couldn’t be closed, so someone could still pay there. Try again.': 'La page de paiement de cet envoi n’a pas pu être fermée : quelqu’un pourrait encore y payer. Réessayez.',
-    'Someone is paying for this response right now. Try again in a moment.': 'Quelqu’un est en train de payer pour cette réponse. Réessayez dans un instant.',
+    'Someone is paying for this response right now. Try again in a moment.': 'Quelqu’un est en train de payer pour cet envoi. Réessayez dans un instant.',
     'This response was paid a moment ago. Reload the page to see it.': 'Cet envoi vient d’être payé. Rechargez la page pour le voir.',
     // Places
     'The places are not valid.': 'Les indications sur les places ne sont pas valides.',
