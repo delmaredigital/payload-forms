@@ -1,6 +1,6 @@
 import { beforeAll, describe, expect, it } from 'vitest'
 import type { FormDefinition } from '../../src/index.js'
-import { createSite, type Site } from './fixture.js'
+import { createSite, orAgain, type Site } from './fixture.js'
 
 /*
  * Payload writes back the whole document that it read when someone began to
@@ -67,7 +67,7 @@ describe('a follow-up', () => {
     await sent(id)
     const [delivery] = await all('form-deliveries', { form: { equals: id } })
     const direct = (collection: string, own: { id: unknown }, data: object) => site.payload.db.updateOne({ collection, id: own.id, data } as never)
-    const update = (collection: string, own: { id: unknown }, data: object) => site.payload.update({ collection, id: own.id, data, overrideAccess: true } as never)
+    const update = (collection: string, own: { id: unknown }, data: object) => orAgain(() => site.payload.update({ collection, id: own.id, data, overrideAccess: true } as never))
     during = () => direct('form-deliveries', delivery, { status: 'failed', attempts: 4, tries: 9 })
     await update('form-deliveries', delivery, { followUp: delivery.followUp })
     expect((await all('form-deliveries', { form: { equals: id } }))[0]).toMatchObject({ status: 'failed', attempts: 4, tries: 9 })

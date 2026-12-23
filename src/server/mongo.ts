@@ -1,4 +1,4 @@
-import { initTransaction, type Payload, type PayloadRequest } from 'payload'
+import { APIError, initTransaction, type Payload, type PayloadRequest } from 'payload'
 
 /*
  * What is different on MongoDB.
@@ -25,6 +25,8 @@ export const alone = (payload: Payload): { disableTransaction?: true } => (isMon
 const coded = (error: unknown) => (error ?? {}) as { code?: unknown; errorLabels?: unknown; hasErrorLabel?: (label: string) => boolean }
 /** Whether someone else is writing the same thing in another transaction, or did since this one began. */
 export const isConflict = (error: unknown): boolean => coded(error).code === 112
+/** Tells people about it. Whoever can start over still sees what it is. */
+export const sayConflict = (message: string): APIError => Object.assign(new APIError(message, 409, null, true), { code: 112 })
 /** Whether MongoDB undid a whole transaction, and says that it can work the next time. */
 export const canStartOver = (error: unknown): boolean => {
   const { errorLabels, hasErrorLabel } = coded(error)

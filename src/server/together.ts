@@ -5,7 +5,7 @@ import { PATIENCE, pause } from './places.js'
 
 export const savesTogether = ({ submissions, extensions }: FormsPluginOptions): boolean => Boolean(submissions?.save || extensions?.some(({ save }) => save))
 
-class Undone extends Error {
+export class Undone extends Error {
   override message = 'an operation in `save` failed, which undid everything.'
 }
 

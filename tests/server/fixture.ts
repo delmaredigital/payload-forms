@@ -29,6 +29,20 @@ export const transactions = databaseName === 'postgres'
 /** Whether there are transactions where a test asks for them. */
 export const canHaveTransactions = !mongodb || mongodb === 'fake-replica' || mongodb.includes('replicaSet=')
 
+/**
+ * For the Local API. MongoDB with transactions refuses a write when someone else changed the document since Payload
+ * read it, and there it's up to the caller to try again. Everywhere else, the first try has to work.
+ */
+export async function orAgain<Result>(work: () => Promise<Result>): Promise<Result> {
+  if (!mongodb || !canHaveTransactions) return work()
+  for (let tries = 0; ; tries++) {
+    try { return await work() } catch (error) {
+      if (tries > 8 || (error as { code?: unknown }).code !== 112) throw error
+      await new Promise((next) => setTimeout(next, 20 * tries))
+    }
+  }
+}
+
 async function mongoDatabase(wanted: string) {
   const { mongooseAdapter } = await import('@payloadcms/db-mongodb')
   // Tests that ask for the stand-in run on the real server when there is one that can do the same.
