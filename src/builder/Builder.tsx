@@ -17,6 +17,7 @@ import { LinkMaker } from './Links.js'
 import { plain } from './meta.js'
 import * as ops from './ops.js'
 import { Outline } from './Outline.js'
+import { PaymentSettings, type PaymentConnection } from './Payment.js'
 import { PlacesSettings } from './Places.js'
 import { builderStyles } from './styles.js'
 import { Stages } from './Stages.js'
@@ -29,6 +30,8 @@ const FONT_LABELS: Record<string, string> = {
   inherit: mark('Same as your site'), sans: mark('Sans serif'), humanist: mark('Humanist'), geometric: mark('Geometric'), serif: mark('Serif'), oldStyle: mark('Old style'), slab: mark('Slab'), condensed: mark('Condensed'), rounded: mark('Rounded'), mono: mark('Monospace'),
 }
 
+/** Problems with these are solved there. */
+const IN_SETTINGS = new Set(['followUps', 'places', 'payment'])
 const noOptions = {}
 const noExtensions: readonly AdminExtension[] = []
 
@@ -48,6 +51,7 @@ export interface BuilderExtensions {
   messages?: Record<string, string>
 }
 
+export type { PaymentConnection } from './Payment.js'
 export type SaveResult = { ok: true } | { ok: false; conflict?: boolean; message?: string }
 
 export interface BuilderProps extends BuilderExtensions {
@@ -79,6 +83,10 @@ export interface BuilderProps extends BuilderExtensions {
   canRestrict?: boolean
   /** Checks the answers of a test like the live form would. */
   test?: (draft: Draft, answers: Answers) => Promise<SendResult>
+  /** Whether the site can take payments at all. */
+  canPay?: boolean
+  /** Asks whether this form could take money right now. Undefined when that can't be known. */
+  checkPayments?: () => Promise<PaymentConnection | undefined>
   /** The person working on the form, as a first address for emails. */
   me?: string
 }
@@ -113,6 +121,17 @@ export function Builder(props: BuilderProps) {
   const [seen, setSeen] = useState<Evaluation>()
 
   const root = useRef<HTMLDivElement>(null)
+
+  /* Payments */
+  const [connection, setConnection] = useState<PaymentConnection>()
+  const { checkPayments } = props
+  const pays = Boolean(definition.payment)
+  useEffect(() => {
+    if (!pays || !checkPayments) return
+    let gone = false
+    void checkPayments().then((found) => { if (!gone) setConnection(found) })
+    return () => { gone = true }
+  }, [pays, checkPayments])
 
   /* Saving */
   const failure = useRef('')
@@ -221,6 +240,10 @@ export function Builder(props: BuilderProps) {
     setPublishing(true)
     setNotice('')
     try {
+      // Asked again, because the site's settings can have changed. The server refuses it too, but can't say where to look.
+      const money = pays ? await checkPayments?.() : undefined
+      if (money) setConnection(money)
+      if (money?.ready === false) return setProblems([{ message: t.message(money.message), id: 'payment' }])
       // Exactly what was checked above, also when someone goes on typing.
       const result = await autosave.exclusive(async () => {
         const result = await publish(draft)
@@ -231,12 +254,12 @@ export function Builder(props: BuilderProps) {
       if (!result) return
       if (result.ok) {
         setStatus({ published: true, changed: known.current !== draft })
-        setNotice(status.published ? t('Your changes are live.') : t('Your form is live.'))
+        setNotice(`${status.published ? t('Your changes are live.') : t('Your form is live.')}${money?.test ? ` ${t('Its payments are only a test: no real money moves.')}` : ''}`)
       } else setProblems([{ message: result.message ? t.message(result.message) : t('The form couldn’t be published. Try again.') }])
     } finally { setPublishing(false) }
   }
   const nameOfProblem = (id?: string) => {
-    if (id === 'followUps' || id === 'places') return t('Settings')
+    if (id && IN_SETTINGS.has(id)) return t('Settings')
     if (id === 'welcome' || id === 'confirmation') return id === 'welcome' ? t('Welcome page') : t('Thank-you page')
     const place = id ? ops.findQuestion(definition, id) : undefined
     const page = id ? ops.findPage(definition, id) : undefined
@@ -267,6 +290,7 @@ export function Builder(props: BuilderProps) {
       <div ref={root} className={`pfb${full ? ' pfb--full' : ''}`}>
         <div className="pfb-bar">
           <input className="pfb-bar__title" aria-label={t('Name of the form')} title={t('Only your team sees this name')} placeholder={t('Name this form')} value={draft.title} readOnly={props.readOnly} onChange={(event) => change({ title: event.target.value }, 'title')} />
+          {pays && connection?.ready && connection.test && <span className="pfb-tag" title={t('No real money moves.')}>{t('Test payments')}</span>}
           <span role="status" className={`pfb-status${autosave.state === 'failed' ? ' pfb-status--bad' : ''}`}>
             {props.readOnly ? t('You can look, but not change this form.') : saveTexts[autosave.state]}
             {autosave.state === 'failed' && <> {t.message(failure.current)} <button type="button" className="pfb-link" onClick={() => void flush()}>{t('Try again')}</button></>}
@@ -294,7 +318,7 @@ export function Builder(props: BuilderProps) {
           <div role="alert"><ul className="pfb-problems" aria-label={t('Fix these before publishing')}>
             {problems.map(({ message, id }, index) => {
               const name = nameOfProblem(id)
-              return <li key={index}><span>{message}</span>{id && name && <button type="button" className="pfb-link" onClick={() => { if (id === 'followUps' || id === 'places') setMode('settings'); else { select(id); setMode('build') } }}>{name}</button>}</li>
+              return <li key={index}><span>{message}</span>{id && name && <button type="button" className="pfb-link" onClick={() => { if (IN_SETTINGS.has(id)) setMode('settings'); else { select(id); setMode('build') } }}>{name}</button>}</li>
             })}
           </ul></div>
         )}
@@ -314,6 +338,7 @@ export function Builder(props: BuilderProps) {
                 </div>
               </section>
               <PlacesSettings />
+              {(props.canPay || pays) && <PaymentSettings connection={connection} title={draft.title} followUps={draft.followUps ?? []} />}
               <LinkMaker liveURL={props.liveURL} />
               <section>
                 <h2>{t('After someone sends it')}</h2>
@@ -353,7 +378,7 @@ export function Builder(props: BuilderProps) {
                 <div className="pfb-stage__tools" style={{ justifyContent: 'flex-end' }}><Segments label={t('Screen size')} value={device} options={devices(t)} onChange={setDevice} /></div>
                 <Device device={device}>
                   <PayloadForm
-                    key={`${attempt}:${JSON.stringify(given)}`} form={{ id: 'test', version: 1, definition, checks: checksOf(draft.followUps, props.actions ?? []) }} answerChecks={answerChecks} locale={locale} fallbackLocale={defaultLocale} questionTypes={allTypes} components={components} fonts={stacks} messages={messages}
+                    key={`${attempt}:${JSON.stringify(given)}`} form={{ id: 'test', version: 1, definition, checks: checksOf(draft.followUps, props.actions ?? []), ...(connection?.ready && { payment: { test: connection.test } }) }} answerChecks={answerChecks} locale={locale} fallbackLocale={defaultLocale} questionTypes={allTypes} components={components} fonts={stacks} messages={messages}
                     serverURL={origin} remember={false} isTest fill={given} send={sendTest} upload={async () => ({ file: 'test' + Math.random().toString(36).slice(2) })} onChange={(_, evaluation) => setSeen(evaluation)}
                   />
                 </Device>

@@ -1,4 +1,4 @@
-import { linkedQuestions, type Evaluation, type Given } from '../core/index.js'
+import { formatMoney, linkedQuestions, paymentDue, type Evaluation, type Given } from '../core/index.js'
 import { useEditor } from './editor.js'
 import { LinkFields } from './Links.js'
 import { explain, nameOf, plain, sayAnswer } from './meta.js'
@@ -13,6 +13,7 @@ export function TestPanel({ seen, given, onGiven, onRestart }: { seen: Evaluatio
     ...(page.showWhen ? [{ id: page.id, name: plain(page.title, words.locale, words.fallback) || t('Page {number}', { number: index + 1 }), shown: seen.pages.has(page.id), rule: page.showWhen }] : []),
     ...page.questions.flatMap((question) => (question.showWhen ? [{ id: question.id, name: nameOf(question, words), shown: seen.questions.has(question.id), rule: question.showWhen }] : [])),
   ])
+  const due = paymentDue(definition, seen.answers)
   const stored = ops.listQuestions(definition).filter(({ question }) => question.id in seen.answers)
   return (
     <>
@@ -35,6 +36,12 @@ export function TestPanel({ seen, given, onGiven, onRestart }: { seen: Evaluatio
       {stored.length ? (
         <dl className="pfb-stored">{stored.map(({ question }) => <div key={question.id}><dt>{nameOf(question, words)}</dt><dd>{sayAnswer(question, seen.answers[question.id], types, t, words.locale)}</dd></div>)}</dl>
       ) : <p style={{ color: 'var(--mut)' }}>{t('No answers yet.')}</p>}
+      {definition.payment && (
+        <>
+          <h3 style={{ marginTop: 24 }}>{t('What they would pay')}</h3>
+          <p>{due && 'amount' in due ? formatMoney(due.amount, due.currency, t.locale) : due ? t('This amount can’t be paid.') : t('Nothing. The form is sent without a payment.')}</p>
+        </>
+      )}
     </>
   )
 }

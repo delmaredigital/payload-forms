@@ -1,5 +1,5 @@
 import { useLayoutEffect, useRef } from 'react'
-import { fitsInput, isEmail, type ActionFollowUp, type ActionInfo, type ActionInput, type EmailFollowUp, type FollowUp, type LocalizedText, type Question } from '../core/index.js'
+import { fitsInput, isEmail, mentionsPayment, PAYMENT_AMOUNT, PAYMENT_LINK, type ActionFollowUp, type ActionInfo, type ActionInput, type EmailFollowUp, type FollowUp, type LocalizedText, type Question } from '../core/index.js'
 import { useEditor } from './editor.js'
 import { nameOf } from './meta.js'
 import * as ops from './ops.js'
@@ -8,8 +8,8 @@ import { createT, useT } from './translate.js'
 import { IconButton, Row, Select, SelectRow, TextRow } from './ui.js'
 
 /** Answers are stored by id. People see the question instead: `{{Your name}}`. */
-export function answerNames(questions: readonly Question[], name: (question: Question) => string, t = createT()) {
-  const byId = new Map([['answers', t('All answers')]])
+export function answerNames(questions: readonly Question[], name: (question: Question) => string, t = createT(), paid = false) {
+  const byId = new Map([['answers', t('All answers')], ...(paid ? [[PAYMENT_AMOUNT, t('Amount to pay')], [PAYMENT_LINK, t('Link to pay')]] as const : [])])
   const taken = new Set(byId.values())
   for (const question of questions) {
     const base = name(question).replace(/[{}\n]/g, ' ').trim() || t('Untitled')
@@ -45,7 +45,7 @@ function TextWithAnswers({ label, insertLabel, text, lines, names, onChange }: {
   return (
     <div>
       <TextRow label={label} lines={lines} inputRef={input} value={shown} placeholder={names.show(hint)} onChange={(next) => onChange(write(text, names.store(next)))} hint={lines ? t('Use **bold** and [a link](https://example.com). Leave an empty line between paragraphs.') : undefined} />
-      <div className="pfb-insert"><Select aria-label={insertLabel} value="" options={[{ value: '', label: t('Insert an answer…') }, ...names.options.filter(({ value }) => lines || value !== 'answers')]} onChange={(id) => { if (id) insert(id) }} /></div>
+      <div className="pfb-insert"><Select aria-label={insertLabel} value="" options={[{ value: '', label: t('Insert an answer…') }, ...names.options.filter(({ value }) => lines || (value !== 'answers' && value !== PAYMENT_LINK))]} onChange={(id) => { if (id) insert(id) }} /></div>
     </div>
   )
 }
@@ -59,7 +59,8 @@ export function FollowUps({ followUps, actions, me, title, onChange }: {
   const emails = asked.filter(({ type }) => type === 'email')
   const waitingList = definition.places?.waitingList === true
   const name = (question: Question) => nameOf(question, words)
-  const names = answerNames(asked, name, t)
+  // Also when the payment is gone, so that people see what to take out.
+  const names = answerNames(asked, name, t, Boolean(definition.payment) || followUps.some((followUp) => followUp.type === 'email' && mentionsPayment(followUp)))
   const options = (questions: readonly Question[]) => questions.map((question) => ({ value: question.id, label: name(question) }))
   const add = (followUp: Omit<EmailFollowUp, 'id'> | Omit<ActionFollowUp, 'id'>) => onChange([...followUps, { ...followUp, id: ops.newId('f') } as FollowUp])
   const set = (index: number, changes: object, key: string) => onChange(followUps.map((followUp, at) => (at === index ? ops.patch(followUp, changes) : followUp)), `${followUps[index]!.id}:${key}`)
@@ -108,6 +109,15 @@ export function FollowUps({ followUps, actions, me, title, onChange }: {
                   label={t('For whom')} value={followUp.for ?? 'confirmed'} onChange={(value) => set(index, { for: value === 'confirmed' ? undefined : value }, 'for')}
                   options={[{ value: 'confirmed', label: t('Those who have a place') }, { value: 'waiting', label: t('Those who join the waiting list') }, { value: 'everyone', label: t('Everyone') }]}
                   hint={(followUp.for ?? 'confirmed') === 'confirmed' ? t('For someone on the waiting list, this happens once you give them a place.') : undefined}
+                />
+              </div>
+            )}
+            {(definition.payment || followUp.after) && followUp.for !== 'waiting' && (
+              <div style={{ marginBottom: 14 }}>
+                <SelectRow
+                  label={t('How soon')} value={followUp.after ?? 'payment'} onChange={(value) => set(index, { after: value === 'payment' ? undefined : value }, 'after')}
+                  options={[{ value: 'payment', label: t('Once they have paid') }, { value: 'sending', label: t('As soon as they send the form') }]}
+                  hint={followUp.after ? t('Also for those who never pay.') : t('Right away for those who have nothing to pay.')}
                 />
               </div>
             )}

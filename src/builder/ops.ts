@@ -1,6 +1,6 @@
 import {
-  CALCULATION, canLink, createQuestionTypes, defaultQuestionTypes, isLinkName, linkedQuestions, OPERATORS, placeLimits, sourcesOf,
-  type CalculationSettings, type Choice, type Condition, type FormDefinition, type LocalizedText, type Page, type Places, type Question, type QuestionType, type QuestionTypes, type Rule,
+  CALCULATION, canLink, createQuestionTypes, defaultQuestionTypes, isLinkName, linkedQuestions, OPERATORS, PAYMENT_CURRENCIES, paymentLimits, placeLimits, sourcesOf,
+  type CalculationSettings, type Choice, type Condition, type FormDefinition, type LocalizedText, type Page, type Payment, type Places, type Question, type QuestionType, type QuestionTypes, type Rule,
 } from '../core/index.js'
 import { pruneParts } from '../core/calculation.js'
 import { valueFits } from '../core/validate.js'
@@ -305,6 +305,28 @@ export function setPlaces(definition: FormDefinition, changes: Partial<Places>, 
   const min = counted?.settings?.min
   // Nobody can take half a place, or none.
   return prunePlaces(counted ? updateSettings(next, counted.id, { integer: true, min: typeof min === 'number' && min >= 1 ? min : 1 }) : next, types)
+}
+
+/* Payment */
+
+/** Changes what people pay. Starts it when there was none. What can't go together is taken out. */
+export function setPayment(definition: FormDefinition, changes: Partial<Payment>, types: QuestionTypes): FormDefinition {
+  const questionOf = (id: string | undefined) => (id === undefined ? undefined : findQuestion(definition, id)?.question)
+  const [source, times] = [questionOf(changes.amountFrom), questionOf(changes.times)]
+  const calculated = source?.type === 'calculation' ? source.settings?.currency : undefined
+  const payment = patch<Payment>(definition.payment ?? { currency: 'USD' }, {
+    ...changes, ...(changes.amountFrom !== undefined && { amount: undefined, times: undefined }), ...((changes.amount !== undefined || changes.times !== undefined) && { amountFrom: undefined }),
+    // The visitor sees the calculation in its own currency, so that is the one they pay in.
+    ...(typeof calculated === 'string' && PAYMENT_CURRENCIES.includes(calculated) && { currency: calculated }),
+  })
+  let next: FormDefinition = { ...definition, payment }
+  // Nobody pays for half a person, or for none.
+  if (times) next = updateSettings(next, times.id, { integer: true, min: typeof times.settings?.min === 'number' && times.settings.min >= 1 ? times.settings.min : 1 })
+  // So that nobody enters less than can be paid, or less than nothing.
+  if (source && types.get(source.type)?.compute === undefined && source.settings?.min === undefined) { const { min } = paymentLimits(payment.currency); next = updateSettings(next, source.id, { min: source.settings?.integer ? Math.ceil(min) : min }) }
+  // The other way around: a calculation the price comes from is shown in the currency people pay in.
+  const from = questionOf(payment.amountFrom)
+  return changes.currency !== undefined && from?.type === 'calculation' && from.settings?.currency !== undefined ? updateSettings(next, from.id, { currency: changes.currency }) : next
 }
 
 /* Text in several languages */

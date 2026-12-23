@@ -1,0 +1,94 @@
+import { useState } from 'react'
+import { mark, useT, type Translate } from '../builder/translate.js'
+import { formatMoney, isOwed, isPaid, type PaymentState } from '../core/index.js'
+import type { Request } from './request.js'
+
+/** What a response says about its payment. */
+export interface Paying {
+  payment?: PaymentState | null; paymentAmount?: number | null; paymentCurrency?: string | null; paymentRefunded?: number | null; paymentTest?: boolean | null
+  paymentReference?: string | null; paymentLink?: string | null; paidAt?: string | null
+}
+type WithPlace = Paying & { booking?: 'confirmed' | 'waiting' | 'canceled' | null }
+
+/** The same words as in the CSV file. */
+export const PAYMENTS: Record<PaymentState, string> = {
+  unpaid: mark('Not paid'), processing: mark('On its way'), paid: mark('Paid'), failed: mark('Payment failed'), partlyRefunded: mark('Partly refunded'), refunded: mark('Refunded'), disputed: mark('Disputed'), disputeLost: mark('Dispute lost'),
+}
+export const NO_PLACE = mark('Paid, but no place')
+/** Someone has to do something about these: give them a place, or the money back. */
+export const lacksPlace = ({ payment, booking }: WithPlace) => isPaid(payment) && booking === 'canceled'
+export const sayPayment = (response: WithPlace, t: Translate) => (response.payment ? t(lacksPlace(response) ? NO_PLACE : PAYMENTS[response.payment]) : '')
+const money = (amount: number | null | undefined, { paymentCurrency }: Paying, t: Translate) => formatMoney(amount ?? 0, paymentCurrency ?? '', t.locale)
+
+/** In the list: the amount, and how it stands. */
+export function PaymentCell({ response }: { response: WithPlace }) {
+  const t = useT()
+  if (!response.payment) return ''
+  return <><span className={lacksPlace(response) ? 'pfb-bad' : undefined}>{sayPayment(response, t)}</span> · {money(response.paymentAmount, response, t)}{response.paymentTest && <> <span className="pfb-tag">{t('Test')}</span></>}</>
+}
+
+/** Where a filter looks. */
+export function paymentWhere(where: URLSearchParams, payment: string): void {
+  if (payment === 'noPlace') {
+    where.set('where[and][5][payment][in]', 'paid,partlyRefunded,disputed')
+    where.set('where[and][6][booking][equals]', 'canceled')
+  } else if (payment) where.set('where[and][5][payment][equals]', payment)
+}
+
+/** What there is to know and to do about it, in words. */
+function advise(response: WithPlace, t: Translate): string {
+  const { payment, booking } = response
+  if (lacksPlace(response)) return t('Their payment came in after their place was given up, and none was left. Give them a place, or refund them in Stripe.')
+  if (payment === 'unpaid') return booking === 'waiting' ? t('They pay once you give them a place.') : booking === 'canceled' ? t('They didn’t pay, and their place is free for others. Nothing was charged.') : t('They haven’t finished paying. Nothing was charged.')
+  if (payment === 'processing') return t('Their bank is still working on it. That can take a few days, and Stripe tells us how it ends.')
+  if (payment === 'failed') return t('The payment didn’t go through, and nothing was charged. They can try again.')
+  if (payment === 'disputed') return t('They asked their bank for the money back. Answer in Stripe, before the deadline it names.')
+  if (booking === 'confirmed' && payment === 'refunded') return t('They still have their place. Cancel it if someone else should have it.')
+  if (payment === 'disputeLost') return booking === 'confirmed' ? t('Their bank gave the money back to them. They still have their place.') : t('Their bank gave the money back to them.')
+  return ''
+}
+
+/** The payment of one response. */
+export function PaymentDetails({ response, request, path, onChanged }: { response: WithPlace; request: Request; /** Of the endpoint for this response. */ path: string; onChanged: () => Promise<void> }) {
+  const t = useT()
+  const [busy, setBusy] = useState(false)
+  const [said, setSaid] = useState<{ text: string; bad?: boolean }>()
+  const [link, setLink] = useState('')
+  const { payment, paymentRefunded, paymentTest, paymentLink, paidAt, booking } = response
+  if (!payment) return null
+  const ask = async (work: () => Promise<{ text: string; bad?: boolean }>) => { setBusy(true); setSaid(undefined); setSaid(await work()); setBusy(false) }
+  const failed = (message: string | undefined) => ({ text: message ? t.message(message) : t('That didn’t work. Try again.'), bad: true })
+  const check = () => ask(async () => {
+    const result = await request(path, 'POST', {})
+    if (!result.ok) return failed(result.message)
+    await onChanged()
+    return { text: t('This is what Stripe says right now.') }
+  })
+  const copy = () => ask(async () => {
+    const result = await request<{ link: string }>(path, 'POST', { link: true })
+    if (!result.ok) return failed(result.message)
+    // Not every browser lets a page copy. Then they can do it themselves.
+    try { await navigator.clipboard.writeText(result.data.link) } catch { setLink(result.data.link); return { text: '' } }
+    return { text: t('The link is copied.') }
+  })
+  const advice = advise(response, t)
+  return (
+    <div className="pfb-money" role="group" aria-label={t('Payment')}>
+      <div className="pfb-money__top">
+        <strong>{money(response.paymentAmount, response, t)}</strong>
+        <span className={lacksPlace(response) ? 'pfb-bad' : undefined}>{sayPayment(response, t)}</span>
+        {paymentTest && <span className="pfb-tag">{t('Test payment')}</span>}
+      </div>
+      {paymentRefunded ? <p>{t('{amount} given back.', { amount: money(paymentRefunded, response, t) })}</p> : null}
+      {paidAt && <p>{t('Paid on {date}.', { date: new Date(paidAt).toLocaleString(t.locale, { dateStyle: 'medium', timeStyle: 'short' }) })}</p>}
+      {advice && <p>{advice}</p>}
+      <div className="pfb-money__links">
+        {paymentLink && <a href={paymentLink} target="_blank" rel="noopener noreferrer">{t('Open in Stripe')}</a>}
+        {(payment === 'unpaid' || payment === 'failed') && booking !== 'waiting' && <button type="button" className="pfb-link" disabled={busy} onClick={() => void copy()}>{t('Copy the link to pay')}</button>}
+        {!(isOwed(payment) && booking === 'waiting') && <button type="button" className="pfb-link" disabled={busy} onClick={() => void check()}>{t('Check with Stripe now')}</button>}
+      </div>
+      {link && <input className="pfb-input" readOnly aria-label={t('Link to pay')} value={link} onFocus={(event) => event.target.select()} />}
+      <p role="status" className={said?.bad ? 'pfb-problem' : undefined}>{said?.text}</p>
+    </div>
+  )
+}

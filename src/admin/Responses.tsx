@@ -4,6 +4,7 @@ import { SetStepNav, useAuth, useConfig, useDocumentInfo, useField, useFormField
 import type { ClientCollectionConfig } from 'payload'
 import { formatAdminURL } from 'payload/shared'
 import { useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react'
+import { NO_PLACE, PaymentCell, PaymentDetails, PAYMENTS, paymentWhere, type Paying } from './Money.js'
 import { createRequest, type Request } from './request.js'
 import { AdminLanguage } from './AdminLanguage.js'
 import { plain, sayAnswer } from '../builder/meta.js'
@@ -11,14 +12,14 @@ import * as ops from '../builder/ops.js'
 import { builderStyles } from '../builder/styles.js'
 import { mark, useT, type Translate } from '../builder/translate.js'
 import { Check, Confirm, IconButton, Segments, Select, SelectRow, TextRow } from '../builder/ui.js'
-import { createQuestionTypes, extensionOf, isRecord, readStages, sayStage, type Stage, type QuestionTypes, type Answers, type Choice, type FileAnswer, type FollowUp, type FormDefinition, type Question } from '../core/index.js'
+import { createQuestionTypes, extensionOf, isOwed, isPaid, isRecord, readStages, sayStage, type Stage, type QuestionTypes, type Answers, type Choice, type FileAnswer, type FollowUp, type FormDefinition, type Question } from '../core/index.js'
 import { AdminExtensions, PanelBoundary } from '../extend/context.js'
 import { typesOf } from '../react/extensions.js'
 import type { BuilderSettings } from '../server/options.js'
 
 type Id = number | string
 export interface Version { id: Id; number: number; definition: FormDefinition }
-interface Response_ { id: Id; version: Id; answers: Answers | { encrypted: string }; status: 'new' | 'open' | 'done'; stage?: string | null; assignee?: Id | null; booking?: Booking | null; withheld?: string[] | null; note?: string | null; createdAt: string; locale?: string | null }
+interface Response_ extends Paying { id: Id; version: Id; answers: Answers | { encrypted: string }; status: 'new' | 'open' | 'done'; stage?: string | null; assignee?: Id | null; booking?: Booking | null; withheld?: string[] | null; note?: string | null; createdAt: string; locale?: string | null }
 interface Delivery { id: Id; followUp: FollowUp; status: 'waiting' | 'sending' | 'sent' | 'failed'; attempts: number; error?: string | null; nextAttemptAt?: string | null; record?: { collection: string; id: Id } | null }
 
 /** Someone who can be given a response. */
@@ -28,6 +29,7 @@ interface Places { pools: { pool: string; max: number; taken: number }[]; waitin
 
 const PAGE = 25
 const BOOKINGS: Record<Booking, string> = { confirmed: mark('Has a place'), waiting: mark('Waiting'), canceled: mark('Canceled') }
+const KEPT = mark('Kept until they pay')
 const when = (date: string, { locale }: Translate) => new Date(date).toLocaleString(locale, { dateStyle: 'medium', timeStyle: 'short' })
 const answersOf = ({ answers }: Pick<Response_, 'answers'>): Answers => (isRecord(answers) && !('encrypted' in answers && Object.keys(answers).length === 1) ? answers : {})
 export const labelOf = (question: Question, t: Translate) => plain(question.label) || t('Untitled')
@@ -100,8 +102,8 @@ function ResponsesTab() {
   )
 }
 
-export function Inbox({ form, settings: { slugs, actions, encrypted, users }, request, adminPage, me, nameField = 'email' }: {
-  form: Id; settings: Pick<BuilderSettings, 'slugs' | 'actions' | 'encrypted' | 'users'>; request: Request; adminPage: (path: string) => string
+export function Inbox({ form, settings: { slugs, actions, encrypted, users, payments }, request, adminPage, me, nameField = 'email' }: {
+  form: Id; settings: Pick<BuilderSettings, 'slugs' | 'actions' | 'encrypted' | 'users' | 'payments'>; request: Request; adminPage: (path: string) => string
   /** Who is looking, if responses can be given to them. */
   me?: Id
   /** The field that names a person. */
@@ -115,6 +117,7 @@ export function Inbox({ form, settings: { slugs, actions, encrypted, users }, re
   const [stages, setStages] = useState<Stage[]>([])
   const [people, setPeople] = useState<Person[]>([])
   const [booking, setBooking] = useState('')
+  const [payment, setPayment] = useState('')
   const [places, setPlaces] = useState<Places>({ pools: [] })
   const [search, setSearch] = useState('')
   const [number, setNumber] = useState(1)
@@ -136,6 +139,7 @@ export function Inbox({ form, settings: { slugs, actions, encrypted, users }, re
       // Those from before the form could be full.
       where.set('where[and][3][or][1][booking][exists]', 'false')
     } else if (booking) where.set('where[and][3][booking][equals]', booking)
+    paymentWhere(where, payment)
     // Whoever has waited longest comes first.
     if (booking === 'waiting') where.set('sort', 'createdAt')
     if (search.trim()) where.set('where[and][2][search][like]', search.trim())
@@ -147,7 +151,7 @@ export function Inbox({ form, settings: { slugs, actions, encrypted, users }, re
     setList(result.data)
     // Deleting the last ones on a page leaves it empty.
     if (!result.data.docs.length && number > 1) setNumber(Math.max(1, result.data.totalPages))
-  }, [request, slugs.responses, form, status, assignee, booking, search, number])
+  }, [request, slugs.responses, form, status, assignee, booking, payment, search, number])
   const loadPlaces = useCallback(async () => {
     const result = await request<Places>(`/${slugs.forms}/${form}/places`)
     if (result.ok && Array.isArray(result.data?.pools)) setPlaces(result.data)
@@ -214,6 +218,7 @@ export function Inbox({ form, settings: { slugs, actions, encrypted, users }, re
   }
   const docs = list?.docs ?? []
   const limited = places.pools.length > 0 || docs.some(({ booking }) => booking)
+  const paid = payments === true && (versions.some(({ definition }) => definition.payment) || docs.some(({ payment }) => payment))
   const nameOf = (pool: string) => {
     const [question, choice] = pool.split(':')
     const found = choice === undefined ? undefined : columns.find((column) => column.question.id === question)?.question
@@ -235,9 +240,10 @@ export function Inbox({ form, settings: { slugs, actions, encrypted, users }, re
           : <Segments label={t('Status')} value={status} options={[{ value: '', label: t('All') }, { value: 'new', label: t('New') }, { value: 'done', label: t('Done') }]} onChange={(value) => filter(() => setStatus(value))} />}
         {canAssign && <div className="pfb-inbox__place"><Select aria-label={t('Assigned to')} value={assignee} options={[{ value: '', label: t('Assigned to anyone') }, { value: 'none', label: t('Assigned to nobody') }, ...team]} onChange={(value) => filter(() => setAssignee(value))} /></div>}
         {limited && <div className="pfb-inbox__place"><Select aria-label={t('Place')} value={booking} options={[{ value: '', label: t('With or without a place') }, ...Object.entries(BOOKINGS).map(([value, label]) => ({ value, label: t(label) }))]} onChange={(value) => filter(() => setBooking(value))} /></div>}
+        {paid && <div className="pfb-inbox__place"><Select aria-label={t('Payment')} value={payment} options={[{ value: '', label: t('Paid or not') }, ...Object.entries(PAYMENTS).map(([value, label]) => ({ value, label: t(label) })), ...(limited ? [{ value: 'noPlace', label: t(NO_PLACE) }] : [])]} onChange={(value) => filter(() => setPayment(value))} /></div>}
         {!encrypted && <input className="pfb-input" type="search" aria-label={t('Search responses')} placeholder={t('Search responses')} value={search} onChange={(event) => filter(() => setSearch(event.target.value))} />}
         <span role="status" className="pfb-status">{list ? t({ one: '{count} response', other: '{count} responses' }, { count: list.totalDocs }) : t('Loading…')}</span>
-        <a className="pfb-button" href={request.url(`/${slugs.forms}/${form}/export${status || booking || assignee ? `?${new URLSearchParams({ ...(status && (status.startsWith('stage:') ? { stage: status.slice(6) } : { status })), ...(assignee && { assignee }), ...(booking && { booking }) })}` : ''}`)} download>{status === 'new' ? t('Download new as CSV') : status === 'done' ? t('Download done as CSV') : t('Download as CSV')}</a>
+        <a className="pfb-button" href={request.url(`/${slugs.forms}/${form}/export${status || booking || assignee || payment ? `?${new URLSearchParams({ ...(status && (status.startsWith('stage:') ? { stage: status.slice(6) } : { status })), ...(assignee && { assignee }), ...(booking && { booking }), ...(payment && { payment }) })}` : ''}`)} download>{status === 'new' ? t('Download new as CSV') : status === 'done' ? t('Download done as CSV') : t('Download as CSV')}</a>
       </div>
       {places.pools.length > 0 && (
         <ul className="pfb-inbox__places" aria-label={t('Places')}>
@@ -268,7 +274,7 @@ export function Inbox({ form, settings: { slugs, actions, encrypted, users }, re
             <table>
               <thead><tr>
                 <th scope="col"><input type="checkbox" aria-label={t('Select all on this page')} checked={all} onChange={() => setPicked(all ? new Set() : new Set(docs.map(({ id }) => id)))} /></th>
-                <th scope="col">{t('Sent')}</th><th scope="col">{stages.length ? t('Stage') : t('Status')}</th>{assigned && <th scope="col">{t('Assigned to')}</th>}{limited && <th scope="col">{t('Place')}</th>}
+                <th scope="col">{t('Sent')}</th><th scope="col">{stages.length ? t('Stage') : t('Status')}</th>{assigned && <th scope="col">{t('Assigned to')}</th>}{limited && <th scope="col">{t('Place')}</th>}{paid && <th scope="col">{t('Payment')}</th>}
                 {columns.map(({ question, removed }) => <th key={question.id} scope="col" title={labelOf(question, t)}>{labelOf(question, t)}{removed && <span className="pfb-removed"> {t('(removed)')}</span>}</th>)}
               </tr></thead>
               <tbody>
@@ -283,7 +289,8 @@ export function Inbox({ form, settings: { slugs, actions, encrypted, users }, re
                       <td><button type="button" className="pfb-link" onClick={() => setOpen(doc.id)}>{when(doc.createdAt, t)}</button></td>
                       <td>{sayPlace(stages, doc, t)}</td>
                       {assigned && <td>{doc.assignee === undefined || doc.assignee === null ? '' : personOf(doc.assignee)}</td>}
-                      {limited && <td>{t(BOOKINGS[doc.booking ?? 'confirmed'])}</td>}
+                      {limited && <td>{t(sayBooking(doc))}</td>}
+                      {paid && <td><PaymentCell response={doc} /></td>}
                       {columns.map(({ question }) => <td key={question.id}>{doc.withheld?.includes(question.id) ? <span style={{ color: 'var(--mut)' }}>{t('Restricted')}</span> : question.id in answers ? sayAnswer(asked.get(question.id) ?? question, answers[question.id], ops.typesFor(definition ?? versions[0]!.definition, types), t) : ''}</td>)}
                     </tr>
                   )
@@ -292,14 +299,14 @@ export function Inbox({ form, settings: { slugs, actions, encrypted, users }, re
             </table>
           </div>
         ) : list && (
-          <div className="pfb-empty"><h2>{status || search || booking || assignee ? t('Nothing matches') : t('No responses yet')}</h2><p>{status || search || booking || assignee ? t('Try another filter or search.') : t('They show up here as soon as someone sends the form.')}</p></div>
+          <div className="pfb-empty"><h2>{status || search || booking || assignee || payment ? t('Nothing matches') : t('No responses yet')}</h2><p>{status || search || booking || assignee || payment ? t('Try another filter or search.') : t('They show up here as soon as someone sends the form.')}</p></div>
         )}
         {current && (
           <aside className="pfb-detail" aria-label={t('Response')}>
             <Detail
               key={current.id} form={form} response={current} definition={versions.find(({ id }) => id === current.version)?.definition} request={request} slugs={slugs} actions={actions} adminPage={adminPage}
               stages={stages} team={team} onAssign={(value) => void change([current.id], assign(value))} assignedTo={current.assignee === undefined || current.assignee === null ? '' : personOf(current.assignee)}
-              onBook={limited ? (booking, over) => book(current.id, booking, over) : undefined}
+              onBook={limited ? (booking, over) => book(current.id, booking, over) : undefined} onReload={load}
               onChange={(changes) => change([current.id], changes)} onDelete={() => setDeleting([current.id])} onClose={() => setOpen(undefined)}
               onPrevious={at > 0 ? () => setOpen(docs[at - 1]!.id) : undefined} onNext={at < docs.length - 1 ? () => setOpen(docs[at + 1]!.id) : undefined}
             />
@@ -318,11 +325,15 @@ export function Inbox({ form, settings: { slugs, actions, encrypted, users }, re
   )
 }
 
-function Detail({ form, response, definition, request, slugs, actions, adminPage, stages, team, assignedTo, onAssign, onBook, onChange, onDelete, onClose, onPrevious, onNext }: {
+/** While they still have to pay, the place is only kept for them. */
+const sayBooking = ({ booking, payment }: Pick<Response_, 'booking' | 'payment'>) => ((booking ?? 'confirmed') === 'confirmed' && isOwed(payment) ? KEPT : BOOKINGS[booking ?? 'confirmed'])
+
+function Detail({ form, response, definition, request, slugs, actions, adminPage, stages, team, assignedTo, onAssign, onBook, onReload, onChange, onDelete, onClose, onPrevious, onNext }: {
   form: Id; response: Response_; definition: FormDefinition | undefined; request: Request; slugs: BuilderSettings['slugs']; actions: BuilderSettings['actions']; adminPage: (path: string) => string
   stages: readonly Stage[]; team: readonly { value: string; label: string }[]; /** In words, empty for nobody. */ assignedTo: string; onAssign: (person: string) => void
   /** Only for forms that can be full. */
   onBook?: (booking: 'confirmed' | 'canceled', over: boolean) => Promise<'full' | 'failed' | undefined>
+  onReload: () => Promise<void>
   onChange: (changes: Partial<Response_>) => Promise<boolean>; onDelete: () => void; onClose: () => void; onPrevious?: () => void; onNext?: () => void
 }) {
   const t = useT()
@@ -385,12 +396,13 @@ function Detail({ form, response, definition, request, slugs, actions, adminPage
       )}
       {onBook && (
         <div className="pfb-booking">
-          <span>{t(BOOKINGS[booking])}</span>
+          <span>{t(sayBooking(response))}</span>
           {booking === 'confirmed' ? <button type="button" className="pfb-link" disabled={busy} onClick={() => setAsking('cancel')}>{t('Cancel the place')}</button> : <button type="button" className="pfb-link" disabled={busy} onClick={() => void book('confirmed')}>{t('Give a place')}</button>}
           {booking === 'waiting' && <button type="button" className="pfb-link" disabled={busy} onClick={() => setAsking('cancel')}>{t('Take off the list')}</button>}
         </div>
       )}
-      {asking === 'cancel' && <Confirm title={booking === 'waiting' ? t('Take them off the waiting list?') : t('Cancel this place?')} action={booking === 'waiting' ? t('Take off the list') : t('Cancel the place')} onClose={() => setAsking(undefined)} onConfirm={() => void book('canceled')}>{booking === 'waiting' ? '' : `${t('Someone else can have it then.')} `}{t('The answers stay, and nobody is told automatically.')}</Confirm>}
+      <PaymentDetails response={response} request={request} path={`/${slugs.responses}/${response.id}/payment`} onChanged={async () => { await Promise.all([onReload(), load()]) }} />
+      {asking === 'cancel' && <Confirm title={booking === 'waiting' ? t('Take them off the waiting list?') : t('Cancel this place?')} action={booking === 'waiting' ? t('Take off the list') : t('Cancel the place')} onClose={() => setAsking(undefined)} onConfirm={() => void book('canceled')}>{booking === 'waiting' ? '' : `${t('Someone else can have it then.')} `}{t('The answers stay, and nobody is told automatically.')}{isPaid(response.payment) ? ` ${t('This doesn’t give the money back. Refund it in Stripe.')}` : isOwed(response.payment) && booking === 'confirmed' ? ` ${t('They can’t pay for it anymore.')}` : ''}</Confirm>}
       {asking === 'over' && <Confirm title={t('It’s full. Give them a place anyway?')} action={t('Give a place anyway')} onClose={() => setAsking(undefined)} onConfirm={() => void book('confirmed', true)}>{t('There will be more people than places.')}</Confirm>}
       {locked ? <p className="pfb-problem">{t('These answers can’t be read with the current key.')}</p> : definition && <AnswerList definition={definition} answers={answersOf(response)} withheld={response.withheld ?? []} files={request.url(`/${slugs.files}`)} />}
       {deliveries.length > 0 && (

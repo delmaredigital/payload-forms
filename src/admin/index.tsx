@@ -6,7 +6,7 @@ import type { ClientCollectionConfig, Data } from 'payload'
 import { formatAdminURL } from 'payload/shared'
 import { useCallback, useContext, useEffect, useMemo, useRef, useState, type ComponentProps } from 'react'
 import { AdminLanguage } from './AdminLanguage.js'
-import { Builder, withArt, type BuilderExtensions, type SaveResult } from '../builder/Builder.js'
+import { Builder, withArt, type BuilderExtensions, type PaymentConnection, type SaveResult } from '../builder/Builder.js'
 import type { DraftResult } from '../builder/DraftForm.js'
 import { TemplatePicker, type TemplateRest } from '../builder/TemplatePicker.js'
 import { useT, type Translate, type Translations } from '../builder/translate.js'
@@ -207,6 +207,10 @@ function Edit({ doc, request, settings, extensions, additions, artBase, readOnly
     const result = await request<SendResult>(`/${id}/test`, 'POST', { ...withVersions(versions, definition, extensions), followUps, answers })
     return result.ok ? result.data : { ok: false, error: 'unavailable', message: t('These answers couldn’t be checked. Try again.') }
   }, [id, request, versions])
+  const checkPayments = useCallback(async () => {
+    const result = await request<PaymentConnection>(`/${id}/payments`)
+    return result.ok && typeof result.data?.ready === 'boolean' ? result.data : undefined
+  }, [id, request])
   const unpublish = useCallback(() => send({ _status: 'draft' }, 'draft=false'), [send])
 
   const duplicate = async () => {
@@ -250,7 +254,7 @@ function Edit({ doc, request, settings, extensions, additions, artBase, readOnly
         {...additions} extensions={extensions} initial={initial} published={hasPublished} changed={doc._status !== 'published'} readOnly={readOnly || Boolean(unreadable)} test={test} save={save} publish={publish} unpublish={unpublish}
         onDuplicate={() => void duplicate()} onDelete={canDelete ? () => void remove() : undefined} onTitle={onTitle}
         liveURL={settings.formURL?.replace(':id', String(id))} locales={locales} defaultLocale={localization ? localization.defaultLocale : undefined} origin={serverURL || undefined}
-        actions={actions} uploads={settings.uploads} canRestrict={settings.restricted} me={user?.email}
+        actions={actions} uploads={settings.uploads} canRestrict={settings.restricted} canPay={settings.payments} checkPayments={checkPayments} me={user?.email}
         openLibrary={collections.length ? openLibrary : undefined} art={art}
       />
       {collections.length > 0 && <ListDrawer onSelect={onSelect} />}

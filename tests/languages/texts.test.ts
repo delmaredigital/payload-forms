@@ -39,7 +39,7 @@ describe.each(dictionaries)('the dictionary %s', (language, { texts, messages })
   it('has every message that the core and the server can send, and no other', () => {
     const said = [...sentences(filesIn('core', 'server'))].filter(([, where]) => !ELSEWHERE.some((one) => one.test(where)))
     const known = new Set(Object.keys(messages).map(shape))
-    const pieces = (text: string) => /^(\{\}|the \{\}) \{\}\.$|^The (picture|logo|\{\}) (\{\}|is not valid|color must look like #1f6feb)\.$|^write a \{\}\.$|^\{\} (is broken|says for whom)/.test(text)
+    const pieces = (text: string) => /^(\{\}|the \{\}) \{\}\.$|^The (picture|logo|\{\}) (\{\}|is not valid|color must look like #1f6feb)\.$|^write a \{\}\.$|^\{\} (is broken|says for whom|says when it happens)/.test(text)
     expect(said.filter(([text]) => !known.has(text) && !pieces(text)).map(([text, where]) => `${where}: ${text}`)).toEqual([])
     const all = new Set(said.map(([text]) => text))
     expect(Object.keys(messages).filter((text) => !all.has(shape(text)) && !PIECES.test(text) && !PARTS.test(text) && text !== 'Check your connection.')).toEqual([])

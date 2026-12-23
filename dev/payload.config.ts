@@ -8,11 +8,17 @@ import { es } from 'payload/i18n/es'
 import { fr } from 'payload/i18n/fr'
 import sharp from 'sharp'
 import { formsPlugin, webhook } from '@delmaredigital/payload-forms'
+import { stripePayments } from '@delmaredigital/payload-forms/stripe'
 import { people } from './extensions/people/index.ts'
 
 const dir = path.dirname(fileURLToPath(import.meta.url))
 
+// Of a Stripe sandbox. Without them, `dev/stripe.ts` stands in for Stripe.
+const { STRIPE_SECRET_KEY: secretKey, STRIPE_WEBHOOK_SECRET: webhookSecret, PORT = '3210', FAKE_STRIPE_PORT = '3211' } = process.env
+
 export default buildConfig({
+  // Where people come back to after paying.
+  serverURL: `http://localhost:${PORT}`,
   secret: 'only-for-development',
   telemetry: false,
   sharp,
@@ -27,6 +33,7 @@ export default buildConfig({
   ],
   plugins: [formsPlugin({
     formURL: '/form/:id',
+    payments: secretKey ? stripePayments({ secretKey, webhookSecret }) : stripePayments({ secretKey: 'sk_test_dev', webhookSecret: 'whsec_sk_test_dev', apiURL: `http://127.0.0.1:${FAKE_STRIPE_PORT}` }),
     extensions: [people({ admin: '/extensions/people/admin#PeopleAdmin' })],
     uploads: { staticDir: path.join(dir, '.data/files') },
     // Stands in for a model, so the draft box can be tried without an account. It always writes the same form.

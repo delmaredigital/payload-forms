@@ -55,6 +55,22 @@ describe('paying', () => {
     expect((await axe.run(container, { rules: { 'color-contrast': { enabled: false } } })).violations.map(({ id }) => id)).toEqual([])
   })
 
+  it('shows the new price when it changed, and keeps the answers', async () => {
+    const user = userEvent.setup()
+    says.submit = [{ ok: false, error: 'formChanged' }, { ok: true, payment: paying({ amount: 40, url: 'http://localhost:3000/course?x=1#stripe' }) }]
+    says.live = [form({ amount: 40 }, { version: 2 })]
+    render(<PayloadForm form={form()} />)
+    await user.type(screen.getByRole('textbox', { name: 'Name' }), 'Ada')
+    await user.click(button('Continue to payment'))
+    expect(await screen.findByText(/You’ll pay €40.00 on the next page/)).toBeTruthy()
+    expect(screen.getByRole('alert').textContent).toContain('updated')
+    expect((screen.getByRole('textbox', { name: 'Name' }) as HTMLInputElement).value).toBe('Ada')
+    expect(calls.mock.calls.filter(([route]) => route === 'submit')).toHaveLength(1)
+    await user.click(button('Continue to payment'))
+    expect(await heading('Taking you to the payment page…')).toBeTruthy()
+    expect(calls.mock.calls.filter(([route]) => route === 'submit').at(-1)![1]).toMatchObject({ version: 2, answers: { name: 'Ada' } })
+  })
+
   it('follows the amount someone enters, and sends without a payment when there is none', async () => {
     const user = userEvent.setup()
     says.submit = [{ ok: true }]

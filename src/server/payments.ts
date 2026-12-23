@@ -8,7 +8,7 @@ import { changeBooking } from './bookings.js'
 import { isEncrypted } from './encrypt.js'
 import { deliver } from './followUps.js'
 import { latestVersion } from './live.js'
-import { PlainError, safeMessage } from './log.js'
+import { safeMessage } from './log.js'
 import type { FormInfo, FormsContext } from './options.js'
 import type { AccountProblem, PaymentAccount, PaymentLook } from './paymentProvider.js'
 import { pause, type Booking } from './places.js'
@@ -221,7 +221,7 @@ async function look(context: FormsContext, payload: Payload, doc: PaymentDoc): P
   const found = connection && connection.test === Boolean(doc.paymentTest) ? await connection.look(session) : { state: 'unknown' as const }
   // The site takes real payments now, or has another test account. No money is in play, so the clock may decide.
   if (found.state === 'unknown' && doc.paymentTest && isOwed(doc.payment) && (until ?? 0) < Date.now()) return { state: 'expired' }
-  if (found.state === 'unknown') throw new PlainError(`The payment of response ${doc.id} can’t be found with the keys of the account “${doc.paymentAccount}”.`)
+  if (found.state === 'unknown') throw new Error(`The payment of response ${doc.id} can’t be found with the keys of the account “${doc.paymentAccount}”.`)
   return found
 }
 
@@ -330,7 +330,7 @@ export async function settlePayment(context: FormsContext, payload: Payload, id:
     checkAt = undefined
     await pause(tries)
   }
-  throw new PlainError(`The payment of response ${id} is being changed by too many at the same moment.`)
+  throw new Error(`The payment of response ${id} is being changed by too many at the same moment.`)
 }
 
 /* Paying */
@@ -369,7 +369,7 @@ export async function paymentStatus(context: FormsContext, payload: Payload, id:
 /** Asks for the payment page of the current attempt. The same request always gives the same page. */
 async function createPage(context: FormsContext, payload: Payload, doc: PaymentDoc) {
   const connection = await connectionOf(context, payload, doc)
-  if (!connection || connection.test !== Boolean(doc.paymentTest)) throw new PlainError(`There are no keys for the payment of response ${doc.id}.`)
+  if (!connection || connection.test !== Boolean(doc.paymentTest)) throw new Error(`There are no keys for the payment of response ${doc.id}.`)
   const { number, page, units, until } = doc.paymentAttempt!
   // Nobody signed in. It only reads what this response belongs to.
   const version = await payload.findByID({ collection: context.slugs.versions, id: doc.version, depth: 0, overrideAccess: true }) as unknown as { definition: FormDefinition }
@@ -419,12 +419,12 @@ export async function pay(context: FormsContext, payload: Payload, id: Id, { may
     // If an earlier try made a page after all, it has closed by now, and nobody ever got its address.
     const page = Date.now() >= attempt.until ? 'late' as const : await createPage(context, payload, doc)
     if (page === 'late') {
-      if (Date.now() - (attempt.at ?? 0) < MINUTE) throw new PlainError('The payment service says that the page would close too soon or too late. Check the clock of this server.')
+      if (Date.now() - (attempt.at ?? 0) < MINUTE) throw new Error('The payment service says that the page would close too soon or too late. Check the clock of this server.')
       await change(context, payload, doc, { paymentAttempt: { ...attempt, over: true } }); continue }
     if (await change(context, payload, doc, { paymentAttempt: { ...attempt, session: page.id } })) return { ...status, url: page.url }
     await pause(tries)
   }
-  throw new PlainError(`The payment of response ${id} is being changed by too many at the same moment.`)
+  throw new Error(`The payment of response ${id} is being changed by too many at the same moment.`)
 }
 
 /** Closes the payment page, so that nobody can pay for this anymore. Afterwards the payment says how it ended: they may just have paid. */
@@ -441,7 +441,7 @@ export async function stopPaying(context: FormsContext, payload: Payload, id: Id
     await deliverAll(context, payload, (await settlePayment(context, payload, id))?.ready ?? [])
     return paymentStatus(context, payload, id)
   }
-  throw new PlainError(`The payment of response ${id} is being changed by too many at the same moment.`)
+  throw new Error(`The payment of response ${id} is being changed by too many at the same moment.`)
 }
 
 async function deliverAll(context: FormsContext, payload: Payload, ready: readonly Id[]) {
