@@ -42,7 +42,7 @@ export const readHistory = (context: FormsContext): Access => like(context, 'rea
 
 /** Whether a form meets a condition. The condition is the site's own, so it may use any field. */
 export async function formMatches({ slugs }: FormsContext, req: Pick<PayloadRequest, 'payload'> | PayloadRequest, id: number | string, where: Where): Promise<boolean> {
-  const { totalDocs } = await req.payload.count({ collection: slugs.forms, where: { and: [{ id: { equals: id } }, where] }, overrideAccess: true, ...('context' in req && { req }) })
+  const { totalDocs } = await req.payload.count({ collection: slugs.forms, where: { and: [{ id: { equals: id } }, where] }, trash: true, overrideAccess: true, ...('context' in req && { req }) })
   return totalDocs > 0
 }
 

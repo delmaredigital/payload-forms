@@ -134,9 +134,10 @@ export function createCollections(context: FormsContext): CollectionConfig[] {
           // Payload can't check a query before something exists. Nobody may make a form for a team that isn't theirs, or
           // one in the builder that is gone right away because it belongs to none.
           if (operation === 'create' && req.user && !overrideAccess) {
-            // Whoever may only create forms gets no query here, and can.
-            const allowed = await req.payload.collections[slugs.forms]!.config.access.update({ req, id: doc.id })
-            const mine = (typeof allowed !== 'object' || await formMatches(context, req, doc.id, allowed))
+            const { access } = req.payload.collections[slugs.forms]!.config
+            // Whoever may only create forms can. Any query there is counts.
+            const queries = [await access.create({ req, data: doc }), await access.update({ req, id: doc.id })].filter((allowed) => typeof allowed === 'object')
+            const mine = (!queries.length || await formMatches(context, req, doc.id, { and: queries }))
               && (req.query?.start !== 'true' || await req.payload.findByID({ collection: slugs.forms, id: doc.id, draft: true, depth: 0, disableErrors: true, req, overrideAccess: false }))
             if (!mine) {
               // For databases without transactions. The user made it a moment ago.
@@ -155,7 +156,7 @@ export function createCollections(context: FormsContext): CollectionConfig[] {
           // versions and responses are looked at with full access on purpose:
           // skipping one the user can't see would leave it without a form.
           const { totalDocs } = await req.payload.count({
-            collection: slugs.responses, where: { form: { equals: id } }, req, overrideAccess: true,
+            collection: slugs.responses, where: { form: { equals: id } }, trash: true, req, overrideAccess: true,
           })
           if (totalDocs) {
             throw new APIError(`This form has ${totalDocs} ${totalDocs === 1 ? 'response' : 'responses'}. Delete them first, or stop accepting responses instead.`, 409, null, true)

@@ -310,6 +310,50 @@ describe('what a rule on forms means for what belongs to them', () => {
     expect(await change({ place: { city: 'Rome' } })).toBe(403)
   })
 
+  it('ordinary edits are not refused by mistake', async () => {
+    let edit: () => Where
+    const teams: CollectionConfig = { slug: 'tenants', fields: [{ name: 'name', type: 'text' }] }
+    const site = await createSite({ overrides: { forms: (collection) => ({ ...collection, trash: true, access: { ...collection.access, update: () => edit() }, fields: [...collection.fields, tenantField] }) } }, { collections: [teams] })
+    for (const name of ['One', 'Two']) await site.payload.create({ collection: 'tenants' as never, data: { name } as never, overrideAccess: true })
+    const { id } = await site.createForm({ title: 'Yearly', tenant: 1 })
+    await site.submit(id, { answers: { email: 'a@example.com' } })
+    const change = async (data: object, query = '') => (await site.request('PATCH', `/forms/${id}?depth=0${query}`, data, { as: site.tokens.editor })).status
+    // Someone who may only work on drafts of their team, while the form is live and has responses.
+    await site.payload.update({ collection: 'forms' as never, id, draft: true, data: { title: 'Yearly 2', _status: 'draft' } as never, overrideAccess: true })
+    edit = () => ({ and: [{ tenant: { equals: 1 } } as Where, { _status: { equals: 'draft' } }] })
+    expect(await change({ title: 'Yearly 3', tenant: 1, _status: 'draft' }, '&draft=true&builder=true')).toBe(200)
+    expect(await change({ tenant: 2, _status: 'draft' }, '&draft=true')).toBe(403)
+    // A part that only the database understands doesn't matter while it stays the same.
+    edit = () => ({ tenant: { in: [1, 2] }, title: { like: 'Year' } })
+    expect(await change({ title: 'Yearly', _status: 'published' })).toBe(200)
+    expect(await change({ tenant: 2, _status: 'published' })).toBe(200)
+    expect(await change({ tenant: null, _status: 'draft' }, '&draft=true')).toBe(403)
+    // Into the trash and back.
+    edit = () => ({ tenant: { equals: 2 } })
+    expect(await change({ deletedAt: new Date().toISOString() })).toBe(200)
+    expect(await change({ deletedAt: null }, '&trash=true')).toBe(200)
+    expect(await deleteForms(site.payload, { where: { tenant: { equals: 2 } } })).toEqual({ forms: 1, responses: 1 })
+  })
+
+  it('people who may only create forms still can, where they belong', async () => {
+    let edit: boolean | Where = false
+    const teams: CollectionConfig = { slug: 'tenants', fields: [{ name: 'name', type: 'text' }] }
+    const site = await createSite({
+      access: { manage: ({ req }) => (req.user?.collection === 'users' ? { tenant: { equals: 1 } } : false) },
+      overrides: { forms: (collection) => ({ ...collection, access: { ...collection.access, update: () => edit }, fields: [...collection.fields, tenantField] }) },
+    }, { collections: [teams] })
+    for (const name of ['One', 'Two']) await site.payload.create({ collection: 'tenants' as never, data: { name } as never, overrideAccess: true })
+    const make = (tenant: number) => site.request('POST', '/forms?depth=0', { title: 'New', definition: relabeled('Email'), tenant, _status: 'published' }, { as: site.tokens.editor })
+    expect((await make(2)).status).toBe(400)
+    const { status, body } = await make(1)
+    expect(status).toBe(201)
+    const change = async (data: object) => (await site.request('PATCH', `/forms/${body.doc.id}?depth=0`, { ...data, _status: 'published' }, { as: site.tokens.editor })).status
+    expect(await change({ title: 'Other' })).toBe(403)
+    edit = { tenant: { equals: 1 } }
+    expect(await change({ title: 'Other' })).toBe(200)
+    expect(await change({ tenant: 2 })).toBe(403)
+  })
+
   it('a stricter rule on the collection alone counts everywhere', async () => {
     const strict = await createSite({ overrides: { forms: (collection) => ({ ...collection, access: { ...collection.access, read: () => ({ title: { equals: 'Open' } }) } }) } })
     for (const title of ['Open', 'Closed']) await strict.submit((await strict.createForm({ title })).id, { answers: { email: 'a@example.com' } })
