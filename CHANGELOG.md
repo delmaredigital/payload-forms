@@ -22,7 +22,7 @@
   - Extensions translate their panels with `translations` in `createAdminExtension` and the hook `useT`. `FormBuilder` takes `translations` too.
 - `submissions.save`, also for extensions, stores your own records together with a response: either all of it or nothing. It needs a database with transactions. On MongoDB that is a replica set, and `save` can run more than once for one response. The same goes for actions with `transaction: true`.
 - `fromFormBuilder` turns upload fields into file questions when you give it `payload` and `uploads` is on.
-- Preparations for MongoDB, with and without a replica set. It has not run on a MongoDB server yet.
+- MongoDB, with and without a replica set. All server tests also run on a MongoDB 8.2 server, on Payload 3 and 4.
   - Payload's adapter leaves out some conditions, such as `{ 'tenant.name': { exists: false } }`. In your rules, the plugin looks these up itself.
 
 ### Security

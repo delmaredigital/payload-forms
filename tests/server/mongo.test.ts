@@ -9,8 +9,8 @@ import { createSite, databaseName, definition, key, relabeled, type Site } from 
 
 /*
  * What only goes wrong on MongoDB. These run on the stand-in in `fakeMongo.ts`,
- * with Payload's own adapter. All other tests here run on a real MongoDB when
- * `MONGODB_URL` is set.
+ * with Payload's own adapter. When `MONGODB_URL` names a real MongoDB, they run
+ * there, like all other tests.
  */
 
 type Id = number | string
@@ -316,11 +316,13 @@ describe.each(['fake', 'fake-replica', ...(process.env.MONGODB_URL?.startsWith('
     const as = { as: site.tokens.editor }
     const teamOf = async (name: string) => ((await site.payload.findByID({ collection: 'forms', id: forms[name], depth: 0, overrideAccess: true } as never)) as any).team as Id
     const [a, c] = [await teamOf('A'), await teamOf('C')]
+    const change = async (name: string, data: object) => (await site.request('PATCH', `/forms/${forms[name]}?depth=0`, { ...data, _status: 'published' }, as)).status
+    // Only one rule asks here, about the team that comes and not the one that is there.
+    by = 'manage alone'
+    rule = { 'team.city.name': { exists: true } }
+    expect(await change('A', { team: await teamOf('B') })).toBe(403)
     for (const from of ['manage', 'overrides'] as const) {
-      const change = async (name: string, data: object) => (await site.request('PATCH', `/forms/${forms[name]}?depth=0`, { ...data, _status: 'published' }, as)).status
       by = from
-      rule = { 'team.city.name': { exists: true } }
-      expect(await change('A', { team: await teamOf('B') })).toBe(403)
       rule = { 'team.name': { exists: false } }
       expect(await change('A', { title: 'Mine' })).toBe(403)
       expect(await change('C', { title: 'C' })).toBe(200)

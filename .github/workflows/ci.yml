@@ -42,11 +42,11 @@ jobs:
         env: { POSTGRES_URL: 'postgres://postgres@127.0.0.1:5432' }
       - run: pnpm build
 
-  # Written without a MongoDB at hand and never run so far. Once it passes, remove `continue-on-error` so that it counts.
   mongodb:
     name: MongoDB (Payload ${{ matrix.payload }}, ${{ matrix.server }})
     runs-on: ubuntu-latest
-    continue-on-error: true
+    # Payload 4 is still in beta, as below.
+    continue-on-error: ${{ matrix.payload == '4' }}
     strategy:
       fail-fast: false
       matrix:

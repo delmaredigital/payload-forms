@@ -29,13 +29,16 @@ export const transactions = databaseName === 'postgres'
 /** Whether there are transactions where a test asks for them. */
 export const canHaveTransactions = !mongodb || mongodb === 'fake-replica' || mongodb.includes('replicaSet=')
 
-async function mongoDatabase(url: string) {
+async function mongoDatabase(wanted: string) {
   const { mongooseAdapter } = await import('@payloadcms/db-mongodb')
+  // Tests that ask for the stand-in run on the real server when there is one that can do the same.
+  const real = mongodb && !mongodb.startsWith('fake') && (wanted === 'fake' || (wanted === 'fake-replica' && canHaveTransactions))
+  const url = real ? mongodb : wanted
   if (url.startsWith('fake')) return mongooseAdapter({ url: 'mongodb://fake', afterCreateConnection: ({ connection }) => fakeMongo(connection as never, { transactions: url !== 'fake', strict: url === 'fake-strict' }) })
   const own = new URL(url)
   own.pathname = `/forms_${process.pid}_${++count}`
   // Without it, the first requests could come before the unique indexes are there.
-  return mongooseAdapter({ url: own.href, ensureIndexes: true })
+  return mongooseAdapter({ url: own.href, ensureIndexes: true, ...(wanted === 'fake' && { transactionOptions: false }) })
 }
 
 interface Database { connections?: number; /** For SQLite. Postgres always has them, and MongoDB as `MONGODB_URL` says. */ transactions?: boolean; /** Ids that are UUIDs, on SQLite and Postgres. */ uuid?: boolean; mongo?: 'fake' | 'fake-replica' | 'fake-strict' | (string & {}) }
