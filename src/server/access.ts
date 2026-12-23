@@ -44,6 +44,11 @@ const like = ({ options, slugs }: FormsContext, operation: 'read' | 'update' | '
   return wheres.length > 1 ? { and: wheres } : wheres[0] ?? true
 }
 export const likeForm = (context: FormsContext, operation: 'read' | 'update' | 'delete'): Access => like(context, operation, (where) => ofForm(byOwner(where)))
+/** Whether someone may delete the responses of this form. */
+export async function mayDeleteResponses(context: FormsContext, req: PayloadRequest, id: number | string): Promise<boolean> {
+  const allowed = await like(context, 'delete', byOwner)({ req })
+  return typeof allowed === 'object' ? formMatches(context, req, id, allowed) : allowed
+}
 /** The history of a form, for those who may read the form. */
 export const readHistory = (context: FormsContext): Access => like(context, 'read', ofVersion)
 

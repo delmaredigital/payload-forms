@@ -10,7 +10,7 @@ import { fileCollection } from './files.js'
 import { hideRestricted, keepRestricted, noFilters, readFiles, restrictedFields, restrictedIn } from './restricted.js'
 import { upgradeDefinition, upgradeHooks, upgradeSettings } from './versions.js'
 import { latestVersion, type VersionDoc } from './live.js'
-import { keepInReach, noteRestore } from './moves.js'
+import { keepInReach, keepResponses, noteRestore } from './moves.js'
 import { claim, lockCollection, release } from './locks.js'
 import type { BuilderSettings, FormsContext } from './options.js'
 
@@ -115,6 +115,7 @@ export function createCollections(context: FormsContext): CollectionConfig[] {
       beforeChange: [
         keepInReach(context),
         keepRestricted(context),
+        keepResponses(context),
         async ({ data, originalDoc, operation, req }) => {
           // The builder says which version it started from, so two people can't undo each other's work unseen.
           const seen = req.query?.seen
@@ -160,7 +161,7 @@ export function createCollections(context: FormsContext): CollectionConfig[] {
             collection: slugs.responses, where: { form: { equals: id } }, trash: true, req, overrideAccess: true,
           })
           if (totalDocs) {
-            throw new APIError(`This form has ${totalDocs} ${totalDocs === 1 ? 'response' : 'responses'}. Delete them first, or stop accepting responses instead.`, 409, null, true)
+            throw new APIError('This form has responses. Delete them first, or stop accepting responses instead.', 409, null, true)
           }
         },
         remember(slugs.versions, 'form'),

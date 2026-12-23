@@ -1,6 +1,7 @@
 import { APIError, type CollectionBeforeChangeHook, type CollectionBeforeOperationHook, type CollectionSlug, type FlattenedField, type PayloadRequest, type Where } from 'payload'
 import { stableStringify } from '../core/util.js'
-import { byOwner, fieldsIn, formMatches, isAdminUser, isLocalized, locate, pathOf, valueAt } from './access.js'
+import { byOwner, fieldsIn, formMatches, isAdminUser, isLocalized, locate, mayDeleteResponses, pathOf, valueAt } from './access.js'
+import { latestVersion } from './live.js'
 import type { FormsContext } from './options.js'
 
 /** Whether someone would notice where the form belongs: it has responses, or files on their way to one. */
@@ -82,6 +83,21 @@ export const keepInReach = (context: FormsContext): CollectionBeforeChangeHook =
     if (await meets(change, byOwner(where))) return data
   }
   throw new APIError(`You can’t set ${changed.map((path) => `“${path}”`).join(', ')} to this, because the form would no longer be yours to edit.`, 403, null, true)
+}
+
+/**
+ * Keeping responses for a shorter time deletes them, so it takes someone who
+ * may do that. Only publishing makes it count. It is compared with what was
+ * published last, because that is what the cleanup goes by.
+ */
+export const keepResponses = (context: FormsContext): CollectionBeforeChangeHook => async ({ data, operation, originalDoc, overrideAccess, req }) => {
+  if (operation !== 'update' || overrideAccess || !req.user || data._status === 'draft' || req.context.payloadFormsRestoresDraft) return data
+  const id = originalDoc.id as number | string
+  const days = (data.keepDays === undefined ? originalDoc.keepDays : data.keepDays) as number | null | undefined
+  if (!days) return data
+  const live = (await latestVersion(context, req.payload, id, req))?.keepDays
+  if ((live && days >= live) || !(await hasResponses(context, req, id)) || await mayDeleteResponses(context, req, id)) return data
+  throw new APIError(`Deleting responses after ${days} ${days === 1 ? 'day' : 'days'} takes someone who may delete them.`, 403, null, true)
 }
 
 interface Change { context: FormsContext; req: PayloadRequest; id: number | string; data: unknown; before: unknown; stored: unknown; fields: readonly FlattenedField[] }

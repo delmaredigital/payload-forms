@@ -405,6 +405,10 @@ describe('what a rule on forms means for what belongs to them', () => {
     expect(await change(id, { _status: 'draft' })).toBe(200)
     expect(await seen()).toEqual([])
     expect(await change(id, { tenant: 2, _status: 'published' })).toBe(403)
+    // Nor can they have them deleted, or learn how many there are.
+    expect(await change(id, { keepDays: 1, _status: 'published' })).toBe(403)
+    const refused = await site.request('DELETE', `/forms/${id}`, undefined, { as: site.tokens.editor })
+    expect([refused.status, JSON.stringify(refused.body).includes('1 response')]).toEqual([409, false])
     mine = { and: [{ or: [{ _status: { equals: 'draft' } }, { tenant: { equals: 1 } } as Where] }] }
     expect(await seen()).toHaveLength(1)
     mine = { tenant: { not_equals: 1 } }
@@ -412,6 +416,31 @@ describe('what a rule on forms means for what belongs to them', () => {
     mine = { tenant__name: { equals: 'Two' } } as Where
     expect(await change(own.id, { tenant: 1, _status: 'draft' }, '&draft=true')).toBe(403)
     expect(await change(own.id, { title: 'Still mine', _status: 'draft' }, '&draft=true')).toBe(200)
+  })
+
+  it('only someone who may delete responses can have them deleted after some days', async () => {
+    let remove = false
+    const site = await createSite({
+      overrides: { forms: (collection) => ({ ...collection, access: { ...collection.access, delete: () => remove } }) },
+    })
+    const { id } = await site.createForm({ keepDays: 30 })
+    const change = async (data: object, query = '') => (await site.request('PATCH', `/forms/${id}?depth=0${query}`, data, { as: site.tokens.editor })).status
+    // Without responses there is nothing to delete.
+    expect(await change({ keepDays: 20, _status: 'published' })).toBe(200)
+    await site.submit(id, { answers: { email: 'a@example.com' } })
+    expect(await change({ keepDays: 1, _status: 'published' })).toBe(403)
+    // Nor in steps: as a draft, or while the form is offline.
+    expect(await change({ keepDays: 1, _status: 'draft' }, '&draft=true')).toBe(200)
+    expect(await change({ _status: 'published' })).toBe(403)
+    expect(await change({ keepDays: 1, _status: 'draft' })).toBe(200)
+    expect(await change({ _status: 'published' })).toBe(403)
+    // Everything else, and keeping them longer, is fine.
+    expect(await change({ keepDays: 20, title: 'New', _status: 'published' })).toBe(200)
+    expect(await change({ keepDays: 40, _status: 'published' })).toBe(200)
+    expect(await change({ keepDays: null, _status: 'published' })).toBe(200)
+    expect(await change({ keepDays: 40, _status: 'published' })).toBe(403)
+    remove = true
+    expect(await change({ keepDays: 1, _status: 'published' })).toBe(200)
   })
 
   it('a field per language can not decide', async () => {
