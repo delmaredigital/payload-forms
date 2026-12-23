@@ -48,6 +48,16 @@ describe('places', () => {
     expect((await getLiveForm(site.payload, other.id))!.places).toEqual({ full: [] })
   })
 
+  it('takes a hidden question from a link like any other, but never stops anyone with a wrong one', async () => {
+    const [name, , day] = course().pages[0]!.questions
+    const definition: FormDefinition = { pages: [{ id: 'p', questions: [name!, { ...day!, link: 'day', hidden: true, settings: { choices: [{ id: 'mon', label: 'Monday', places: { max: 1 } }, { id: 'tue', label: 'Tuesday' }] } }] }] }
+    const { id } = await site.createForm({ definition })
+    expect((await send(id, { day: 'mon' })).body).toEqual({ ok: true, booking: 'confirmed' })
+    expect((await send(id, { day: 'mon' })).body.answers).toEqual({ day: { code: 'choiceFull' } })
+    expect((await send(id, { day: 'gone' })).body.ok).toBe(true)
+    expect((await responses(id)).map(({ answers }) => answers.day)).toEqual(['mon', undefined])
+  })
+
   it('counts everyone someone brings, and gives all places or none', async () => {
     const { id } = await site.createForm({ definition: course({ max: 4, countBy: 'people' }) })
     expect((await send(id, { people: 3 })).status).toBe(200)
@@ -371,6 +381,47 @@ describe('when things go wrong halfway', () => {
     const { taken, waiting } = await ledger(id)
     expect(response.booking).toBe('waiting')
     expect([Object.keys(taken), Object.keys(waiting)]).toEqual([[], [response.id]])
+  })
+
+  it('puts someone back on the waiting list when the server stopped before they were told', async () => {
+    const { id } = await site.createForm({ definition: course({ max: 1, waitingList: true }) })
+    await send(id); await send(id)
+    const [first, second] = await responses(id)
+    const { revision, ledger: stored } = await site.payload.findByID({ collection: 'form-places', id: String(id), overrideAccess: true } as never) as any
+    const at = Date.now() - 20 * 60_000
+    // Given a place in the register, but its response still waits.
+    await site.payload.db.updateOne({ collection: 'form-places', id: String(id), data: { revision: revision + 1, ledger: { ...stored, waiting: {}, taken: { ...stored.taken, [second.id]: { amount: 1, picks: [], at, turn: 'x', waited: stored.waiting[second.id] } } } } } as never)
+    // There are few enough forms here that one round sees them all.
+    await runFormTasks(site.payload)
+    const now = await ledger(id)
+    expect([Object.keys(now.taken), Object.keys(now.waiting)]).toEqual([[first.id], [second.id]])
+  })
+
+  it('gets to every form, whenever the task runs', async () => {
+    const own = await createSite()
+    const ids: unknown[] = []
+    for (let index = 0; index < 60; index++) {
+      const id = String(1000 + index)
+      ids.push(id)
+      await own.payload.db.create({ collection: 'form-places', data: { id, revision: 1, ledger: { version: '', counted: Date.now(), taken: { gone: { amount: 1, picks: [], at: 0 } }, waiting: {} } } } as never)
+    }
+    vi.useFakeTimers({ toFake: ['Date'], now: Date.parse('2027-01-01T10:00:00Z') })
+    const left = async () => (await own.payload.find({ collection: 'form-places', pagination: false, overrideAccess: true } as never)).docs.filter((doc: any) => doc.ledger.taken.gone).length
+    // At the same minute of every hour, as a scheduled task does.
+    for (let hour = 0; hour < 40 && await left(); hour++) { await runFormTasks(own.payload); vi.setSystemTime(Date.now() + 3_600_000) }
+    expect(await left()).toBe(0)
+  })
+
+  it('gives a place back when its response is deleted from the trash', async () => {
+    const own = await createSite({ overrides: { responses: (collection) => ({ ...collection, trash: true }) } })
+    const { id } = await own.createForm({ definition: course({ max: 1 }) })
+    await send(id, {}, {}, own)
+    const [first] = await responses(id, own)
+    const removed = await own.request('PATCH', `/form-responses/${first.id}`, { deletedAt: new Date().toISOString() }, { as: own.tokens.editor })
+    expect(removed.status).toBe(200)
+    expect((await own.request('DELETE', `/form-responses/${first.id}?trash=true`, undefined, { as: own.tokens.editor })).status).toBe(200)
+    expect(Object.keys((await ledger(id, own)).taken)).toEqual([])
+    expect((await send(id, {}, {}, own)).status).toBe(200)
   })
 
   it('finds the place of a request that never finished', async () => {

@@ -1,3 +1,4 @@
+import { CALCULATION } from './calculation.js'
 import { extensionOf, ownError } from './extensions.js'
 import { defaultQuestionTypes } from './questionTypes.js'
 import type { AnswerError, AnswerKind, Answers, Condition, FormDefinition, Operator, Question, QuestionTypes, Rule } from './types.js'
@@ -82,6 +83,13 @@ export function evaluateForm(definition: FormDefinition, input: unknown, types: 
     const type = types.get(question.type)
     if (!type) throw new Error(`Unknown question type "${question.type}"`)
     if (type.kind === 'none') return
+    if (type.compute) {
+      const value = type.compute(question.settings ?? {}, answers)
+      if (value !== undefined) answers[question.id] = value
+      // More than a computer adds up exactly. Better refused than sent without its total.
+      else if (question.type === CALCULATION) { errors[question.id] = { code: 'invalid' }; invalid.add(question.id) }
+      return
+    }
     let value = own(raw, question.id)
     if (type.kind === 'boolean') value ??= false
     else if (isEmpty(value)) {
@@ -91,6 +99,8 @@ export function evaluateForm(definition: FormDefinition, input: unknown, types: 
     const parsed = type.parse(value, question.settings ?? {})
     const problem = 'error' in parsed ? ownError(extensionOf(question.type), parsed.error) : check?.(question, parsed.value)
     if (problem || 'error' in parsed) {
+      // Nobody could correct it, so it counts as not answered.
+      if (question.hidden) return
       errors[question.id] = problem!
       invalid.add(question.id)
       return

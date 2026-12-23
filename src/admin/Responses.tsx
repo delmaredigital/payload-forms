@@ -1,6 +1,6 @@
 'use client'
 
-import { SetStepNav, useConfig, useDocumentInfo, useField, useFormFields } from '@payloadcms/ui'
+import { SetStepNav, useAuth, useConfig, useDocumentInfo, useField, useFormFields } from '@payloadcms/ui'
 import type { ClientCollectionConfig } from 'payload'
 import { formatAdminURL } from 'payload/shared'
 import { useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react'
@@ -8,17 +8,19 @@ import { createRequest, type Request } from './request.js'
 import { plain } from '../builder/meta.js'
 import * as ops from '../builder/ops.js'
 import { builderStyles } from '../builder/styles.js'
-import { Check, Confirm, IconButton, Segments, Select, TextRow } from '../builder/ui.js'
-import { answerText, createQuestionTypes, isRecord, type QuestionTypes, type Answers, type Choice, type FileAnswer, type FollowUp, type FormDefinition, type Question } from '../core/index.js'
+import { Check, Confirm, IconButton, Segments, Select, SelectRow, TextRow } from '../builder/ui.js'
+import { answerText, createQuestionTypes, isRecord, readStages, sayStage, type Stage, type QuestionTypes, type Answers, type Choice, type FileAnswer, type FollowUp, type FormDefinition, type Question } from '../core/index.js'
 import { AdminExtensions, PanelBoundary } from '../extend/context.js'
 import { typesOf } from '../react/extensions.js'
 import type { BuilderSettings } from '../server/options.js'
 
 type Id = number | string
-interface Version { id: Id; number: number; definition: FormDefinition }
-interface Response_ { id: Id; version: Id; answers: Answers | { encrypted: string }; status: 'new' | 'done'; booking?: Booking | null; withheld?: string[] | null; note?: string | null; createdAt: string; locale?: string | null }
+export interface Version { id: Id; number: number; definition: FormDefinition }
+interface Response_ { id: Id; version: Id; answers: Answers | { encrypted: string }; status: 'new' | 'open' | 'done'; stage?: string | null; assignee?: Id | null; booking?: Booking | null; withheld?: string[] | null; note?: string | null; createdAt: string; locale?: string | null }
 interface Delivery { id: Id; followUp: FollowUp; status: 'waiting' | 'sending' | 'sent' | 'failed'; attempts: number; error?: string | null; nextAttemptAt?: string | null; record?: { collection: string; id: Id } | null }
 
+/** Someone who can be given a response. */
+interface Person { id: Id; name: string }
 type Booking = 'confirmed' | 'waiting' | 'canceled'
 interface Places { pools: { pool: string; max: number; taken: number }[]; waiting?: number; waitingList?: boolean }
 
@@ -26,16 +28,16 @@ const PAGE = 25
 const BOOKINGS: Record<Booking, string> = { confirmed: 'Has a place', waiting: 'Waiting', canceled: 'Canceled' }
 const when = (date: string) => new Date(date).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' })
 const answersOf = ({ answers }: Pick<Response_, 'answers'>): Answers => (isRecord(answers) && !('encrypted' in answers && Object.keys(answers).length === 1) ? answers : {})
-const labelOf = (question: Question) => plain(question.label) || 'Untitled'
+export const labelOf = (question: Question) => plain(question.label) || 'Untitled'
 
 /** The built-in question types and those of the extensions, so the inbox can show every answer the way it is meant. */
-function useTypes(): QuestionTypes {
+export function useTypes(): QuestionTypes {
   const extensions = useContext(AdminExtensions)
   return useMemo(() => createQuestionTypes(typesOf(extensions.map(({ name, visitor }) => ({ name, ...visitor })))), [extensions])
 }
 
 /** The questions to show: the newest version's first, then those that were removed. */
-function questionsOf(versions: readonly Version[], types: QuestionTypes) {
+export function questionsOf(versions: readonly Version[], types: QuestionTypes) {
   const found = new Map<string, { question: Question; removed: boolean }>()
   versions.forEach(({ definition }, age) => ops.listQuestions(definition).forEach(({ question }) => {
     if (!found.has(question.id) && ops.typesFor(definition, types).get(question.type)?.kind !== 'none') found.set(question.id, { question, removed: age > 0 })
@@ -59,7 +61,7 @@ function AnswerList({ definition, answers, withheld, files }: { definition: Form
   )
 }
 
-function useSettings(slug: string | undefined) {
+export function useSettings(slug: string | undefined) {
   const { config, getEntityConfig } = useConfig()
   const custom = slug ? (getEntityConfig({ collectionSlug: slug }) as ClientCollectionConfig | null)?.admin?.custom?.payloadForms as BuilderSettings | undefined : undefined
   const { serverURL, routes } = config
@@ -68,23 +70,42 @@ function useSettings(slug: string | undefined) {
   return { settings: custom, request, page }
 }
 
+/** What a filter or a menu says about where a response is: a status, or `stage:` and one of the form's own. */
+const placeOf = ({ status, stage }: Pick<Response_, 'status' | 'stage'>, stages: readonly Stage[]) => (stages.some(({ id }) => id === stage) ? `stage:${stage}` : status)
+const moveTo = (place: string, stages: readonly Stage[]): Partial<Response_> => (place.startsWith('stage:') ? { stage: place.slice(6), status: stages.find(({ id }) => id === place.slice(6))?.done ? 'done' : 'open' } : { status: place as Response_['status'], stage: null })
+/** Where a response can go. "Done" would say nothing next to the form's own words for it. */
+const placesToGo = (stages: readonly Stage[]) => [{ value: 'new', label: 'New' }, ...stages.map(({ id, name }) => ({ value: `stage:${id}`, label: name })), ...(stages.some(({ done }) => done) ? [] : [{ value: 'done', label: 'Done' }])]
+
 /** The responses to one form, as a tab of the form. */
 export function FormResponses() {
   const { id, collectionSlug, title } = useDocumentInfo()
   const { settings, request, page } = useSettings(collectionSlug)
+  const { user } = useAuth()
+  const { getEntityConfig } = useConfig()
   if (id === undefined || !settings) return null
+  // Without a choice of the site, Payload says `id` here, which tells nobody who it is.
+  const nameField = settings.users && (getEntityConfig({ collectionSlug: settings.users }) as ClientCollectionConfig | null)?.admin?.useAsTitle
   return (
     <>
       <SetStepNav nav={[{ label: 'Forms', url: `/collections/${collectionSlug}` }, { label: title || 'Untitled form', url: `/collections/${collectionSlug}/${id}` }, { label: 'Responses' }]} />
-      <Inbox form={id} settings={settings} request={request} adminPage={page} />
+      <Inbox form={id} settings={settings} request={request} adminPage={page} me={user && user.collection === settings.users ? user.id : undefined} nameField={nameField && nameField !== 'id' ? nameField : undefined} />
     </>
   )
 }
 
-export function Inbox({ form, settings: { slugs, actions, encrypted }, request, adminPage }: { form: Id; settings: Pick<BuilderSettings, 'slugs' | 'actions' | 'encrypted'>; request: Request; adminPage: (path: string) => string }) {
+export function Inbox({ form, settings: { slugs, actions, encrypted, users }, request, adminPage, me, nameField = 'email' }: {
+  form: Id; settings: Pick<BuilderSettings, 'slugs' | 'actions' | 'encrypted' | 'users'>; request: Request; adminPage: (path: string) => string
+  /** Who is looking, if responses can be given to them. */
+  me?: Id
+  /** The field that names a person. */
+  nameField?: string
+}) {
   const [versions, setVersions] = useState<Version[]>([])
   const [list, setList] = useState<{ docs: Response_[]; totalDocs: number; totalPages: number }>()
   const [status, setStatus] = useState('')
+  const [assignee, setAssignee] = useState('')
+  const [stages, setStages] = useState<Stage[]>([])
+  const [people, setPeople] = useState<Person[]>([])
   const [booking, setBooking] = useState('')
   const [places, setPlaces] = useState<Places>({ pools: [] })
   const [search, setSearch] = useState('')
@@ -99,7 +120,9 @@ export function Inbox({ form, settings: { slugs, actions, encrypted }, request, 
   const load = useCallback(async () => {
     const turn = ++latest.current
     const where = new URLSearchParams({ depth: '0', limit: String(PAGE), page: String(number), sort: '-createdAt', 'where[and][0][form][equals]': String(form) })
-    if (status) where.set('where[and][1][status][equals]', status)
+    if (status.startsWith('stage:')) where.set('where[and][1][stage][equals]', status.slice(6))
+    else if (status) where.set('where[and][1][status][equals]', status)
+    if (assignee) where.set(assignee === 'none' ? 'where[and][4][assignee][exists]' : 'where[and][4][assignee][equals]', assignee === 'none' ? 'false' : assignee)
     if (booking === 'confirmed') {
       where.set('where[and][3][or][0][booking][equals]', 'confirmed')
       // Those from before the form could be full.
@@ -116,7 +139,7 @@ export function Inbox({ form, settings: { slugs, actions, encrypted }, request, 
     setList(result.data)
     // Deleting the last ones on a page leaves it empty.
     if (!result.data.docs.length && number > 1) setNumber(Math.max(1, result.data.totalPages))
-  }, [request, slugs.responses, form, status, booking, search, number])
+  }, [request, slugs.responses, form, status, assignee, booking, search, number])
   const loadPlaces = useCallback(async () => {
     const result = await request<Places>(`/${slugs.forms}/${form}/places`)
     if (result.ok && Array.isArray(result.data?.pools)) setPlaces(result.data)
@@ -132,6 +155,23 @@ export function Inbox({ form, settings: { slugs, actions, encrypted }, request, 
     void request<{ docs: Version[] }>(`/${slugs.versions}?${where}`).then((result) => { if (result.ok) setVersions(result.data.docs) })
   }, [request, slugs.versions, form])
 
+  useEffect(() => {
+    void request<{ stages?: unknown }>(`/${slugs.forms}/${form}?depth=0&draft=false`).then((result) => { if (result.ok) setStages(readStages(result.data?.stages)) })
+  }, [request, slugs.forms, form])
+  useEffect(() => {
+    if (!users) return
+    void request<{ docs?: Record<string, unknown>[] }>(`/${users}?depth=0&limit=200&sort=${encodeURIComponent(nameField)}`).then((result) => {
+      // Some sites let people see only themselves. Then they can still take a response.
+      if (!result.ok || !Array.isArray(result.data?.docs)) return
+      const found = result.data.docs.map((person) => ({ id: person.id as Id, name: String(person[nameField] || person.name || person.email || `Person ${String(person.id)}`) }))
+      // On a large team, whoever is looking may not be among the first.
+      setPeople(me === undefined || found.some(({ id }) => id === me) ? found : [{ id: me, name: 'Me' }, ...found])
+    })
+  }, [request, users, nameField, me])
+  const personOf = (id: Id) => (id === me ? 'Me' : people.find((person) => person.id === id)?.name ?? 'Someone else')
+  // Oneself first: that's the one people look for.
+  const team = [...people.filter(({ id }) => id === me).map(({ id }) => ({ value: String(id), label: 'Me' })), ...people.filter(({ id }) => id !== me).map(({ id, name }) => ({ value: String(id), label: name }))]
+  const assign = (value: string): Partial<Response_> => ({ assignee: people.find(({ id }) => String(id) === value)?.id ?? null })
   const columns = useMemo(() => questionsOf(versions, types), [versions, types])
   const change = async (ids: readonly Id[], changes: Partial<Response_>) => {
     const before = new Map(list?.docs.map((doc) => [doc.id, doc]))
@@ -172,6 +212,8 @@ export function Inbox({ form, settings: { slugs, actions, encrypted }, request, 
     return choice === undefined ? 'Places' : plain((found?.settings?.choices as Choice[] | undefined)?.find(({ id }) => id === choice)?.label) || choice
   }
   const filter = (next: () => void) => { next(); setNumber(1); setPicked(new Set()); setOpen(undefined) }
+  const canAssign = people.length > 0
+  const assigned = docs.some((doc) => doc.assignee !== undefined && doc.assignee !== null)
   const at = docs.findIndex(({ id }) => id === open)
   const current = docs[at]
   const all = docs.length > 0 && docs.every(({ id }) => picked.has(id))
@@ -181,11 +223,13 @@ export function Inbox({ form, settings: { slugs, actions, encrypted }, request, 
     <div className="pfb pfb-inbox">
       <style href="payload-forms-builder" precedence="medium">{builderStyles}</style>
       <div className="pfb-inbox__bar">
-        <Segments label="Status" value={status} options={[{ value: '', label: 'All' }, { value: 'new', label: 'New' }, { value: 'done', label: 'Done' }]} onChange={(value) => filter(() => setStatus(value))} />
+        {stages.length ? <div className="pfb-inbox__place"><Select aria-label="Stage" value={status} options={[{ value: '', label: 'All stages' }, ...placesToGo(stages), ...(stages.some(({ done }) => done) ? [{ value: 'done', label: 'Everything finished' }] : [])]} onChange={(value) => filter(() => setStatus(value))} /></div>
+          : <Segments label="Status" value={status} options={[{ value: '', label: 'All' }, { value: 'new', label: 'New' }, { value: 'done', label: 'Done' }]} onChange={(value) => filter(() => setStatus(value))} />}
+        {canAssign && <div className="pfb-inbox__place"><Select aria-label="Assigned to" value={assignee} options={[{ value: '', label: 'Assigned to anyone' }, { value: 'none', label: 'Assigned to nobody' }, ...team]} onChange={(value) => filter(() => setAssignee(value))} /></div>}
         {limited && <div className="pfb-inbox__place"><Select aria-label="Place" value={booking} options={[{ value: '', label: 'With or without a place' }, ...Object.entries(BOOKINGS).map(([value, label]) => ({ value, label }))]} onChange={(value) => filter(() => setBooking(value))} /></div>}
         {!encrypted && <input className="pfb-input" type="search" aria-label="Search responses" placeholder="Search responses" value={search} onChange={(event) => filter(() => setSearch(event.target.value))} />}
         <span role="status" className="pfb-status">{list ? `${list.totalDocs} ${list.totalDocs === 1 ? 'response' : 'responses'}` : 'Loading…'}</span>
-        <a className="pfb-button" href={request.url(`/${slugs.forms}/${form}/export${status || booking ? `?${new URLSearchParams({ ...(status && { status }), ...(booking && { booking }) })}` : ''}`)} download>Download{status === 'new' ? ' new' : status === 'done' ? ' done' : ''} as CSV</a>
+        <a className="pfb-button" href={request.url(`/${slugs.forms}/${form}/export${status || booking || assignee ? `?${new URLSearchParams({ ...(status && (status.startsWith('stage:') ? { stage: status.slice(6) } : { status })), ...(assignee && { assignee }), ...(booking && { booking }) })}` : ''}`)} download>Download{status === 'new' ? ' new' : status === 'done' ? ' done' : ''} as CSV</a>
       </div>
       {places.pools.length > 0 && (
         <ul className="pfb-inbox__places" aria-label="Places">
@@ -198,8 +242,13 @@ export function Inbox({ form, settings: { slugs, actions, encrypted }, request, 
         <div className="pfb-note" role="group" aria-label="Selected responses">
           <span>{picked.size} selected</span>
           <span className="pfb-inbox__bulk">
-            <button type="button" className="pfb-link" onClick={() => void change(ids, { status: 'done' }).then(() => setPicked(new Set()))}>Mark as done</button>
-            <button type="button" className="pfb-link" onClick={() => void change(ids, { status: 'new' }).then(() => setPicked(new Set()))}>Mark as new</button>
+            {stages.length ? <Select aria-label="Move to a stage" value="" options={[{ value: '', label: 'Move to…' }, ...placesToGo(stages)]} onChange={(value) => { if (value) void change(ids, moveTo(value, stages)).then(() => setPicked(new Set())) }} /> : (
+              <>
+                <button type="button" className="pfb-link" onClick={() => void change(ids, { status: 'done' }).then(() => setPicked(new Set()))}>Mark as done</button>
+                <button type="button" className="pfb-link" onClick={() => void change(ids, { status: 'new' }).then(() => setPicked(new Set()))}>Mark as new</button>
+              </>
+            )}
+            {canAssign && <Select aria-label="Assign to" value="" options={[{ value: '', label: 'Assign to…' }, ...team, { value: 'none', label: 'Nobody' }]} onChange={(value) => { if (value) void change(ids, assign(value)).then(() => setPicked(new Set())) }} />}
             <button type="button" className="pfb-link" onClick={() => setDeleting(ids)}>Delete</button>
           </span>
         </div>
@@ -211,7 +260,7 @@ export function Inbox({ form, settings: { slugs, actions, encrypted }, request, 
             <table>
               <thead><tr>
                 <th scope="col"><input type="checkbox" aria-label="Select all on this page" checked={all} onChange={() => setPicked(all ? new Set() : new Set(docs.map(({ id }) => id)))} /></th>
-                <th scope="col">Sent</th><th scope="col">Status</th>{limited && <th scope="col">Place</th>}
+                <th scope="col">Sent</th><th scope="col">{stages.length ? 'Stage' : 'Status'}</th>{assigned && <th scope="col">Assigned to</th>}{limited && <th scope="col">Place</th>}
                 {columns.map(({ question, removed }) => <th key={question.id} scope="col" title={labelOf(question)}>{labelOf(question)}{removed && <span className="pfb-removed"> (removed)</span>}</th>)}
               </tr></thead>
               <tbody>
@@ -224,7 +273,8 @@ export function Inbox({ form, settings: { slugs, actions, encrypted }, request, 
                     <tr key={doc.id} data-new={doc.status === 'new'} aria-current={doc.id === open || undefined} onClick={(event) => { if (!(event.target as HTMLElement).closest('input,button')) setOpen(doc.id) }}>
                       <td><input type="checkbox" aria-label={`Select the response of ${when(doc.createdAt)}`} checked={picked.has(doc.id)} onChange={() => setPicked((old) => { const next = new Set(old); if (!next.delete(doc.id)) next.add(doc.id); return next })} /></td>
                       <td><button type="button" className="pfb-link" onClick={() => setOpen(doc.id)}>{when(doc.createdAt)}</button></td>
-                      <td>{doc.status === 'done' ? 'Done' : 'New'}</td>
+                      <td>{sayStage(stages, doc)}</td>
+                      {assigned && <td>{doc.assignee === undefined || doc.assignee === null ? '' : personOf(doc.assignee)}</td>}
                       {limited && <td>{BOOKINGS[doc.booking ?? 'confirmed']}</td>}
                       {columns.map(({ question }) => <td key={question.id}>{doc.withheld?.includes(question.id) ? <span style={{ color: 'var(--mut)' }}>Restricted</span> : question.id in answers ? answerText(asked.get(question.id) ?? question, answers[question.id], ops.typesFor(definition ?? versions[0]!.definition, types)) : ''}</td>)}
                     </tr>
@@ -234,12 +284,13 @@ export function Inbox({ form, settings: { slugs, actions, encrypted }, request, 
             </table>
           </div>
         ) : list && (
-          <div className="pfb-empty"><h2>{status || search || booking ? 'Nothing matches' : 'No responses yet'}</h2><p>{status || search || booking ? 'Try another status or search.' : 'They show up here as soon as someone sends the form.'}</p></div>
+          <div className="pfb-empty"><h2>{status || search || booking || assignee ? 'Nothing matches' : 'No responses yet'}</h2><p>{status || search || booking || assignee ? 'Try another filter or search.' : 'They show up here as soon as someone sends the form.'}</p></div>
         )}
         {current && (
           <aside className="pfb-detail" aria-label="Response">
             <Detail
               key={current.id} form={form} response={current} definition={versions.find(({ id }) => id === current.version)?.definition} request={request} slugs={slugs} actions={actions} adminPage={adminPage}
+              stages={stages} team={team} onAssign={(value) => void change([current.id], assign(value))} assignedTo={current.assignee === undefined || current.assignee === null ? '' : personOf(current.assignee)}
               onBook={limited ? (booking, over) => book(current.id, booking, over) : undefined}
               onChange={(changes) => change([current.id], changes)} onDelete={() => setDeleting([current.id])} onClose={() => setOpen(undefined)}
               onPrevious={at > 0 ? () => setOpen(docs[at - 1]!.id) : undefined} onNext={at < docs.length - 1 ? () => setOpen(docs[at + 1]!.id) : undefined}
@@ -259,8 +310,9 @@ export function Inbox({ form, settings: { slugs, actions, encrypted }, request, 
   )
 }
 
-function Detail({ form, response, definition, request, slugs, actions, adminPage, onBook, onChange, onDelete, onClose, onPrevious, onNext }: {
+function Detail({ form, response, definition, request, slugs, actions, adminPage, stages, team, assignedTo, onAssign, onBook, onChange, onDelete, onClose, onPrevious, onNext }: {
   form: Id; response: Response_; definition: FormDefinition | undefined; request: Request; slugs: BuilderSettings['slugs']; actions: BuilderSettings['actions']; adminPage: (path: string) => string
+  stages: readonly Stage[]; team: readonly { value: string; label: string }[]; /** In words, empty for nobody. */ assignedTo: string; onAssign: (person: string) => void
   /** Only for forms that can be full. */
   onBook?: (booking: 'confirmed' | 'canceled', over: boolean) => Promise<'full' | 'failed' | undefined>
   onChange: (changes: Partial<Response_>) => Promise<boolean>; onDelete: () => void; onClose: () => void; onPrevious?: () => void; onNext?: () => void
@@ -272,6 +324,9 @@ function Detail({ form, response, definition, request, slugs, actions, adminPage
   const [asking, setAsking] = useState<'cancel' | 'over'>()
   const [busy, setBusy] = useState(false)
   const booking = response.booking ?? 'confirmed'
+  const place = placeOf(response, stages)
+  const options = placesToGo(stages)
+  const person = response.assignee === undefined || response.assignee === null ? '' : String(response.assignee)
   const load = useCallback(async () => {
     const where = new URLSearchParams({ depth: '0', pagination: 'false', sort: 'createdAt', 'where[response][equals]': String(response.id) })
     const result = await request<{ docs: Delivery[] }>(`/${slugs.deliveries}?${where}`)
@@ -312,7 +367,13 @@ function Detail({ form, response, definition, request, slugs, actions, adminPage
           <IconButton icon="close" label="Close" onClick={onClose} />
         </div>
       </div>
-      <Check label="Done" checked={response.status === 'done'} onChange={(done) => void onChange({ status: done ? 'done' : 'new' })} />
+      {!stages.length && <Check label="Done" checked={response.status === 'done'} onChange={(done) => void onChange({ status: done ? 'done' : 'new' })} />}
+      {(stages.length > 0 || team.length > 0) && (
+        <div className="pfb-work">
+          {stages.length > 0 && <SelectRow label="Stage" value={place} options={[...(options.some(({ value }) => value === place) ? [] : [{ value: place, label: sayStage(stages, response) }]), ...options]} onChange={(value) => void onChange(moveTo(value, stages))} />}
+          {team.length > 0 && <SelectRow label="Assigned to" value={person} options={[{ value: '', label: 'Nobody' }, ...(person && !team.some(({ value }) => value === person) ? [{ value: person, label: assignedTo }] : []), ...team]} onChange={onAssign} />}
+        </div>
+      )}
       {onBook && (
         <div className="pfb-booking">
           <span>{BOOKINGS[booking]}</span>
@@ -338,7 +399,7 @@ function Detail({ form, response, definition, request, slugs, actions, adminPage
       )}
       {definition && extensions.map(({ name, label, panels }) => panels?.response && (
         <PanelBoundary key={name} label={label}>
-          <panels.response form={form} response={{ id: response.id, status: response.status, createdAt: response.createdAt, locale: response.locale, answers: answersOf(response), withheld: response.withheld ?? [] }} definition={definition} request={request} adminURL={adminPage} />
+          <panels.response form={form} response={{ id: response.id, status: response.status, stage: response.stage, createdAt: response.createdAt, locale: response.locale, answers: answersOf(response), withheld: response.withheld ?? [] }} definition={definition} request={request} adminURL={adminPage} />
         </PanelBoundary>
       ))}
       <div onBlur={() => unsaved.current()}><TextRow label="Note" lines={3} value={note} placeholder="Only your team sees this" onChange={setNote} /></div>

@@ -13,6 +13,7 @@ pnpm add @delmaredigital/payload-forms
 - **Templates**, and any form can become one
 - **Follow-ups:** emails, signed webhooks and new records, with rules, retries and a log
 - **Responses inbox** with search, notes, CSV export, optional encryption and automatic deletion
+- **Insights:** how many people open, start and send a form, where they stop, and a summary of each question, without cookies
 - **File uploads** that only your team can open
 - **Published versions:** every response stays tied to the form the visitor saw
 - **React component and Puck block** to show forms

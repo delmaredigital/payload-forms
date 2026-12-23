@@ -1,3 +1,4 @@
+import { calculationType } from './calculation.js'
 import { checkImage, videoSource } from './design.js'
 import { fileQuestion } from './files.js'
 import type { AnswerError, Choice, LocalizedText, ParsedAnswer, QuestionType, QuestionTypes } from './types.js'
@@ -191,6 +192,7 @@ export const builtInTypes: readonly QuestionType[] = [
   },
   // A heading or a paragraph between questions. The label is the heading, the help text goes under it.
   fileQuestion,
+  calculationType(shortLabel),
   { name: 'statement', kind: 'none', settings: { size: oneOf('small', 'medium', 'large'), align: oneOf('start', 'center') }, parse: () => fail('invalid') },
   // For pictures and videos, the label describes them to people who can't see them.
   { name: 'image', kind: 'none', settings: { image: (value) => checkImage(value, () => undefined) }, checkSettings: ({ image }) => (image ? undefined : 'Choose a picture'), parse: () => fail('invalid') },

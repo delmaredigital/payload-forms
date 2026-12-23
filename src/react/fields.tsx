@@ -1,7 +1,7 @@
 import { Boundary } from './Boundary.js'
 import { useEffect, useId, useState, type ComponentType, type ReactNode } from 'react'
 import {
-  defaultQuestionTypes, errorMessage, FORM_POOL, poolOf, resolveText, videoSource,
+  defaultQuestionTypes, errorMessage, FORM_POOL, formatAnswer, poolOf, resolveText, videoSource,
   type AnswerError, type Choice, type FormImage, type Question, type QuestionTypes,
 } from '../core/index.js'
 import { inline, Prose } from './inline.js'
@@ -284,6 +284,17 @@ export function Field({ question, value, error, onChange, context }: FieldViewPr
     )
   }
   const Own = context.components?.[question.type]
+  if (type?.compute && !Own) {
+    // In the builder there are no answers yet.
+    const result = value ?? type.compute(question.settings ?? {}, {})
+    return (
+      <div className={`pf__item pf__result${half}`} data-question={question.id}>
+        <div className="pf__label" id={props.labelId}>{name}</div>
+        <output className="pf__sum" aria-labelledby={props.labelId} aria-describedby={describedBy}>{formatAnswer(type, result, question.settings, context.locale)}</output>
+        {hint}
+      </div>
+    )
+  }
   const Control = CONTROLS[question.type]
   const control = Own ? <Boundary fallback={<p className="pf__help">{context.texts('questionFailed')}</p>}><Own {...props} /></Boundary> : Control ? <Control {...props} /> : <p className="pf__help">{question.type}</p>
   return GROUPS.has(question.type) && !context.components?.[question.type] ? (

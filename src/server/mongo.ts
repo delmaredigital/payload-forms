@@ -6,8 +6,9 @@ import { initTransaction, type Payload, type PayloadRequest } from 'payload'
  * In a transaction, nobody waits there. When two change the same document, one
  * gets an error and has to start over with everything. A register that many
  * people want a place in would refuse most of them. A write that is alone does
- * wait. So what the plugin does in steps never uses a transaction there. The
- * steps are made for databases without: see `StartedResponse`.
+ * wait. So what the plugin does in steps uses no transaction there. The steps
+ * are made for databases without: see `StartedResponse`. Only a site's `save`
+ * can't do without one: see `Starts`.
  */
 
 export const isMongo = ({ db }: Payload): boolean => db.name === 'mongoose'

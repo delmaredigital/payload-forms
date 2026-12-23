@@ -1,3 +1,4 @@
+import { CALCULATION } from './calculation.js'
 import type { Evaluation } from './evaluate.js'
 import type { FormDefinition, Page, Question } from './types.js'
 
@@ -7,7 +8,7 @@ export interface Step {
   questions: Question[]
 }
 
-const isContent = ({ type }: Question) => type === 'statement' || type === 'image' || type === 'video'
+const isContent = ({ type }: Question) => type === 'statement' || type === 'image' || type === 'video' || type === CALCULATION
 
 /**
  * The steps a visitor goes through with their current answers. One question at
@@ -17,7 +18,7 @@ const isContent = ({ type }: Question) => type === 'statement' || type === 'imag
 export function getSteps(definition: FormDefinition, seen: Pick<Evaluation, 'pages' | 'questions'>): Step[] {
   return definition.pages.flatMap((page): Step[] => {
     if (!seen.pages.has(page.id)) return []
-    const questions = page.questions.filter(({ id }) => seen.questions.has(id))
+    const questions = page.questions.filter(({ id, hidden }) => seen.questions.has(id) && !hidden)
     if (!questions.length) return []
     if (definition.design?.display !== 'question') return [{ page, questions }]
     const steps: Question[][] = []

@@ -1,0 +1,67 @@
+import { canCalculate, MAX_PARTS, resolveText, type CalculationPart, type CalculationSettings as Settings, type Choice, type Question } from '../core/index.js'
+import { useEditor } from './editor.js'
+import { nameOf } from './meta.js'
+import * as ops from './ops.js'
+import { IconButton, NumberRow, SelectRow, TextRow } from './ui.js'
+
+const CURRENCIES = ['USD', 'EUR', 'GBP', 'CAD', 'AUD', 'NZD', 'CHF', 'SEK', 'NOK', 'DKK', 'PLN', 'JPY', 'INR', 'BRL', 'MXN', 'ZAR']
+
+/** What a calculation adds up, one question after the other. */
+export function CalculationPanel({ question }: { question: Question }) {
+  const { definition, types, edit, words, read, write } = useEditor()
+  const settings = (question.settings ?? {}) as Settings
+  const parts = settings.parts ?? []
+  const earlier = ops.earlierQuestions(definition, question.id, types).filter(({ type }) => canCalculate(types.get(type)?.kind))
+  const numbers = earlier.filter(({ type }) => types.get(type)?.kind === 'number')
+  const set = (changes: Partial<Settings>, tag?: string) => edit((form) => ops.setCalculation(form, question.id, changes), tag && `${tag}:${question.id}`)
+  const change = (index: number, changes: Partial<CalculationPart>, tag?: string) => set({ parts: parts.with(index, ops.patch(parts[index]!, changes)) }, tag && `${tag}:${index}`)
+  const option = (one: Question) => ({ value: one.id, label: nameOf(one, words) })
+  const free = earlier.find(({ id }) => !parts.some((part) => part.question === id)) ?? earlier[0]
+  return (
+    <div className="pfb-stack">
+      {!earlier.length && <p className="pfb-note">It calculates with choices, numbers, ratings and checkboxes that come before it. Add one first.</p>}
+      {parts.map((part, index) => {
+        const source = earlier.find(({ id }) => id === part.question)
+        const kind = source && types.get(source.type)?.kind
+        const choices = kind === 'choice' || kind === 'choices' ? (source!.settings?.choices ?? []) as Choice[] : undefined
+        const name = source ? nameOf(source, words) : ''
+        const multipliers = numbers.filter(({ id }) => id !== part.question)
+        return (
+          <fieldset key={index} className="pfb-part">
+            <legend className="pfb-sr">{name || `Part ${index + 1}`}</legend>
+            <div className="pfb-part__top">
+              <SelectRow
+                label={index ? 'And add' : 'Add up'} value={part.question} options={[...(source ? [] : [{ value: part.question, label: 'Choose a question' }]), ...earlier.map(option)]}
+                onChange={(id) => change(index, { question: id, each: undefined, values: undefined, ...(part.times === id && { times: undefined }) })}
+              />
+              <IconButton icon="close" label={`Remove ${name || `part ${index + 1}`}`} onClick={() => set({ parts: parts.toSpliced(index, 1) })} />
+            </div>
+            {choices?.map((choice, at) => (
+              <label key={choice.id} className="pfb-worth">
+                <span>{resolveText(choice.label, words.locale, words.fallback) || `Choice ${at + 1}`}</span>
+                <input
+                  className="pfb-input" type="number" step="any" placeholder="0" value={part.values?.[choice.id] ?? ''}
+                  onChange={({ target }) => {
+                    const { [choice.id]: _, ...rest } = part.values ?? {}
+                    if (target.value === '') change(index, { values: Object.keys(rest).length ? rest : undefined }, `worth-${choice.id}`)
+                    else if (Number.isFinite(target.valueAsNumber)) change(index, { values: { ...rest, [choice.id]: target.valueAsNumber } }, `worth-${choice.id}`)
+                  }}
+                />
+              </label>
+            ))}
+            {kind === 'number' && <NumberRow label="Each one counts" step="any" placeholder="1" value={part.each} onChange={(each) => change(index, { each }, 'each')} />}
+            {kind === 'boolean' && <NumberRow label="If it’s checked" step="any" placeholder="1" value={part.each} onChange={(each) => change(index, { each }, 'each')} />}
+            {(multipliers.length > 0 || part.times) && <SelectRow label="Multiply by" value={part.times ?? ''} options={[{ value: '', label: 'Nothing' }, ...multipliers.map(option)]} onChange={(times) => change(index, { times: times || undefined })} />}
+          </fieldset>
+        )
+      })}
+      {free && parts.length < MAX_PARTS && <button type="button" className="pfb-link" onClick={() => set({ parts: [...parts, { question: free.id }] })}>{parts.length ? 'Add another question' : 'Choose a question'}</button>}
+      <NumberRow label="Start with" step="any" placeholder="0" value={settings.start} onChange={(start) => set({ start }, 'start')} hint="A fixed amount that’s always added." />
+      <div className="pfb-pair">
+        <SelectRow label="Shown as" value={settings.currency ?? ''} options={[{ value: '', label: 'A number' }, ...[...new Set([...CURRENCIES, ...(settings.currency ? [settings.currency] : [])])].map((code) => ({ value: code, label: code }))]} onChange={(currency) => set({ currency: currency || undefined, ...(currency && { unit: undefined }) })} />
+        <SelectRow label="Decimals" value={String(settings.decimals ?? '')} options={[{ value: '', label: 'As needed' }, ...[0, 1, 2, 3, 4].map((count) => ({ value: String(count), label: String(count) }))]} onChange={(count) => set({ decimals: count === '' ? undefined : Number(count) })} />
+      </div>
+      {!settings.currency && <TextRow label="After the number" value={read(settings.unit).value} placeholder={read(settings.unit).hint || 'Such as “points”'} onChange={(value) => set({ unit: write(settings.unit, value) || undefined }, 'unit')} />}
+    </div>
+  )
+}

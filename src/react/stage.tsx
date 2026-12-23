@@ -28,7 +28,7 @@ export function Frame({ design = defaultDesign, look = {}, context, fonts, fullP
     <>
       {styles && <style href="payload-forms" precedence="medium">{formStyles}</style>}
       <div
-        className={['pf', fullPage && 'pf--full', className].filter(Boolean).join(' ')} data-display={design.display ?? 'page'} data-motion={motion}
+        className={['pf', fullPage && 'pf--full', className].filter(Boolean).join(' ')} data-display={design.display ?? 'page'} data-motion={motion} lang={context.locale || undefined}
         style={{ ...lookVariables(design, fonts), '--pf-shade': (look.shade ?? DEFAULT_SHADE) / 100, ...style } as CSSProperties}
       >
         <div className="pf__view" data-layout={layout}>

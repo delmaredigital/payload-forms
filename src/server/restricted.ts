@@ -1,5 +1,5 @@
 import { APIError, type Access, type CollectionBeforeChangeHook, type Field, type FieldHook, type PayloadRequest, type Where } from 'payload'
-import type { FormDefinition } from '../core/index.js'
+import { sourcesOf, type FormDefinition, type Rule } from '../core/index.js'
 import { isRecord } from '../core/util.js'
 import { byOwner, fieldsIn, formMatches, ofForm, pathsOf } from './access.js'
 import { changedIn, hasResponses, refuseLocalized, storedForm } from './moves.js'
@@ -9,6 +9,33 @@ import type { FormsContext } from './options.js'
 
 /** The questions whose answers only some people may see. */
 export const restrictedIn = ({ pages }: FormDefinition): string[] => pages.flatMap(({ questions }) => questions).filter(({ restricted }) => restricted).map(({ id }) => id)
+
+/** The same with the results worked out from them. Publishing asks for that already, but a question can become restricted after someone opened the form. */
+export function withResults({ pages }: FormDefinition, restricted: readonly string[]): string[] {
+  const all = new Set(restricted)
+  // A calculation only looks at earlier questions, so once from top to bottom is enough.
+  for (const { questions } of pages) for (const question of questions) if (sourcesOf(question).some((id) => all.has(id))) all.add(question.id)
+  return [...all]
+}
+
+/**
+ * What says something about a restricted answer just by being shown: how many
+ * people got to a page for one answer is how many gave it. `questions` has the
+ * restricted ones too.
+ */
+export function revealing({ pages }: FormDefinition, restricted: Iterable<string>): { pages: string[]; questions: string[] } {
+  const questions = new Set(restricted)
+  const tells = (rule?: Rule) => Boolean(rule?.conditions.some(({ question }) => questions.has(question)))
+  // A rule only looks at earlier questions, so once from top to bottom is enough.
+  const found = pages.filter(({ showWhen, questions: all }) => {
+    const page = tells(showWhen)
+    const shown = all.filter((question) => page || tells(question.showWhen))
+    for (const { id } of shown) questions.add(id)
+    // Without any questions left, a page is skipped.
+    return page || (all.length > 0 && shown.length === all.length)
+  })
+  return { pages: found.map(({ id }) => id), questions: [...questions] }
+}
 
 /** On which forms this user may see them: all, none, or those that meet a condition. Without a rule nobody may, so taking the rule away never opens anything. */
 export const seesRestricted = async (context: FormsContext, req: PayloadRequest): Promise<boolean | Where> => (await askRestricted(context, req)) ?? false
@@ -64,6 +91,12 @@ function seesThere(context: FormsContext, req: PayloadRequest, form: number | st
   const forms = known.get(where)!
   if (!forms.has(form)) forms.set(form, formMatches(context, req, form, where))
   return forms.get(form)!
+}
+
+/** Whether this user may see them on this form. */
+export const seesRestrictedOn = async (context: FormsContext, req: PayloadRequest, form: number | string): Promise<boolean> => {
+  const sees = await seesRestricted(context, req)
+  return typeof sees === 'boolean' ? sees : seesThere(context, req, form, sees)
 }
 
 /** What a form says. A rule on who sees restricted answers can look at anything else. */

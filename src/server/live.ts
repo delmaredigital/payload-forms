@@ -1,6 +1,7 @@
-import type { Payload, PayloadRequest, Where } from 'payload'
+import type { CollectionSlug, Payload, PayloadRequest, Where } from 'payload'
 import type { PlacesNow } from './places.js'
 import { checksOf, misfits, missingTypes, outdated, type FormDefinition } from '../core/index.js'
+import { isCounted } from './counts.js'
 import { maxFileBytes } from './files.js'
 import { formMatches } from './access.js'
 import { isMongo } from './mongo.js'
@@ -66,18 +67,19 @@ export const followUpsOf = ({ followUps, automatic }: Pick<VersionDoc, 'followUp
 export function forVisitors(context: FormsContext, { form, latest }: NonNullable<FormLookup>, places?: PlacesNow): LiveForm {
   // Those that depend on a rule are left to the server, because the rule is nobody else's business.
   const checks = checksOf(followUpsOf(latest), context.options.followUps?.actions ?? [])
-  return { id: form.id, version: latest.number, definition: latest.definition, maxFileBytes: maxFileBytes(context), ...(Object.keys(checks).length > 0 && { checks }), ...(places && { places: { full: places.full, ...(latest.definition.places?.showLeft && { left: Object.fromEntries(places.left) }) } }) }
+  return { id: form.id, version: latest.number, definition: latest.definition, maxFileBytes: maxFileBytes(context), ...isCounted(context, form), ...(Object.keys(checks).length > 0 && { checks }), ...(places && { places: { full: places.full, ...(latest.definition.places?.showLeft && { left: Object.fromEntries(places.left) }) } }) }
 }
 
 /** An id from a URL, in the one form the database uses, or undefined when it can't be an id. */
-export function toId({ slugs }: FormsContext, payload: Payload, raw: unknown): number | string | undefined {
-  const type = payload.collections[slugs.forms]?.customIDType ?? payload.db.defaultIDType
+export const toId = ({ slugs }: FormsContext, payload: Payload, raw: unknown): number | string | undefined => toIdOf(slugs.forms, payload, raw)
+export function toIdOf(collection: CollectionSlug, payload: Payload, raw: unknown): number | string | undefined {
+  const type = payload.collections[collection]?.customIDType ?? payload.db.defaultIDType
   if (type === 'number') {
     const id = typeof raw === 'number' ? raw : typeof raw === 'string' && /^[1-9]\d{0,9}$/.test(raw) ? Number(raw) : NaN
     return Number.isSafeInteger(id) && id > 0 && id <= 2_147_483_647 ? id : undefined
   }
   if (typeof raw !== 'string' || !/^[\w-]{1,64}$/.test(raw)) return
-  if (payload.collections[slugs.forms]?.customIDType) return raw
+  if (payload.collections[collection]?.customIDType) return raw
   // These take an id in capitals too, and one form would count as several.
   if (isMongo(payload)) return /^[\da-f]{24}$/i.test(raw) ? raw.toLowerCase() : undefined
   return payload.db.name === 'postgres' ? raw.toLowerCase() : raw

@@ -25,6 +25,7 @@ export const a = (
   />
 )
 export const b = <><PayloadForm form={form} questionTypes={[seatRow]} components={{ seatRow: SeatRow }} /><FormLoader id={3} /></>
+export const uncounted = formsPlugin({ insights: false })
 export const plugin = formsPlugin({
   questionTypes: [seatRow], responses: { encrypt: true }, builder: '/forms/Builder#Builder', formURL: '/forms/:id', uploads: { maxBytes: 20_000_000 },
   submissions: { verify: async ({ token, sending }) => sending === 'response' || Boolean(token) },

@@ -4,18 +4,33 @@
 
 ### Added
 
+- Insights, next to Responses: how many people opened, started and sent a form, on which page they stop, and a summary of each question. It counts without cookies and stores only plain numbers per day. `insights: false` turns it off.
+  - This adds the collection `form-counts`, so Postgres needs a migration, and a new tab, so run `payload generate:importmap`.
+  - Only those who may read a form's responses see its insights, and numbers that would give away a restricted answer are left out.
+- Editors can describe a form, or paste an old one, and start from a draft written by a model you bring: `drafts.generate`. The plugin sends nothing anywhere by itself, and nothing is saved until the editor uses the draft.
 - Places: a form or a single choice closes when it's full. One response can take several places, and visitors can see how many are left.
 - A waiting list. Your team gives and cancels places under Responses, and each follow-up says whether it's for those who have a place, those who wait, or everyone.
+- Links that fill in answers, such as `/register?course=bread`, and hidden questions that only a link or your page answers. The builder writes the links.
+- `fill`, a prop of `PayloadForm` and `FormLoader`, for answers your page already knows.
+- Calculations: a question that adds up a price or points from earlier answers. Visitors see the result as they go, rules can use it, and the server works it out again.
 - Visitors can take back their answer to an optional question with one choice.
+- Stages of your own between “New” and “Done”, such as “Interview”, set per form. The inbox filters by them, moves several responses at once, and the CSV export has their names.
+- Responses can be assigned to someone on your team.
+- The buttons and messages of the form in German, Spanish, French, Italian, Dutch and Portuguese: `languages={{ de }}` on `FormsProvider`, from `@delmaredigital/payload-forms/languages/de`.
+- `submissions.save`, also for extensions, stores your own records together with a response: either all of it or nothing. It needs a database with transactions. On MongoDB that is a replica set, and `save` can run more than once for one response.
 - `fromFormBuilder` turns upload fields into file questions when you give it `payload` and `uploads` is on.
 - Preparations for MongoDB, with and without a replica set. It has not run on a MongoDB server yet.
-  - Payload's adapter leaves out some conditions, such as `{ 'tenant.name': { exists: false } }`. In rules on forms, the plugin looks these up itself. What can't be asked is met by nothing, and the log says so.
+  - Payload's adapter leaves out some conditions, such as `{ 'tenant.name': { exists: false } }`. In your rules, the plugin looks these up itself.
+
+### Security
+
+- Payload leaves out a condition it can't read, so a rule such as `{ tenant: { in: user.tenants } }` showed everything to someone whose `tenants` is missing. The same went for an operator that doesn't exist, and on SQL databases for what comes after some operators in one condition, such as `{ not_equals: 'a', equals: 'b' }`. In the rules of the plugin's collections, and in the `where` of `getLiveForm`, `getFormsInPage` and `deleteForms`, nothing meets such a condition now, or all of it counts. The log names what can't be read.
 
 ### Fixed
 
 - On a database without transactions, deleting a response no longer reports a failure when the response is gone and only its place could not be given back yet.
 
-## [0.0.1]
+## [0.0.1] - 2026-12-23
 
 ### Added
 
@@ -25,12 +40,6 @@
 - Follow-ups: emails, signed webhooks and new records, with retries and a log.
 - A responses inbox with search, status, notes, CSV export, automatic deletion and optional encryption.
 - File questions, with checked content and private storage, when `uploads` is on.
-- Preparations for MongoDB, with and without a replica set. It has not run on a MongoDB server yet.
-  - Payload's adapter leaves out some conditions, such as `{ 'tenant.name': { exists: false } }`. In rules on forms, the plugin looks these up itself. What can't be asked is met by nothing, and the log says so.
-
-### Fixed
-
-- On a database without transactions, deleting a response no longer reports a failure when the response is gone and only its place could not be given back yet.
 - Extensions: one package that adds question types, actions, automatic follow-ups, checks, and panels in the builder and the inbox.
   - What an extension adds is stored under its own name, such as `newsletter/subscribe`, so it can't change the site's forms or take over another extension's work.
   - `version` and `migrate` bring what an older version kept up to date when it is read.

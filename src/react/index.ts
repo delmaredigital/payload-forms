@@ -2,6 +2,6 @@ export { PayloadForm, type FormToShow, type PayloadFormProps, type FormStyle, ty
 export { FormLoader, FormsProvider, type FormLoaderProps, type FormsProviderProps } from './FormLoader.js'
 export type { VisitorExtension } from './extensions.js'
 export type { FieldProps, FormContext } from './fields.js'
-export { defaultTexts } from './texts.js'
+export { defaultTexts, type Languages } from './texts.js'
 export { fontStacks } from './look.js'
 export { formStyles } from './styles.js'

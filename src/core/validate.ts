@@ -1,8 +1,10 @@
+import { calculationProblems, CALCULATION } from './calculation.js'
 import { checkDesign, checkLook, isSafeUrl } from './design.js'
 import { OPERATORS } from './evaluate.js'
 import { extensionOf, isExtensionName } from './extensions.js'
 import { checkText, defaultQuestionTypes, isPlaces, LIMITS } from './questionTypes.js'
 import { placeLimits } from './places.js'
+import { canLink, isLinkName } from './prefill.js'
 import type { Choice, FormDefinition, Question, QuestionType, QuestionTypes } from './types.js'
 import { isId, isRecord, RESERVED_IDS } from './util.js'
 
@@ -40,6 +42,7 @@ export function validateDefinition(input: unknown, types: QuestionTypes = defaul
   // Questions seen so far: a rule may only look back.
   const earlier = new Map<string, { type: QuestionType; settings: Record<string, unknown>; restricted: boolean }>()
   const ids = new Set<string>()
+  const links = new Set<string>()
   const claim = (id: unknown, path: Path, what: string) => {
     if (!isId(id)) return report([...path, 'id'], `${what} has no valid id.`)
     if (RESERVED_IDS.has(id)) report([...path, 'id'], `The id "${id}" has a meaning of its own. Choose another one.`, id)
@@ -113,7 +116,7 @@ export function validateDefinition(input: unknown, types: QuestionTypes = defaul
       count++
       if (!isRecord(question)) return report(at, 'The question is not valid.')
       const { id } = question
-      known(question, ['id', 'type', 'label', 'help', 'required', 'width', 'showWhen', 'settings', 'restricted', 'extensions'] satisfies (keyof Question)[], at, id)
+      known(question, ['id', 'type', 'label', 'help', 'required', 'width', 'showWhen', 'settings', 'restricted', 'link', 'hidden', 'extensions'] satisfies (keyof Question)[], at, id)
       claim(id, at, 'A question')
       text(question.label, LIMITS.label, [...at, 'label'], 'The label', false, id)
       text(question.help, LIMITS.help, [...at, 'help'], 'The help text', true, id)
@@ -121,18 +124,29 @@ export function validateDefinition(input: unknown, types: QuestionTypes = defaul
       if (question.restricted !== undefined && typeof question.restricted !== 'boolean') report([...at, 'restricted'], 'Restricted must be on or off.', id)
       // How full a choice is shows on the form itself, so it would tell everyone what people answered.
       if (question.restricted === true && isRecord(question.settings) && Array.isArray(question.settings.choices) && question.settings.choices.some((choice) => isRecord(choice) && choice.places !== undefined)) report([...at, 'restricted'], 'A question that only some people may see can’t have choices that can be full.', id)
+      if (question.link !== undefined) {
+        const name = String(question.link).toLowerCase()
+        if (!isLinkName(question.link)) report([...at, 'link'], 'The name in the link starts with a letter and has only letters, numbers, - and _.', id)
+        else if (links.has(name)) report([...at, 'link'], `Another question uses the name “${question.link}” in links too.`, id)
+        links.add(name)
+      }
+      if (question.hidden !== undefined && typeof question.hidden !== 'boolean') report([...at, 'hidden'], 'Hidden must be on or off.', id)
+      const type = typeof question.type === 'string' ? types.get(question.type) : undefined
+      if (question.hidden === true && question.link === undefined && !type?.compute) report([...at, 'hidden'], 'A hidden question needs a name that a link can use, or it could never be answered.', id)
+      if (question.hidden === true && question.required === true) report([...at, 'required'], 'Visitors can’t answer a hidden question, so it can’t be required.', id)
       if (question.width !== undefined && question.width !== 'full' && question.width !== 'half') report([...at, 'width'], 'The width must be full or half.', id)
       rule(question.showWhen, [...at, 'showWhen'], id)
       // What is in it is for each extension to check. An extension may also be gone, and that must not stop anyone.
       if (question.extensions !== undefined && (!isRecord(question.extensions) || !Object.keys(question.extensions).every(isExtensionName))) report([...at, 'extensions'], 'What extensions keep on this question is not valid.', id)
       else if (JSON.stringify(question.extensions ?? {}).length > LIMITS.longText) report([...at, 'extensions'], 'Extensions keep too much on this question.', id)
 
-      const type = typeof question.type === 'string' ? types.get(question.type) : undefined
       if (!type) {
         const extension = extensionOf(String(question.type))
         return report([...at, 'type'], `There is no question type "${String(question.type)}".${extension ? ` It comes from the extension "${extension}".` : ''}`, id)
       }
-      if (type.kind !== 'none') answerable++
+      if (type.kind !== 'none' && !type.compute && question.hidden !== true) answerable++
+      if (type.compute && question.required === true) report([...at, 'required'], 'Visitors don’t answer this themselves, so it can’t be required.', id)
+      if (question.link !== undefined && !canLink(type)) report([...at, 'link'], 'A link can’t answer this kind of question.', id)
       const settings = question.settings ?? {}
       if (!isRecord(settings)) return report([...at, 'settings'], 'The settings are not valid.', id)
       const before = issues.length
@@ -142,11 +156,12 @@ export function validateDefinition(input: unknown, types: QuestionTypes = defaul
       }
       const problem = issues.length === before ? type.checkSettings?.(settings) : undefined
       if (problem) report([...at, 'settings'], `${problem}.`, id)
+      if (question.type === CALCULATION && !problem && issues.length === before) for (const message of calculationProblems(settings, question.restricted === true, earlier)) report([...at, 'settings', 'parts'], message, id)
       if (isId(id)) earlier.set(id, { type, settings, restricted: question.restricted === true })
     })
   })
   if (count > LIMITS.questions) report(['pages'], `A form can have up to ${LIMITS.questions} questions.`)
-  if (!answerable) report(['pages'], 'The form has no questions.')
+  if (!answerable) report(['pages'], count ? 'The form has no questions that visitors can answer.' : 'The form has no questions.')
 
   const { places } = input
   if (places === undefined) return issues

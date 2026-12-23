@@ -24,9 +24,10 @@ export const byOwner = (where: Where): Where => ({ and: Object.entries(where).ma
  * that moved to another team takes its history along.
  */
 export async function ofForm({ slugs }: FormsContext, req: PayloadRequest, where: Where, link = 'form'): Promise<Where> {
-  if (!isMongo(req.payload)) return rewrite(where, (key) => `${link}.${key}`)
+  const exact = await exactly(req, slugs.forms, where)
+  if (!isMongo(req.payload)) return rewrite(exact, (key) => `${link}.${key}`)
   // Payload's adapter for MongoDB can't be trusted with a relationship: see `exactly.ts`.
-  const { docs } = await req.payload.find({ collection: slugs.forms, where: await exactly(req, slugs.forms, where), select: {}, depth: 0, pagination: false, trash: true, overrideAccess: true, req })
+  const { docs } = await req.payload.find({ collection: slugs.forms, where: exact, select: {}, depth: 0, pagination: false, trash: true, overrideAccess: true, req })
   return { [link]: { in: docs.map((doc) => (doc as { id: number | string }).id) } }
 }
 
@@ -50,6 +51,14 @@ const like = (context: FormsContext, operation: 'read' | 'update' | 'delete', tu
   return wheres.length > 1 ? { and: wheres } : wheres[0] ?? true
 }
 export const likeForm = (context: FormsContext, operation: 'read' | 'update' | 'delete'): Access => like(context, operation, (req, where) => ofForm(context, req, byOwner(where)))
+/**
+ * Whether someone may read the responses to this form, also when there are none
+ * to ask about yet. A site's own rule for responses counts on top: see `insights.ts`.
+ */
+export async function mayReadLike(context: FormsContext, req: PayloadRequest, id: number | string): Promise<boolean> {
+  const allowed = await like(context, 'read', async (_, where) => byOwner(where))({ req })
+  return Boolean(allowed) && formMatches(context, req, id, typeof allowed === 'object' ? allowed : {})
+}
 /** Whether someone may delete all responses of this form. It asks the responses, because a site can have its own rule for them. */
 export async function mayDeleteResponses({ slugs }: FormsContext, req: PayloadRequest, id: number | string): Promise<boolean> {
   const allowed = await req.payload.collections[slugs.responses]!.config.access.delete({ req })
@@ -65,10 +74,17 @@ export async function mayDeleteResponses({ slugs }: FormsContext, req: PayloadRe
   }
   return true
 }
+/** Whether a user may see a document of another collection. Its rule is the site's own. */
+export async function maySee(req: PayloadRequest, collection: CollectionSlug, id: number | string): Promise<boolean> {
+  const allowed = await req.payload.collections[collection]!.config.access.read({ req, id })
+  if (!allowed) return false
+  const { totalDocs } = await req.payload.count({ collection, where: { and: [{ id: { equals: id } }, ...(typeof allowed === 'object' ? [await exactly(req, collection, allowed)] : [])] }, req, overrideAccess: true })
+  return totalDocs > 0
+}
 /** The history of a form, for those who may read the form. */
 export const readHistory = (context: FormsContext): Access => like(context, 'read', (req, where) => ofForm(context, req, where, 'parent'))
 
-/** The rules of a finished collection, `overrides` included. On MongoDB, Payload would drop a part of some. */
+/** The rules of a finished collection, `overrides` included. Payload would leave out a part of some: see `exactly.ts`. */
 export const exactRules = (collection: CollectionConfig): CollectionConfig => ({
   ...collection,
   access: Object.fromEntries(Object.entries(collection.access ?? {}).map(([operation, rule]) => [operation, operation === 'admin' ? rule : async (args: Parameters<Access>[0]) => {

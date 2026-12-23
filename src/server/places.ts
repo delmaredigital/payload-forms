@@ -2,10 +2,11 @@ import { randomInt } from 'node:crypto'
 import { deflateRawSync, inflateRawSync } from 'node:zlib'
 import type { CollectionConfig, Payload, PayloadRequest } from 'payload'
 import { countPlaces, LIMITS, placeLimits, placesFor, placesLeft, tooFullFor, type Answers, type PlacesTaken } from '../core/index.js'
-import { isRecord } from '../core/util.js'
+import { isRecord, stableStringify } from '../core/util.js'
 import { decrypt, encrypt, isEncrypted } from './encrypt.js'
 import { idField } from './ids.js'
-import { latestVersion, type VersionDoc } from './live.js'
+import { latestVersion, toId, type VersionDoc } from './live.js'
+import { safeMessage } from './log.js'
 import { alone, isMongo } from './mongo.js'
 import type { FormsContext } from './options.js'
 import { settleStarted } from './responses.js'
@@ -26,7 +27,10 @@ interface Entry extends PlacesTaken {
   at: number
   /** The attempt that gave this place, when someone from the team did. Only that attempt may take it back. */
   turn?: string
+  /** Its entry on the waiting list, for when that attempt comes to nothing. */
+  waited?: Waiting
 }
+type Waiting = Entry & { for: string[] }
 interface Ledger {
   /** The published version it was counted for. After another one, all responses have to be counted again: it may not have had limits. */
   version: string
@@ -34,7 +38,7 @@ interface Ledger {
   counted: number
   taken: Record<string, Entry>
   /** Whoever waits, and what was too full for them. They take no place. */
-  waiting: Record<string, Entry & { for: string[] }>
+  waiting: Record<string, Waiting>
 }
 interface Register { revision: number; ledger: Ledger }
 
@@ -47,7 +51,10 @@ export interface Full { full: string[]; left: ReadonlyMap<string, number>; never
 const MINUTE = 60_000
 /** Longer than any request takes. Younger entries may belong to a response that isn't stored for others to see yet. */
 const SETTLED = 10 * MINUTE
-const TRIES = 40
+/** How long someone who wants a place tries, while others want one at the same moment. */
+export const PATIENCE = 20_000
+/** Of different length each time, so that the same two don't meet again. */
+export const pause = (attempt: number) => new Promise((done) => setTimeout(done, randomInt(5, 15 + Math.min(attempt, 40) * 5)))
 
 const empty = (): Ledger => ({ version: '', counted: 0, taken: {}, waiting: {} })
 /** Nobody but the plugin itself gets to see or change a register. */
@@ -96,17 +103,21 @@ export const deleteRegister = async ({ slugs }: FormsContext, payload: Payload, 
   await payload.db.deleteMany({ collection: slugs.places, where: { id: { equals: String(form) } }, ...(req && { req }) })
 }
 
-/** Runs `decide` until its change to the register is the one that counts. Without a change, nothing is written. */
-async function decideOnce<Result>(context: FormsContext, payload: Payload, form: Id, req: PayloadRequest | undefined, decide: (register: Register) => Promise<{ ledger?: Ledger; result: Result }>): Promise<Result> {
-  for (let attempt = 0; attempt < TRIES; attempt++) {
+/**
+ * Runs `decide` until its change to the register is the one that counts. Without a change, nothing is written.
+ * With `once`, it goes on even if someone was faster: whoever only looks must never keep others from getting a place.
+ */
+async function decideOnce<Result>(context: FormsContext, payload: Payload, form: Id, req: PayloadRequest | undefined, decide: (register: Register) => Promise<{ ledger?: Ledger; result: Result }>, { once = false } = {}): Promise<Result> {
+  const until = Date.now() + PATIENCE
+  for (let attempt = 0; attempt === 0 || Date.now() < until; attempt++) {
     const register = await read(context, payload, form, req)
     if (!register) throw new Error('The register of this form is missing.')
     const { ledger, result } = await decide(register)
     if (!ledger) return result
     const { revision } = register
-    if (await updateIf(payload, context.slugs.places, { and: [{ id: { equals: String(form) } }, { revision: { equals: revision } }] }, { revision: revision + 1, ledger: pack(context, payload, ledger) }, req)) return result
-    // Someone was faster. A short pause of different length each time keeps the same two from meeting again.
-    await new Promise((done) => setTimeout(done, randomInt(5, 15 + attempt * 5)))
+    if (await updateIf(payload, context.slugs.places, { and: [{ id: { equals: String(form) } }, { revision: { equals: revision } }] }, { revision: revision + 1, ledger: pack(context, payload, ledger) }, req) || once) return result
+    // Someone was faster.
+    await pause(attempt)
   }
   throw new Error('Too many people want a place in this form at the same moment.')
 }
@@ -122,21 +133,24 @@ async function countStored(context: FormsContext, payload: Payload, form: Id, la
   if (!changed && before.counted > published + SETTLED) return
   const now = Date.now()
   const { docs } = await payload.find({
-    collection: context.slugs.responses, pagination: false, ...full, req, select: { answers: true, restricted: true, createdAt: true } as never,
+    collection: context.slugs.responses, pagination: false, trash: true, ...full, req, select: { answers: true, restricted: true, createdAt: true } as never,
     where: { and: [
       { form: { equals: form } }, { or: [{ state: { exists: false } }, { state: { equals: 'accepted' } }] }, { or: [{ booking: { exists: false } }, { booking: { equals: 'confirmed' } }] },
       ...(changed ? [] : [{ createdAt: { greater_than: new Date(published - SETTLED).toISOString() } }]),
     ] },
   })
   const taken = { ...before.taken }
+  // Writing without need would make everyone who wants a place look again.
+  let news = changed || now > published + SETTLED
   for (const response of docs as unknown as (Answered & { id: Id; createdAt: string })[]) {
     const { id, createdAt } = response
     if (before.waiting[id]) continue
     const { amount, picks } = placesFor(latest.definition, readable(response), context.types)
     const known = taken[id]
+    if (!known || stableStringify(known.picks) !== stableStringify(picks)) news = true
     taken[id] = known ? { ...known, picks } : { amount, picks, at: Date.parse(createdAt) }
   }
-  return { ...before, version: String(latest.id), counted: now, taken }
+  return news ? { ...before, version: String(latest.id), counted: now, taken } : undefined
 }
 interface Answered { answers: unknown; restricted?: string[] | null }
 /** Without what only some people may see: how full a choice is would tell everyone about it. */
@@ -148,7 +162,7 @@ async function dropGone(context: FormsContext, payload: Payload, form: Id, befor
   const old = (entry: Entry) => entry.at < Date.now() - SETTLED
   if (![...Object.values(before.taken), ...Object.values(before.waiting)].some(old)) return
   const { docs } = await payload.find({
-    collection: context.slugs.responses, pagination: false, ...full, req, select: { state: true, booking: true } as never,
+    collection: context.slugs.responses, pagination: false, trash: true, ...full, req, select: { state: true, booking: true } as never,
     where: { and: [{ form: { equals: form } }, { or: [{ state: { exists: false } }, { state: { not_equals: 'cancelled' } }] }] },
   })
   const there = new Map((docs as unknown as { id: Id; state?: string | null; booking?: Booking | null }[]).map((doc) => [String(doc.id), doc]))
@@ -157,9 +171,14 @@ async function dropGone(context: FormsContext, payload: Payload, form: Id, befor
     const response = there.get(id)
     return !old(entry) || (response && (response.state || (response.booking ?? 'confirmed') === as))
   }))
-  const [taken, waiting] = [keep(before.taken, 'confirmed'), keep(before.waiting, 'waiting')]
-  const count = (ledger: Pick<Ledger, 'taken' | 'waiting'>) => Object.keys(ledger.taken).length + Object.keys(ledger.waiting).length
-  return count({ taken, waiting }) < count(before) ? { ...before, taken, waiting } : undefined
+  // A server that stopped while it gave someone a place leaves them with one, though their response still says that they wait.
+  const back = Object.fromEntries(Object.entries(before.taken).flatMap(([id, entry]) => {
+    const response = there.get(id)
+    return old(entry) && entry.waited && response && !response.state && response.booking === 'waiting' ? [[id, entry.waited] as const] : []
+  }))
+  const [taken, waiting] = [keep(before.taken, 'confirmed'), { ...back, ...keep(before.waiting, 'waiting') }]
+  const gone = (from: object, to: object) => Object.keys(from).length !== Object.keys(to).length
+  return gone(before.taken, taken) || gone(before.waiting, waiting) ? { ...before, taken, waiting } : undefined
 }
 
 /** What someone who comes now can't have: what is full, and what others already wait for. */
@@ -214,13 +233,15 @@ export async function takePlaces(context: FormsContext, payload: Payload, { form
 export const placeFrom = async (context: FormsContext, payload: Payload, { form, id }: { form: Id; id: Id }, req?: PayloadRequest): Promise<{ turn?: string }> =>
   ({ turn: (await read(context, payload, form, req))?.ledger.taken[id]?.turn })
 
-/** Takes a response off the register, with its places. With `only`, a place from another attempt stays. */
-export async function givePlacesBack(context: FormsContext, payload: Payload, { form, id, only }: { form: Id; id: Id; only?: { turn?: string } }, req?: PayloadRequest): Promise<void> {
+/** Takes a response off the register, with its places. With `only`, a place from another attempt stays. With `wait`, it goes back to the waiting list if it came from there. */
+export async function givePlacesBack(context: FormsContext, payload: Payload, { form, id, only, wait }: { form: Id; id: Id; only?: { turn?: string }; wait?: boolean }, req?: PayloadRequest): Promise<void> {
   if (!(await read(context, payload, form, req))) return
   await decideOnce(context, payload, form, req, async ({ ledger }) => {
     const { [id]: found, ...others } = ledger.taken
     const taken = only && found && found.turn !== only.turn ? ledger.taken : others
-    const { [id]: _waiting, ...waiting } = ledger.waiting
+    const { [id]: before, ...rest } = ledger.waiting
+    const again = wait ? before ?? (taken === others ? found?.waited : undefined) : undefined
+    const waiting = again ? { ...rest, [id]: again } : rest
     // Written also when it wasn't there: someone may be counting stored responses right now, with this one among them.
     return { ledger: { ...ledger, taken, waiting }, result: undefined }
   })
@@ -243,7 +264,7 @@ export async function grantPlaces(context: FormsContext, payload: Payload, { for
     // The team decides who is next, so others who wait don't count.
     const short = had ? [] : tooFullFor(wanted, placesLeft(placeLimits(latest.definition), countPlaces(Object.values(ledger.taken))))
     if (short.length && !over) return { result: { ok: false } }
-    return { ledger: { ...ledger, waiting, taken: { ...ledger.taken, [id]: { amount: wanted.amount, picks: wanted.picks, at: Date.now(), turn } } }, result: { ok: true } }
+    return { ledger: { ...ledger, waiting, taken: { ...ledger.taken, [id]: { amount: wanted.amount, picks: wanted.picks, at: Date.now(), turn, ...((waited ?? had?.waited) && { waited: waited ?? had?.waited }) } } }, result: { ok: true } }
   })
 }
 
@@ -266,10 +287,32 @@ export async function placesNow(context: FormsContext, payload: Payload, form: I
       ledger = await dropGone(context, payload, form, ledger) ?? ledger
     }
     return { ...(ledger !== before && { ledger }), result: ledger }
-  })
+  }, { once: true })
   const taken = countPlaces(Object.values(ledger.taken))
   const { left } = shortFor(latest, ledger, { amount: 1, picks: [] })
   return { limits, taken, left, waiting: Object.keys(ledger.waiting).length, full: [...left].flatMap(([pool, count]) => (count ? [] : [pool])) }
+}
+
+const TIDY = 50
+/**
+ * Removes what a crash left behind in the registers. A form that is full looks after itself, but the team
+ * should see the right numbers for the others too. Sites with many such forms get to all of them in turns.
+ */
+export async function tidyRegisters(context: FormsContext, payload: Payload): Promise<void> {
+  const { totalDocs } = await payload.count({ collection: context.slugs.places, overrideAccess: true })
+  // Not by the clock: a task that runs every hour would always see the same ones.
+  const page = 1 + Math.floor(Math.random() * Math.ceil(totalDocs / TIDY))
+  const { docs } = await payload.find({ collection: context.slugs.places, limit: TIDY, page, sort: 'id', select: {}, ...full })
+  for (const { id } of docs as { id: string }[]) {
+    try {
+      await decideOnce(context, payload, id, undefined, async ({ ledger: before }) => {
+        const ledger = await dropGone(context, payload, toId(context, payload, id)!, before)
+        return { ...(ledger && { ledger }), result: undefined }
+      }, { once: true })
+    } catch (error) {
+      payload.logger.error({ msg: `[payload-forms] could not tidy the places of form ${id}: ${safeMessage(error)}` })
+    }
+  }
 }
 
 const nobody = () => false
