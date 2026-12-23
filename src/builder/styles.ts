@@ -217,7 +217,7 @@ a.pfb-button{display:inline-flex;align-items:center;text-decoration:none;color:i
 .pfb-answers div{padding:10px 0;border-bottom:1px solid var(--line)}
 .pfb-answers dt{color:var(--mut)}.pfb-answers dd{margin:2px 0 0;white-space:pre-wrap;overflow-wrap:anywhere}
 .pfb-pages{display:flex;align-items:center;justify-content:center;gap:16px;padding:18px}
-.pfb-empty{padding:72px 24px;text-align:center}.pfb-empty p{margin-top:6px;color:var(--mut)}
+.pfb-empty{padding:72px 24px;text-align:center}.pfb-empty h2{line-height:1.25;text-wrap:balance}.pfb-empty p{margin-top:6px;color:var(--mut)}
 .pfb-insights{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px;align-items:start;padding:24px;border-top:1px solid var(--line)}
 .pfb-insights>*{min-width:0}.pfb-insights__wide{grid-column:1/-1}.pfb-insights__head{margin-top:12px}
 .pfb-insights h2{font-size:16px;line-height:1.4;font-weight:600;color:var(--strong)}
