@@ -842,6 +842,7 @@ export const es: Dictionary = {
     'This form has responses. Delete them first, or stop accepting responses instead.': 'Este formulario tiene envíos. Elimínelos primero o deje de aceptar envíos.',
     'Someone else changed this form in the meantime.': 'Otra persona ha cambiado este formulario mientras tanto.',
     'Someone else changed this response in the meantime. Try again.': 'Otra persona ha cambiado este envío mientras tanto. Inténtelo de nuevo.',
+    'Someone else is getting a place in this form right now. Try again.': 'Otra persona está obteniendo una plaza en este formulario en este momento. Inténtelo de nuevo.',
     'There is nobody like that to assign it to.': 'Esa persona no existe o usted no tiene acceso a ella.',
     'It’s full.': 'Está completo.',
     'Not everything that belongs to this could be deleted. Try again, or ask your developer to look at the server’s log.': 'No se pudo eliminar todo lo relacionado. Inténtelo de nuevo o pida a su equipo de desarrollo que consulte el registro del servidor.',
