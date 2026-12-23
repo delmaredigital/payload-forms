@@ -55,7 +55,7 @@ export function CalculationPanel({ question }: { question: Question }) {
           </fieldset>
         )
       })}
-      {free && parts.length < MAX_PARTS && <button type="button" className="pfb-link" onClick={() => set({ parts: [...parts, { question: free.id }] })}>{parts.length ? 'Add another question' : 'Choose a question'}</button>}
+      {free && parts.length < MAX_PARTS && <button type="button" className="pfb-link" onClick={() => set({ parts: [...parts, { question: free.id }] })}>{parts.length ? 'Add another question' : 'Choose what to add up'}</button>}
       <NumberRow label="Start with" step="any" placeholder="0" value={settings.start} onChange={(start) => set({ start }, 'start')} hint="A fixed amount that’s always added." />
       <div className="pfb-pair">
         <SelectRow label="Shown as" value={settings.currency ?? ''} options={[{ value: '', label: 'A number' }, ...[...new Set([...CURRENCIES, ...(settings.currency ? [settings.currency] : [])])].map((code) => ({ value: code, label: code }))]} onChange={(currency) => set({ currency: currency || undefined, ...(currency && { unit: undefined }) })} />
