@@ -50,6 +50,17 @@ export const defaultTexts: Record<string, string> = {
   formUpdated: 'This form was updated while you had it open. Check your answers, then send again.',
 }
 
+/** Texts by language, such as `{ de }` from `@delmaredigital/payload-forms/languages/de`. */
+export type Languages = Readonly<Record<string, Readonly<Record<string, string>>>>
+/** The texts for a language. `de-AT` also finds `de`, and nothing of another language. */
+export function textsFor(languages: Languages | undefined, locale: string | undefined): Readonly<Record<string, string>> | undefined {
+  if (!languages || !locale) return
+  const same = (code: string) => Object.keys(languages).find((key) => key.toLowerCase().replace('_', '-') === code)
+  const wanted = locale.toLowerCase().replace('_', '-')
+  const found = same(wanted) ?? same(wanted.split('-')[0]!)
+  return found === undefined ? undefined : languages[found]
+}
+
 export type Texts = (key: string, values?: Record<string, string | number>) => string
 export const createTexts = (custom: Record<string, string> = {}): Texts => (key, values = {}) =>
   (custom[key] ?? defaultTexts[key] ?? key).replace(/\{(\w+)\}/g, (match, name: string) => String(values[name] ?? match))

@@ -12,6 +12,7 @@
 - Visitors can take back their answer to an optional question with one choice.
 - Stages of your own between “New” and “Done”, such as “Interview”, set per form. The inbox filters by them, moves several responses at once, and the CSV export has their names.
 - Responses can be assigned to someone on your team.
+- The buttons and messages of the form in German, Spanish, French, Italian, Dutch and Portuguese: `languages={{ de }}` on `FormsProvider`, from `@delmaredigital/payload-forms/languages/de`.
 - `submissions.save`, also for extensions, stores your own records together with a response: either all of it or nothing. It needs a database with transactions.
 
 ## [0.0.1] - 2026-12-23

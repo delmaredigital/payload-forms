@@ -33,6 +33,10 @@
       "types": "./dist/templates/index.d.ts",
       "default": "./dist/templates/index.js"
     },
+    "./languages/*": {
+      "types": "./dist/languages/*.d.ts",
+      "default": "./dist/languages/*.js"
+    },
     "./styles.css": "./dist/styles.css"
   },
   "files": [

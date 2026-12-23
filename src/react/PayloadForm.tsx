@@ -5,11 +5,11 @@ import {
   answersFrom, checkAnswers, computedIn, createQuestionTypes, evaluateForm, fileEnding, FORM_POOL, getSteps, givenIn, missingTypes, placesFor, resolveText, withoutHidden,
   type AnswerCheck, type AnswerError, type Answers, type Evaluation, type FormDefinition, type Given, type QuestionType,
 } from '../core/index.js'
-import { SiteExtensions, withVisitorExtensions, type VisitorExtension } from './extensions.js'
+import { SiteExtensions, SiteLanguages, withVisitorExtensions, type VisitorExtension } from './extensions.js'
 import type { FieldProps, FormContext } from './fields.js'
 import type { UploadFile } from './FileField.js'
 import { DoneAction, Frame, Screen, StepView } from './stage.js'
-import { createTexts } from './texts.js'
+import { createTexts, textsFor, type Languages } from './texts.js'
 
 export interface FormToShow {
   id: string | number
@@ -30,7 +30,9 @@ export interface PayloadFormProps {
   /** The language to show, such as `de`. */
   locale?: string
   fallbackLocale?: string
-  /** Your own words or translations, by the keys of `defaultTexts`. */
+  /** The words of the form itself in more languages, such as `{ de }`. Better given once, to a `FormsProvider` around your site. */
+  languages?: Languages
+  /** Your own words, by the keys of `defaultTexts`. They count more than `languages`. */
   messages?: Record<string, string>
   /** The visitor's part of the extensions you gave the plugin. Better given once, to a `FormsProvider` around your site. */
   extensions?: readonly VisitorExtension[]
@@ -112,9 +114,12 @@ async function sendFile(url: string, version: number, file: File, question: stri
 type Place = 'welcome' | 'closed' | 'full' | 'done' | 'waiting' | number
 
 /** A published form, ready to fill in. */
-export function PayloadForm({ extensions, ...props }: PayloadFormProps) {
-  const { form, serverURL = '', path = '/api/forms', questionTypes, components, answerChecks, fonts, messages } = props
+export function PayloadForm({ extensions, languages: own, ...props }: PayloadFormProps) {
+  const { form, serverURL = '', path = '/api/forms', questionTypes, components, answerChecks, fonts, locale } = props
   const site = useContext(SiteExtensions)
+  const siteLanguages = useContext(SiteLanguages)
+  const languages = own ?? siteLanguages
+  const messages = useMemo(() => ({ ...textsFor(languages, locale), ...props.messages }), [languages, locale, props.messages])
   const added = useMemo(
     () => withVisitorExtensions([...site.filter(({ name }) => !extensions?.some((own) => own.name === name)), ...(extensions ?? [])], { questionTypes, components, answerChecks, fonts, messages }),
     [site, extensions, questionTypes, components, answerChecks, fonts, messages],
@@ -126,7 +131,7 @@ export function PayloadForm({ extensions, ...props }: PayloadFormProps) {
   return <LiveForm key={`${serverURL}${path}/${form.id}`} {...props} {...added} />
 }
 
-function LiveForm(props: Omit<PayloadFormProps, 'extensions'>) {
+function LiveForm(props: Omit<PayloadFormProps, 'extensions' | 'languages'>) {
   const {
     form, locale, fallbackLocale, messages, questionTypes, components, answerChecks, fonts, serverURL = '', path = '/api/forms',
     getToken, onSent, fullPage, remember = true, styles, className, style, send, isTest, upload, onChange, fill,
