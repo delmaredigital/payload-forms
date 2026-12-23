@@ -71,7 +71,7 @@ describe('the insights of a form', () => {
   it('adds up each question in the newest words', async () => {
     show()
     expect(await rows('Meal')).toEqual(['Hot soup20 · 25%', 'Stew59 · 74%', 'Fish (removed)1 · 1%'])
-    expect(await rows('Full name')).toEqual(['Answered60 · 75%', 'Left empty or not asked20 · 25%'])
+    expect(await rows('Full name')).toEqual(['Answered60 of 80 · 75%'])
     expect(await rows('How was it?')).toEqual(['10 · 0%', '20 · 0%', '310 · 25%', '40 · 0%', '530 · 75%'])
     expect((await card('How was it?')).getByText('4.25 of 5')).toBeTruthy()
     expect(await rows('Age')).toEqual(['0 to 19911 · 92%', '1,000 to 1,1991 · 8%'])

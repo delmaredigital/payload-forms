@@ -16,8 +16,9 @@ import type { QuestionSummary } from '../server/summary.js'
 type Id = number | string
 
 const PERIODS = [{ value: '7', label: '7 days' }, { value: '30', label: '30 days' }, { value: '90', label: '90 days' }, { value: '365', label: '12 months' }]
-/** More choices than this are sorted, and the rest is behind a button. */
-const MANY = 10
+/** More choices than this are sorted, and only the top ones show at first. */
+const MANY = 12
+const TOP = 10
 const number = (value: number) => value.toLocaleString(undefined, { maximumFractionDigits: 2 })
 const count = (value: number, one: string, more = `${one}s`) => `${number(value)} ${value === 1 ? one : more}`
 // The days are those of the server, so nobody's time zone may move them.
@@ -107,7 +108,7 @@ function Bars({ bars, longest }: { bars: readonly Bar[]; /** Bars are as long as
               <span className="pfb-bars__label">{label}</span>
               <span className="pfb-bars__count">{text ?? <><strong>{number(count)}</strong>{of !== undefined && of >= count && of > 0 && ` · ${percent(count, of)}`}</>}</span>
             </div>
-            <span aria-hidden="true" className="pfb-bars__track"><span style={{ width: `${whole ? Math.min(100, (count / whole) * 100) : 0}%` }} /></span>
+            {whole > 0 && <span aria-hidden="true" className="pfb-bars__track"><span style={{ width: `${Math.min(100, (count / whole) * 100)}%` }} /></span>}
             {note && <span className="pfb-bars__note">{note}</span>}
           </li>
         )
@@ -115,6 +116,8 @@ function Bars({ bars, longest }: { bars: readonly Bar[]; /** Bars are as long as
     </ul>
   )
 }
+
+const Part = ({ count, of }: { count: number; of: number }) => <><strong>{number(count)}</strong> of {number(of)} · {percent(count, of)}</>
 
 function Card({ title, level: Title = 'h2', hint, children }: { title: string; level?: 'h2' | 'h3'; hint?: ReactNode; children?: ReactNode }) {
   const id = useId()
@@ -131,7 +134,7 @@ function Visits({ visits: { from, opened, started, sent, deleted, before }, from
   return (
     <Card title="Visits" hint="Out of everyone who opened the form.">
       <Bars longest={Math.max(opened, started, sent)} bars={[{ key: 'opened', label: 'Opened', count: opened }, { key: 'started', label: 'Started', count: started, of: opened }, { key: 'sent', label: 'Sent', count: sent, of: opened }]} />
-      {notes.map((note) => <p key={note} className="pfb-hint">{note}</p>)}
+      {notes.map((note) => <p key={note} className="pfb-insight__note">{note}</p>)}
     </Card>
   )
 }
@@ -148,11 +151,11 @@ function Pages({ pages: { since, list }, withheld, definition }: Insights & { de
         if (withheld.pages.includes(id)) return { key: id, label, count: 0, text: 'Restricted', note: 'Who gets here depends on a restricted answer.' }
         return {
           key: id, label, count: stopped, of: reached,
-          text: reached ? <><strong>{number(stopped)}</strong> of {number(reached)} · {percent(stopped, reached)}</> : 'Nobody got here',
+          text: reached ? <Part count={stopped} of={reached} /> : 'Nobody got here',
           note: [stopped > 0 && stopped === worst && list.length > 1 && 'Most people stop here.', sometimes && 'Only shown for some answers.'].filter(Boolean).join(' ') || undefined,
         }
       })} />
-      {since && <p className="pfb-hint">The form got other pages on {date(since)}. Only visits since then are counted here.</p>}
+      {since && <p className="pfb-insight__note">The form got other pages on {date(since)}. Only visits since then are counted here.</p>}
     </Card>
   )
 }
@@ -160,7 +163,7 @@ function Pages({ pages: { since, list }, withheld, definition }: Insights & { de
 function Answers({ answers: { total, read, unreadable, questions }, withheld, versions, types }: Insights & { versions: readonly Version[]; types: QuestionTypes }) {
   const all = useMemo(() => questionsOf(versions, types), [versions, types])
   const found = new Map(questions.map((question) => [question.id, question]))
-  if (!total) return <div className="pfb-insights__wide pfb-empty"><h2>No answers in this time</h2><p>Choose a longer period to see what people answered.</p></div>
+  if (!total) return <div className="pfb-insights__wide pfb-empty"><h2>No answers in this time</h2><p>They show up here as soon as someone sends the form.</p></div>
   return (
     <>
       <div className="pfb-insights__wide pfb-insights__head">
@@ -172,7 +175,7 @@ function Answers({ answers: { total, read, unreadable, questions }, withheld, ve
         // Nobody misses what was taken out of the form long ago.
         if (removed && !summary?.answered) return null
         const title = `${labelOf(question)}${removed ? ' (removed)' : ''}`
-        if (withheld.questions.includes(question.id)) return <Card key={question.id} level="h3" title={title} hint={question.restricted ? 'Restricted. You can’t see what people answered.' : 'Restricted. This would tell something about a restricted answer.'} />
+        if (withheld.questions.includes(question.id)) return <Card key={question.id} level="h3" title={title} hint={question.restricted ? 'Restricted. You can’t see what people answered.' : 'Restricted. The numbers would give away something about a restricted answer.'} />
         if (!summary?.asked) return <Card key={question.id} level="h3" title={title} hint="No responses to this question yet." />
         return <Answer key={question.id} title={title} question={question} summary={summary} versions={versions} types={types} />
       })}
@@ -184,9 +187,10 @@ function Answer({ title, question, summary: { asked, answered, picks, numbers, d
   const type = ops.typesFor(versions[0]!.definition, types).get(question.type)
   const text = (value: unknown) => formatAnswer(type, value, question.settings)
   const several = type?.kind === 'choices' ? ' People could pick several.' : ''
+  // Nothing to add up. What people wrote is under Responses.
+  if (!picks && !numbers && !dates) return <Card level="h3" title={title}><Bars bars={[{ key: 'answered', label: 'Answered', count: answered, of: asked, text: <Part count={answered} of={asked} /> }]} /></Card>
   return (
     <Card level="h3" title={title} hint={`${number(answered)} of ${number(asked)} answered.${several}`}>
-      {!picks && !numbers && !dates && <Bars bars={[{ key: 'answered', label: 'Answered', count: answered, of: asked }, { key: 'empty', label: 'Left empty or not asked', count: asked - answered, of: asked }]} />}
       {picks && answered > 0 && <Choices bars={type?.kind === 'boolean' ? booleanBars(picks, answered) : choiceBars(question, picks, answered, versions, (value) => text(type?.kind === 'choices' ? [value] : value))} />}
       {numbers && <Numbers numbers={numbers} answered={answered} question={question} name={(value) => (question.type === 'number' || question.type === 'rating' ? number(value) : text(value))} />}
       {dates && <Facts facts={[['Earliest', question.type === 'date' ? date(dates.first) : text(dates.first)], ['Latest', question.type === 'date' ? date(dates.last) : text(dates.last)]]} />}
@@ -220,8 +224,8 @@ function Choices({ bars }: { bars: readonly Bar[] }) {
   const sorted = [...bars].sort((a, b) => b.count - a.count)
   return (
     <>
-      <Bars bars={all ? sorted : sorted.slice(0, MANY)} />
-      <button type="button" className="pfb-link" aria-expanded={all} onClick={() => setAll(!all)}>{all ? `Show only the top ${MANY}` : `Show all ${bars.length}`}</button>
+      <Bars bars={all ? sorted : sorted.slice(0, TOP)} />
+      <button type="button" className="pfb-link" aria-expanded={all} onClick={() => setAll(!all)}>{all ? `Show only the top ${TOP}` : `Show all ${bars.length}`}</button>
     </>
   )
 }
