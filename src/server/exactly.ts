@@ -1,16 +1,20 @@
 import { buildVersionCollectionFields, getLocalizedPaths, type CollectionSlug, type Payload, type PayloadRequest, type Where } from 'payload'
+import { validOperatorSet } from 'payload/shared'
 import { isRecord } from '../core/util.js'
 import { safeMessage } from './log.js'
 import { isMongo } from './mongo.js'
 
 /*
- * Payload's adapter for MongoDB leaves out conditions it can't express, such as
- * `{ 'tenant.name': { exists: false } }`: `exists` through a relationship. What
- * is left of a rule is then met by more than it should be, or by everything.
+ * Payload leaves out conditions it can't read, such as an operator it doesn't
+ * know or `{ tenant: { in: undefined } }`. What is left of a rule is then met by
+ * more than it should be, or by everything. What it would leave out is met by
+ * nothing here. There is no "not" around other conditions, so that never lets
+ * anyone see more.
  *
- * So a relationship is followed here, one after the other, and the adapter is
- * asked what it makes of the rest. What it would leave out is met by nothing.
- * There is no "not" around other conditions, so that never lets anyone see more.
+ * Its adapter for MongoDB leaves out more, such as `exists` through a
+ * relationship: `{ 'tenant.name': { exists: false } }`. So there, a relationship
+ * is followed here, one after the other, and the adapter is asked what it makes
+ * of the rest.
  */
 
 const NOTHING: Where = { id: { in: [] } }
@@ -21,7 +25,6 @@ type Build = (args: { payload: Payload; locale?: string; where: Where }) => Prom
 
 /** The same condition on a collection, or on Payload's history of it, in a way that the database gets all of it. */
 export async function exactly(asked: Asked, collection: CollectionSlug, where: Where, history = false): Promise<Where> {
-  if (!isMongo(asked.payload)) return where
   const parts: Where[] = []
   // One after the other: MongoDB doesn't support more at once in a transaction.
   for (const [key, condition] of Object.entries(where)) {
@@ -37,18 +40,32 @@ export async function exactly(asked: Asked, collection: CollectionSlug, where: W
 async function one(asked: Asked, collection: CollectionSlug, key: string, condition: unknown, history: boolean): Promise<Where> {
   const { payload } = asked
   try {
-    if (!isRecord(condition) || !Object.keys(condition).length) throw new Error('it has no operator')
+    assertReadable(condition)
+    // One operator each: the SQL databases stop after some, such as `not_equals`, and leave out those that come after it.
+    const single = Object.entries(condition).map(([operator, value]) => ({ [key]: { [operator]: value } }) as Where)
+    const each = single.length > 1 ? { and: single } : single[0]!
+    if (!isMongo(payload)) return each
     const through = follow(asked, collection, key.replaceAll('__', '.'), history)
     if (!through) {
-      for (const [operator, value] of Object.entries(condition)) await keeps(asked, collection, { [key]: { [operator]: value } } as Where, history)
-      return { [key]: condition } as Where
+      for (const where of single) await keeps(asked, collection, where, history)
+      return each
     }
     // Everything at once, so that one document has to meet all of it.
     const { docs } = await payload.db.find<{ id: number | string }>({ collection: through.to, where: await exactly(asked, through.to, { [through.rest]: condition } as Where), limit: 0, pagination: false, ...('context' in asked && { req: asked }) })
     return { [through.link]: { in: docs.map(({ id }) => id) } }
   } catch (error) {
-    payload.logger.error({ msg: `[payload-forms] a condition on "${key}" of "${collection}" counts as not met, because MongoDB can’t be asked about it: ${safeMessage(error)}` })
+    payload.logger.error({ msg: `[payload-forms] a condition on "${key}" of "${collection}" counts as not met, because the database can’t be asked about it: ${safeMessage(error)}` })
     return NOTHING
+  }
+}
+
+const LISTS = ['in', 'not_in', 'all']
+/** Throws when every database would leave a part of it out. */
+function assertReadable(condition: unknown): asserts condition is Record<string, unknown> {
+  if (!isRecord(condition) || !Object.keys(condition).length) throw new Error('it has no operator')
+  for (const [operator, value] of Object.entries(condition)) {
+    if (!validOperatorSet.has(operator as never)) throw new Error(`there is no operator "${operator}"`)
+    if (LISTS.includes(operator) && !Array.isArray(value) && !['string', 'number'].includes(typeof value)) throw new Error(`"${operator}" needs a list`)
   }
 }
 
@@ -71,11 +88,14 @@ function follow(asked: Asked, collection: CollectionSlug, path: string, history:
 /** Throws when the adapter would leave a condition out, or make another one of it. */
 async function keeps(asked: Asked, collection: CollectionSlug, where: Where, history: boolean) {
   const { payload } = asked
-  const models = payload.db as unknown as Record<'collections' | 'versions', Record<string, { buildQuery: Build }>>
-  const query = await models[history ? 'versions' : 'collections'][collection]!.buildQuery({ payload, locale: localeOf(asked), where })
+  const models = payload.db as unknown as Record<'collections' | 'versions', Record<string, { buildQuery: Build; find: () => { cast: (model: unknown, query: object) => void } }>>
+  const model = models[history ? 'versions' : 'collections'][collection]!
+  const query = await model.buildQuery({ payload, locale: localeOf(asked), where })
   const [[operator, value]] = Object.values(where).flatMap((condition) => Object.entries(condition)) as [[string, unknown]]
   if (!Object.keys(query).length) throw new Error(`"${operator}" would be left out`)
   // An id that can't be one is looked for as if none was given, which finds what has none.
   const [found] = Object.values(query)
   if (value !== undefined && isRecord(found) && '$eq' in found && found.$eq === undefined) throw new Error('its value can’t be an id')
+  // Mongoose does this as well before it asks, and fails with everything else the rule says.
+  model.find().cast(model, query)
 }

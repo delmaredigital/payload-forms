@@ -1,11 +1,11 @@
 import { randomUUID } from 'node:crypto'
 import type { PayloadRequest, Where } from 'payload'
-import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
-import { createRecord, deleteForms, getLiveForm, runFormTasks, type FormDefinition } from '../../src/index.js'
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
+import { createRecord, deleteForms, getLiveForm, runFormTasks, type FormDefinition, type FormsPluginOptions } from '../../src/index.js'
 import { formMatches } from '../../src/server/access.js'
 import { claim } from '../../src/server/locks.js'
 import { contextOf } from '../../src/server/plugin.js'
-import { createSite, definition, key, relabeled, type Site } from './fixture.js'
+import { createSite, databaseName, definition, key, relabeled, type Site } from './fixture.js'
 
 /*
  * What only goes wrong on MongoDB. These run on the stand-in in `fakeMongo.ts`,
@@ -105,7 +105,10 @@ it('finishes a deletion that stopped halfway, though MongoDB does not show what 
   expect(await all(site, 'form-locks', { key: { like: 'gone:' } })).toEqual([])
 })
 
-describe.each(['fake', 'fake-replica'] as const)('a rule that asks about more than the form (%s)', (mongo) => {
+// On this machine's own database too, as far as it answers alike.
+describe.each(['fake', 'fake-replica', ...(process.env.MONGODB_URL?.startsWith('fake') ? [] : [databaseName])])('a rule that asks about more than the form (%s)', (name) => {
+  const mongo = name.startsWith('fake') ? name : undefined
+  const onMongo = mongo !== undefined || name === 'mongoose'
   // Team A has a name and a city, B has only a name, C has neither, and D belongs to a city without a name.
   let rule: Where | boolean = false
   let by: 'manage' | 'overrides' | 'restricted' | 'manage alone' = 'manage'
@@ -133,7 +136,8 @@ describe.each(['fake', 'fake-replica'] as const)('a rule that asks about more th
   const names = (ids: unknown[]) => Object.keys(forms).filter((name) => ids.includes(forms[name]))
   const see = async (path: string, link: string) => { const { status, body } = await site.request('GET', `${path}?limit=100&depth=0`, undefined, { as: site.tokens.editor }); return status === 403 ? [] : names(body.docs.map((doc: any) => doc[link])) }
 
-  const cases: [string, Where, string[], boolean?][] = [
+  type Case = [string, Where, string[], boolean?]
+  const onlyMongo: Case[] = [
     ['exists: false through one relationship', { 'team.name': { exists: false } }, ['C']],
     ['exists: true through one relationship', { 'team.name': { exists: true } }, ['A', 'B', 'D']],
     ['the other spelling', { team__name: { exists: false } }, ['C']],
@@ -147,15 +151,25 @@ describe.each(['fake', 'fake-replica'] as const)('a rule that asks about more th
     ['or', { or: [{ 'team.name': { exists: false } }, { 'team.city.name': { exists: false } }] }, ['C', 'D']],
     ['and in or in and', { AND: [{ or: [{ and: [{ 'team.name': { exists: true } }, { 'team.city.name': { exists: false } }] }, { title: { equals: 'none' } }] }, { title: { not_equals: 'A' } }] }, ['D', 'none']],
     ['next to a field of the form', { 'team.name': { exists: false }, title: { equals: 'none' } }, []],
+    ['a field that is not there', { 'team.nothing': { exists: false } }, [], true],
+    ['an id that can’t be one', { team: { equals: 'x' } }, [], true],
+    ['an id from another database', { or: [{ id: { equals: 999 } }, { title: { equals: 'B' } }] }, ['B'], true],
+    ['a date that can’t be one', { until: { less_than: 'soon' } }, [], true],
+  ]
+  const cases: Case[] = [
+    ...(onMongo ? onlyMongo : []),
     ['its own relationship', { team: { exists: false } }, ['none']],
     ['an operator that is not one', { 'team.name': { not_exists: true } } as never, [], true],
     ['one on the form itself', { title: { not_exists: true } } as never, [], true],
     ['one that is not one next to one that is', { title: { not_exists: true, equals: 'A' } } as never, [], true],
     ['one that is not one in or', { or: [{ 'team.name': { not_exists: true } }, { title: { equals: 'B' } }] } as never, ['B'], true],
     ['no operator', { 'team.name': {} }, [], true],
-    ['a field that is not there', { 'team.nothing': { exists: false } }, [], true],
-    ['an id that can’t be one', { team: { equals: 'x' } }, [], true],
-    ['a date that can’t be one', { until: { less_than: 'soon' } }, [], true],
+    ['only a value', { title: 'A' } as never, [], true],
+    ['a list that is missing', { title: { in: undefined } }, [], true],
+    ['a list of its relationships that is missing', { team: { in: undefined } }, [], true],
+    ['a missing list of what to leave out', { 'team.name': { not_in: undefined } }, [], true],
+    ['another operator after the first', { title: { not_equals: 'none', like: 'A', equals: 'B' } }, []],
+    ['another operator after the first, through a relationship', { 'team.name': { not_equals: 'A', in: ['A', 'B'] } }, ['B']],
   ]
   it.each(cases.flatMap(([name, where, wanted, logs]) => (['manage', 'overrides'] as const).map((from) => [from, name, where, wanted, logs] as const)))('from %s: %s', async (from, _, where, wanted, logs) => {
     [by, rule] = [from, where]
@@ -163,6 +177,7 @@ describe.each(['fake', 'fake-replica'] as const)('a rule that asks about more th
     for (const [path, link] of [['/form-responses', 'form'], ['/form-versions', 'form'], ['/forms/versions', 'parent'], ['/forms', 'id']] as const) expect([path, await see(path, link)]).toEqual([path, wanted])
     expect(log.mock.calls.some(([entry]) => /counts as not met/.test(entry.msg))).toBe(Boolean(logs))
     for (const [name, id] of Object.entries(forms)) {
+      for (const route of ['insights', 'places']) expect([name, route, (await site.request('GET', `/forms/${id}/${route}`, undefined, { as: site.tokens.editor })).status]).toEqual([name, route, wanted.includes(name) ? 200 : 404])
       expect(await formMatches(contextOf(site.payload), site, id, where)).toBe(wanted.includes(name))
       expect(Boolean(await getLiveForm(site.payload, id, { where }))).toBe(wanted.includes(name))
     }
@@ -173,9 +188,13 @@ describe.each(['fake', 'fake-replica'] as const)('a rule that asks about more th
     const { body } = await site.request('GET', '/form-responses?limit=100&depth=0', undefined, { as: site.tokens.editor })
     expect(body.docs).toHaveLength(5)
     expect(names(body.docs.filter((doc: any) => doc.answers.health).map((doc: any) => doc.form))).toEqual(wanted)
+    for (const [name, id] of Object.entries(forms)) {
+      const { withheld } = (await site.request('GET', `/forms/${id}/insights`, undefined, { as: site.tokens.editor })).body
+      expect([name, withheld.questions]).toEqual([name, wanted.includes(name) ? [] : ['health']])
+    }
   })
 
-  it('changes, moves and deletions', async () => {
+  it.runIf(onMongo)('changes, moves and deletions', async () => {
     const as = { as: site.tokens.editor }
     const teamOf = async (name: string) => ((await site.payload.findByID({ collection: 'forms', id: forms[name], depth: 0, overrideAccess: true } as never)) as any).team as Id
     const [a, c] = [await teamOf('A'), await teamOf('C')]
@@ -201,6 +220,131 @@ describe.each(['fake', 'fake-replica'] as const)('a rule that asks about more th
     expect(await all(site, 'form-responses')).toHaveLength(before)
     expect(await deleteForms(site.payload, { where: { 'team.city.name': { exists: false } } })).toEqual({ forms: 1, responses: 1 })
     expect(names((await all(site, 'forms')).map(({ id }) => id))).toEqual(['A', 'B', 'C', 'none'])
+  })
+})
+
+it.each(['fake', 'fake-replica', undefined] as const)('who can be given a response, by the site’s own rule for its users (%s)', async (mongo) => {
+  let rule: object = {}
+  const site = await createSite({}, { mongo, collections: [{ slug: 'teams', fields: [{ name: 'name', type: 'text' }] }], plugins: [(config) => ({ ...config, collections: config.collections!.map((collection) => (collection.slug === 'users' ? { ...collection, access: { read: ({ req }) => (req.user ? rule as never : false) }, fields: [{ name: 'team', type: 'relationship', relationTo: 'teams' as never }] } : collection)) })] })
+  const team = await site.payload.create({ collection: 'teams', data: { name: 'A' }, overrideAccess: true } as never) as { id: Id }
+  const other = await site.payload.create({ collection: 'users', data: { email: 'other@example.com', password: 'test-password', team: team.id }, overrideAccess: true } as never) as { id: Id }
+  const { id } = await site.createForm()
+  await site.submit(id, { answers })
+  const [response] = await all(site, 'form-responses')
+  const assign = async (where: object) => { rule = where; return (await site.request('PATCH', `/form-responses/${response.id}?depth=0`, { assignee: other.id }, { as: site.tokens.editor })).status }
+  for (const where of [{ 'team.name': { exists: false } }, { 'team.name': { not_exists: true } }, { team: { in: undefined } }]) expect([where, await assign(where)]).toEqual([where, 400])
+  expect(await assign({ 'team.name': { exists: true } })).toBe(200)
+})
+
+it('counts everyone who opens a form at the same moment, the first ones too', async () => {
+  const site = await createSite({ submissions: { rateLimit: false } }, { mongo: 'fake-replica' })
+  const { id } = await site.createForm()
+  // A server further away: whoever is first isn't done yet when the others try.
+  const real = site.payload.db.commitTransaction
+  vi.spyOn(site.payload.db, 'commitTransaction').mockImplementation(async (id) => { await new Promise((done) => setTimeout(done, 50)); return real.call(site.payload.db, id) })
+  const opened = await Promise.all(Array.from({ length: 10 }, () => site.request('POST', `/forms/${id}/progress`, { version: 1, opened: true })))
+  expect(opened.map(({ status }) => status)).toEqual(Array(10).fill(200))
+  expect((await all(site, 'form-counts')).map(({ what, total }) => [what, total])).toEqual([['opened', 10]])
+})
+
+describe('a site’s own records, stored with the response', () => {
+  type Save = NonNullable<NonNullable<FormsPluginOptions['submissions']>['save']>
+  type Args = Parameters<Save>[0]
+  const save = vi.fn<Save>()
+  beforeEach(() => { save.mockReset() })
+  const store = async ({ req, response }: Args) => { await req.payload.create({ collection: 'leads', data: { email: response.answers.email, response: String(response.id) }, req, overrideAccess: true } as never) }
+  /** One document that everyone changes. */
+  const count = async ({ req }: Args) => {
+    const [tally] = (await req.payload.find({ collection: 'tallies', req, overrideAccess: true } as never)).docs as any[]
+    await req.payload.update({ collection: 'tallies', id: tally.id, data: { total: tally.total + 1 }, req, overrideAccess: true } as never)
+  }
+  const open = async (mongo: 'fake' | 'fake-replica' | 'fake-strict' = 'fake-replica') => {
+    const site = await createSite({ submissions: { rateLimit: false, save } }, { mongo, collections: [{ slug: 'leads', fields: [{ name: 'email', type: 'text', unique: true }, { name: 'response', type: 'text' }] }, { slug: 'tallies', fields: [{ name: 'total', type: 'number' }] }] })
+    await site.payload.create({ collection: 'tallies', data: { total: 0 }, overrideAccess: true } as never)
+    site.payload.sendEmail = vi.fn() as never
+    return site
+  }
+  const send = (site: Site, id: Id, email: string, more: object = {}) => site.submit(id, { answers: { email }, ...more })
+  const stored = async (site: Site) => { const [responses, leads] = [await all(site, 'form-responses'), await all(site, 'leads')]; expect(leads.map(({ response }) => response).sort()).toEqual(responses.map(({ id }) => id).sort()); return leads.length }
+  const total = async (site: Site) => (await all(site, 'tallies'))[0].total
+
+  it('ten people for five places', async () => {
+    const site = await open()
+    save.mockImplementation(async (args) => { await store(args); await count(args) })
+    const { id } = await site.createForm({ definition: limited(5), followUps: [{ id: 'mail', type: 'email', to: { addresses: ['team@example.com'] }, subject: 'New', message: 'Hi' }] })
+    const replies = await Promise.all(Array.from({ length: 10 }, (_, at) => send(site, id, `${at}@example.com`)))
+    expect(replies.map(({ body }) => body.booking ?? body.error).sort()).toEqual([...Array(5).fill('confirmed'), ...Array(5).fill('full')])
+    expect([await stored(site), await total(site), (await all(site, 'form-deliveries')).length]).toEqual([5, 5, 5])
+    expect(Object.keys((await all(site, 'form-places'))[0].ledger.taken)).toHaveLength(5)
+    expect((await all(site, 'form-counts')).find(({ what }) => what === 'sent').total).toBe(5)
+  })
+
+  it('ten people for a form that can’t be full, whose records get in each other’s way', async () => {
+    const site = await open()
+    save.mockImplementation(async (args) => { await store(args); await count(args) })
+    const { id } = await site.createForm()
+    expect((await Promise.all(Array.from({ length: 10 }, (_, at) => send(site, id, `${at}@example.com`)))).map(({ status }) => status)).toEqual(Array(10).fill(200))
+    expect([await stored(site), await total(site)]).toEqual([10, 10])
+  })
+
+  it.each([['with places', limited(5)], ['without', definition]])('three copies of one request, %s', async (_, form) => {
+    const site = await open()
+    save.mockImplementation(store)
+    const { id } = await site.createForm({ definition: form })
+    const same = { key: key() }
+    expect((await Promise.all([1, 2, 3].map(() => send(site, id, 'a@example.com', same)))).map(({ status }) => status)).toEqual([200, 200, 200])
+    expect(await stored(site)).toBe(1)
+  })
+
+  it('hands on the answers as they were sent, also when it runs again', async () => {
+    const site = await open()
+    save.mockImplementation(async (args) => { args.response.answers.email += '!'; await store(args); await count(args) })
+    const { id } = await site.createForm()
+    await Promise.all([1, 2, 3].map((at) => send(site, id, `${at}@example.com`)))
+    expect(save.mock.calls.length).toBeGreaterThan(3)
+    expect((await all(site, 'leads')).map(({ email }) => email).sort()).toEqual(['1@example.com!', '2@example.com!', '3@example.com!'])
+    expect((await all(site, 'form-responses')).map((response) => response.answers.email).sort()).toEqual(['1@example.com', '2@example.com', '3@example.com'])
+  })
+
+  /** Someone else writes to the document that `save` is about to change. */
+  const meddle = async (site: Site) => { await site.payload.db.updateOne({ collection: 'tallies', where: {}, data: { total: 5 } } as never) }
+  const hiding: [string, Save][] = [
+    ['goes on', async (args) => { await count(args).catch(() => {}) }],
+    ['blames the answer', async (args) => { try { await count(args) } catch { return { email: { code: 'taken' } } } }],
+    ['asks the database itself', async ({ req }) => { await req.payload.db.updateOne({ collection: 'tallies', where: {}, data: { total: 6 }, req } as never).catch(() => {}) }],
+  ]
+  it.each(hiding)('begins again when `save` hid that someone else was faster, and %s', async (_, run) => {
+    const site = await open()
+    save.mockImplementationOnce(async (args) => { await meddle(site); return run(args) }).mockImplementation(run)
+    const { id } = await site.createForm()
+    expect((await send(site, id, 'a@example.com')).status).toBe(200)
+    expect([save.mock.calls.length, await total(site)]).toEqual([2, 6])
+    expect(await all(site, 'form-responses')).toHaveLength(1)
+  })
+
+  it('gives up soon when nobody else is in the way', async () => {
+    const site = await open()
+    const { id } = await site.createForm()
+    save.mockImplementation(store)
+    await send(site, id, 'a@example.com')
+    for (const [run, status, times] of [[store, 503, 1], [async (args) => { await store(args).catch(() => {}) }, 503, 3], [async (args) => { try { await store(args) } catch { return { email: { code: 'taken' } } } }, 422, 3], [() => ({ email: { code: 'no' } }), 422, 1]] as [Save, number, number][]) {
+      save.mockClear()
+      save.mockImplementation(run)
+      expect([(await send(site, id, 'a@example.com')).status, save.mock.calls.length]).toEqual([status, times])
+    }
+    expect(await stored(site)).toBe(1)
+  })
+
+  it('does one thing after the other', async () => {
+    const site = await open('fake-strict')
+    save.mockImplementation(async (args) => { await store(args); await count(args) })
+    const { id } = await site.createForm({ definition: limited(5), followUps: [1, 2].map((at) => ({ id: `mail-${at}`, type: 'email', to: { addresses: ['team@example.com'] }, subject: 'New', message: 'Hi' })) })
+    expect((await send(site, id, 'a@example.com')).body).toEqual({ ok: true, booking: 'confirmed' })
+    expect([await stored(site), (await all(site, 'form-deliveries')).length]).toEqual([1, 2])
+  })
+
+  it('needs a replica set, and says so before anyone comes', async () => {
+    await expect(open('fake')).rejects.toThrow(/needs a database with transactions.*MongoDB.*`replicaSet=/)
   })
 })
 
