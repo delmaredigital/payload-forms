@@ -159,7 +159,7 @@ export function Builder(props: BuilderProps) {
         if ('blocked' in moved) {
           const { question, target, targetIsPage } = moved.blocked
           const name = (text: typeof target) => plain(text, locale, defaultLocale) || 'Untitled'
-          setNotice(`“${name(question)}” has to stay before ${targetIsPage ? 'the page ' : ''}“${name(target)}”, because a rule there depends on it.`)
+          setNotice(`“${name(question)}” has to stay before ${targetIsPage ? 'the page ' : ''}“${name(target)}”, which depends on it.`)
           return false
         }
         setNotice('')

@@ -102,7 +102,7 @@ export function RuleEditor({ id, rule, what }: { id: string; rule: Rule | undefi
       />
       {users.length > 0 && (
         <p className="pfb-used">
-          {users.length === 1 ? 'One rule looks' : `${users.length} rules look`} at this answer:{' '}
+          This answer is used by{' '}
           {users.map((user, index) => <span key={user.id}>{index > 0 && ', '}<button type="button" className="pfb-link" onClick={() => select(user.id)}>{plain(user.label, words.locale, words.fallback) || 'Untitled'}</button></span>)}
         </p>
       )}

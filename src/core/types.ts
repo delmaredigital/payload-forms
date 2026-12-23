@@ -107,6 +107,12 @@ export interface QuestionType<Value = any, Settings = any> {
    * what the form's control holds, in the browser and again on the server.
    */
   parse(value: unknown, settings: Settings): ParsedAnswer<Value>
+  /**
+   * Works the answer out from earlier ones, so visitors only see it. Whatever is
+   * sent for it is ignored. Gets the checked answers to the questions before it
+   * that the visitor sees.
+   */
+  compute?(settings: Settings, answers: Answers): Value | undefined
   /** The answer as people read it, for emails, exports and the inbox. */
   format?(value: Value, settings: Settings, locale?: string): string
 }

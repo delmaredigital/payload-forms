@@ -74,6 +74,7 @@ select.pf__input{padding-inline-end:42px;background-image:linear-gradient(45deg,
 .pf__left{color:var(--pf-muted);font-size:.9em}
 .pf__choice[data-full]{cursor:not-allowed;background:var(--pf-soft);color:var(--pf-muted)}
 .pf__choice[data-full]:hover{border-color:var(--pf-line)}
+.pf__sum{display:block;margin-top:6px;font-size:1.5em;font-weight:700;font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
 .pf__places{margin:0 0 20px;color:var(--pf-muted)}
 .pf__rating{display:flex;flex-wrap:wrap;gap:8px}
 .pf__star{position:relative;display:grid;place-items:center;width:48px;height:48px;cursor:pointer;border-radius:var(--pf-radius)}

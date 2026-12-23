@@ -1,3 +1,4 @@
+import { CALCULATION } from './calculation.js'
 import type { Evaluation } from './evaluate.js'
 import type { FormDefinition, Page, Question } from './types.js'
 
@@ -7,7 +8,7 @@ export interface Step {
   questions: Question[]
 }
 
-const isContent = ({ type }: Question) => type === 'statement' || type === 'image' || type === 'video'
+const isContent = ({ type }: Question) => type === 'statement' || type === 'image' || type === 'video' || type === CALCULATION
 
 /**
  * The steps a visitor goes through with their current answers. One question at

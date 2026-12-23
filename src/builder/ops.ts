@@ -1,7 +1,8 @@
 import {
-  canLink, createQuestionTypes, defaultQuestionTypes, isLinkName, linkedQuestions, OPERATORS, placeLimits,
-  type Choice, type Condition, type FormDefinition, type LocalizedText, type Page, type Places, type Question, type QuestionType, type QuestionTypes, type Rule,
+  CALCULATION, canLink, createQuestionTypes, defaultQuestionTypes, isLinkName, linkedQuestions, OPERATORS, placeLimits, sourcesOf,
+  type CalculationSettings, type Choice, type Condition, type FormDefinition, type LocalizedText, type Page, type Places, type Question, type QuestionType, type QuestionTypes, type Rule,
 } from '../core/index.js'
+import { pruneParts } from '../core/calculation.js'
 import { valueFits } from '../core/validate.js'
 
 /*
@@ -69,7 +70,11 @@ export function earlierQuestions(definition: FormDefinition, targetId: string, t
 type Target = { id: string; label: LocalizedText | undefined; isPage: boolean }
 const targets = (definition: FormDefinition): (Target & { rule: Rule })[] => definition.pages.flatMap((page) => [
   ...(page.showWhen ? [{ id: page.id, label: page.title, isPage: true, rule: page.showWhen }] : []),
-  ...page.questions.flatMap((question) => (question.showWhen ? [{ id: question.id, label: question.label, isPage: false, rule: question.showWhen }] : [])),
+  ...page.questions.flatMap(({ id, label, showWhen, ...question }) => {
+    // A calculation needs its questions before it, just as a rule does.
+    const conditions = [...(showWhen?.conditions ?? []), ...sourcesOf(question).map((source): Condition => ({ question: source, operator: 'answered' }))]
+    return conditions.length ? [{ id, label, isPage: false, rule: { match: 'all' as const, conditions } }] : []
+  }),
 ])
 /** The pages and questions whose rule looks at this question. */
 export const dependents = (definition: FormDefinition, id: string): Target[] =>
@@ -83,9 +88,14 @@ export const mapRules = (definition: FormDefinition, change: (rule: Rule, target
   })),
 })
 
-/** Removes the parts of rules that can no longer work, such as one about a choice that was deleted. */
+/** Removes the parts of rules and calculations that can no longer work, such as one about a choice that was deleted. */
 export function pruneRules(definition: FormDefinition, types: QuestionTypes, /** The questions that changed. Other conditions stay as they are, also unfinished ones. */ changed: ReadonlySet<string>): FormDefinition {
-  return mapRules(definition, (rule, targetId) => {
+  const calculated = { ...definition, pages: definition.pages.map((page) => ({ ...page, questions: page.questions.map((question) => {
+    if (!sourcesOf(question).some((id) => changed.has(id))) return question
+    const earlier = new Map(earlierQuestions(definition, question.id, types).map(({ id, type, settings = {} }) => [id, { type: types.get(type)!, settings }]))
+    return patch(question, { settings: pruneParts(question.settings ?? {}, earlier, changed) as Record<string, unknown> })
+  }) })) }
+  return mapRules(calculated, (rule, targetId) => {
     const earlier = new Map(earlierQuestions(definition, targetId, types).map((question) => [question.id, question]))
     const conditions = rule.conditions.flatMap((condition): Condition[] => {
       if (!changed.has(condition.question)) return [condition]
@@ -131,7 +141,7 @@ export function duplicateQuestion(definition: FormDefinition, id: string): { def
   const place = findQuestion(definition, id)
   if (!place) return { definition, id }
   // A name in links belongs to one question, and without one it can't be hidden.
-  const copy = patch(structuredClone(place.question), { id: newId('q'), link: undefined, hidden: undefined })
+  const copy = patch(structuredClone(place.question), { id: newId('q'), link: undefined, ...(place.question.link !== undefined && { hidden: undefined }) })
   return { definition: addQuestion(definition, copy, place.page.id, place.index + 1), id: copy.id }
 }
 
@@ -166,7 +176,9 @@ export function changeType(definition: FormDefinition, id: string, type: string,
   return prunePlaces(pruneRules(updateQuestion(definition, id, {
     type, settings: Object.keys(settings).length && !bothMissing ? settings : Object.keys(fresh).length ? fresh : undefined,
     ...(next.kind === 'none' && { required: undefined, restricted: undefined }),
-    ...(!canLink(next.kind) && { link: undefined, hidden: undefined }),
+    ...(!canLink(next) && { link: undefined }),
+    ...((!canLink(next) || type === CALCULATION || question.type === CALCULATION) && { hidden: undefined }),
+    ...(next.compute && { required: undefined }),
   }), types, new Set([id])), types)
 }
 
@@ -232,12 +244,24 @@ export function duplicatePage(definition: FormDefinition, id: string): { definit
   const source = structuredClone(definition.pages[at]!)
   const copy = patch(source, {
     id: ids.get(id)!, showWhen: rename(source.showWhen),
-    questions: source.questions.map((question) => patch(question, { id: ids.get(question.id)!, showWhen: rename(question.showWhen) })),
+    questions: source.questions.map((question) => patch(question, {
+      id: ids.get(question.id)!, showWhen: rename(question.showWhen), link: undefined, ...(question.link !== undefined && { hidden: undefined }),
+      ...(sourcesOf(question).length > 0 && { settings: { ...question.settings, parts: (question.settings as CalculationSettings).parts!.map((part) => patch(part, { question: ids.get(part.question) ?? part.question, times: part.times && (ids.get(part.times) ?? part.times) })) } }),
+    })),
   })
   return { definition: { ...definition, pages: insert(definition.pages, copy, at + 1) }, id: copy.id }
 }
 export const removePage = (definition: FormDefinition, id: string, types: QuestionTypes): FormDefinition =>
   definition.pages.length > 1 ? prunePlaces(pruneRules({ ...definition, pages: definition.pages.filter((page) => page.id !== id) }, types, new Set(findPage(definition, id)?.questions.map((question) => question.id))), types) : definition
+
+/* Calculations */
+
+export function setCalculation(definition: FormDefinition, id: string, changes: Partial<CalculationSettings>): FormDefinition {
+  const next = updateSettings(definition, id, changes)
+  const question = findQuestion(next, id)?.question
+  const restricted = question && sourcesOf(question).some((source) => findQuestion(next, source)?.question.restricted)
+  return restricted && !question.restricted ? updateQuestion(next, id, { restricted: true }) : next
+}
 
 /* Choices */
 
@@ -254,7 +278,9 @@ export function setChoices(definition: FormDefinition, id: string, choices: Choi
 export function setRestricted(definition: FormDefinition, id: string, on: boolean, types: QuestionTypes): FormDefinition {
   const choices = findQuestion(definition, id)?.question.settings?.choices as Choice[] | undefined
   const next = on && choices?.some(({ places }) => places) ? updateSettings(definition, id, { choices: choices.map((choice) => patch(choice, { places: undefined })) }) : definition
-  return prunePlaces(updateQuestion(next, id, { restricted: on || undefined }), types)
+  const changed = prunePlaces(updateQuestion(next, id, { restricted: on || undefined }), types)
+  // A result can say what the answer was, so what is calculated with it is as private. That can go through several.
+  return on ? listQuestions(changed).filter(({ question }) => !question.restricted && sourcesOf(question).includes(id)).reduce((form, { question }) => setRestricted(form, question.id, true, types), changed) : changed
 }
 
 /** Removes what no longer means anything: the question that was counted, and all of it once nothing can be full. */

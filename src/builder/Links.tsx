@@ -9,7 +9,7 @@ import { Check, Row, SelectRow, TextRow } from './ui.js'
 export function LinkSettings({ question }: { question: Question }) {
   const { definition, types, edit, read } = useEditor()
   const { id, link, hidden } = question
-  if (!canLink(types.get(question.type)?.kind) && link === undefined) return null
+  if (!canLink(types.get(question.type)) && link === undefined) return null
   const set = (changes: Partial<Question>, tag?: string) => edit((form) => ops.updateQuestion(form, id, changes), tag && `${tag}:${id}`)
   return (
     <>
@@ -65,7 +65,8 @@ export function LinkMaker({ liveURL }: { liveURL?: string }) {
   if (!linkedQuestions(definition).length) return null
   const names = new Set(linkedQuestions(definition).map(({ link }) => link))
   const query = linkWith(Object.fromEntries(Object.entries(given).filter(([name]) => names.has(name))))
-  const [address = '', hash] = (liveURL ?? '').split('#')
+  // A link has to work in an email, so it needs the whole address.
+  const [address = '', hash] = (liveURL ? new URL(liveURL, location.origin).href : '').split('#')
   const url = `${address}${query && (address.includes('?') ? '&' : '?')}${query}${hash === undefined ? '' : `#${hash}`}`
   return (
     <section>

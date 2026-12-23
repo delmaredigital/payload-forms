@@ -2,7 +2,7 @@
 
 import { useCallback, useContext, useEffect, useMemo, useRef, useState, type ComponentType, type CSSProperties, type FormEvent } from 'react'
 import {
-  answersFrom, checkAnswers, createQuestionTypes, evaluateForm, fileEnding, FORM_POOL, getSteps, givenIn, missingTypes, placesFor, resolveText, withoutHidden,
+  answersFrom, checkAnswers, computedIn, createQuestionTypes, evaluateForm, fileEnding, FORM_POOL, getSteps, givenIn, missingTypes, placesFor, resolveText, withoutHidden,
   type AnswerCheck, type AnswerError, type Answers, type Evaluation, type FormDefinition, type Given, type QuestionType,
 } from '../core/index.js'
 import { SiteExtensions, withVisitorExtensions, type VisitorExtension } from './extensions.js'
@@ -191,6 +191,7 @@ function LiveForm(props: Omit<PayloadFormProps, 'extensions'>) {
   const focusNext = useRef<'step' | 'error' | undefined>(undefined)
 
   const seen = useMemo(() => evaluateForm(definition, values, types, checkAnswers(live.checks, answerChecks)), [definition, values, types, live.checks, answerChecks])
+  const shown = useMemo(() => ({ ...values, ...computedIn(definition, seen.answers, types) }), [definition, values, seen, types])
   const steps = useMemo(() => getSteps(definition, seen), [definition, seen])
   const index = typeof place === 'number' ? Math.min(place, Math.max(steps.length - 1, 0)) : 0
   const step = steps[index]
@@ -406,7 +407,7 @@ function LiveForm(props: Omit<PayloadFormProps, 'extensions'>) {
       <form noValidate onSubmit={(event) => void advance(event)}>
         {index === 0 && placesNote && <p className="pf__places">{placesNote}</p>}
         <div key={`${step.page.id}:${index}`} className="pf__step" ref={stepRef} tabIndex={-1} inert={sending}>
-          <StepView step={step} opensPage={steps[index - 1]?.page !== step.page} display={definition.design?.display} values={values} errors={errors} onAnswer={answer} context={context} />
+          <StepView step={step} opensPage={steps[index - 1]?.page !== step.page} display={definition.design?.display} values={shown} errors={errors} onAnswer={answer} context={context} />
         </div>
         {/* People never see or reach this. Bots that fill in every field give themselves away. */}
         <div className="pf__trap" aria-hidden="true"><label>Leave this empty<input ref={trapRef} type="text" name="pf-extra" tabIndex={-1} autoComplete="off" /></label></div>

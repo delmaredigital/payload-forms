@@ -19,6 +19,7 @@ export const typeInfo: readonly TypeInfo[] = [
   { name: 'date', icon: 'date', label: 'Date', group: 'Details' },
   { name: 'time', icon: 'time', label: 'Time', group: 'Details' },
   { name: 'address', icon: 'home', label: 'Address', group: 'Details' },
+  { name: 'calculation', icon: 'sum', label: 'Calculation', group: 'Details' },
   { name: 'file', icon: 'file', label: 'File upload', group: 'Details' },
   { name: 'statement', icon: 'heading', label: 'Heading or text', group: 'Content' },
   { name: 'image', icon: 'image', label: 'Picture', group: 'Content' },
@@ -32,7 +33,7 @@ export const infoFor = (type: string, options: Record<string, { label?: string }
 /** What a new question starts out asking, so the form reads well before anything is typed. */
 export const startLabels: Record<string, string> = {
   shortText: 'New question', longText: 'New question', email: 'Email', phone: 'Phone', url: 'Web address', radio: 'New question', dropdown: 'New question',
-  checkboxes: 'New question', checkbox: 'I agree', rating: 'How would you rate it?', number: 'How many?', date: 'Which date?', time: 'What time?', address: 'Address',
+  checkboxes: 'New question', checkbox: 'I agree', rating: 'How would you rate it?', number: 'How many?', date: 'Which date?', time: 'What time?', address: 'Address', calculation: 'Total',
   statement: 'New heading', image: 'Describe this picture', video: 'Describe this video',
 }
 export const startChoices = ['First choice', 'Second choice']

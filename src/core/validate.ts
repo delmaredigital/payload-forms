@@ -1,3 +1,4 @@
+import { calculationProblems, CALCULATION } from './calculation.js'
 import { checkDesign, checkLook, isSafeUrl } from './design.js'
 import { OPERATORS } from './evaluate.js'
 import { extensionOf, isExtensionName } from './extensions.js'
@@ -130,7 +131,8 @@ export function validateDefinition(input: unknown, types: QuestionTypes = defaul
         links.add(name)
       }
       if (question.hidden !== undefined && typeof question.hidden !== 'boolean') report([...at, 'hidden'], 'Hidden must be on or off.', id)
-      if (question.hidden === true && question.link === undefined) report([...at, 'hidden'], 'A hidden question needs a name that a link can use, or it could never be answered.', id)
+      const type = typeof question.type === 'string' ? types.get(question.type) : undefined
+      if (question.hidden === true && question.link === undefined && !type?.compute) report([...at, 'hidden'], 'A hidden question needs a name that a link can use, or it could never be answered.', id)
       if (question.hidden === true && question.required === true) report([...at, 'required'], 'Visitors can’t answer a hidden question, so it can’t be required.', id)
       if (question.width !== undefined && question.width !== 'full' && question.width !== 'half') report([...at, 'width'], 'The width must be full or half.', id)
       rule(question.showWhen, [...at, 'showWhen'], id)
@@ -138,13 +140,13 @@ export function validateDefinition(input: unknown, types: QuestionTypes = defaul
       if (question.extensions !== undefined && (!isRecord(question.extensions) || !Object.keys(question.extensions).every(isExtensionName))) report([...at, 'extensions'], 'What extensions keep on this question is not valid.', id)
       else if (JSON.stringify(question.extensions ?? {}).length > LIMITS.longText) report([...at, 'extensions'], 'Extensions keep too much on this question.', id)
 
-      const type = typeof question.type === 'string' ? types.get(question.type) : undefined
       if (!type) {
         const extension = extensionOf(String(question.type))
         return report([...at, 'type'], `There is no question type "${String(question.type)}".${extension ? ` It comes from the extension "${extension}".` : ''}`, id)
       }
-      if (type.kind !== 'none' && question.hidden !== true) answerable++
-      if (question.link !== undefined && !canLink(type.kind)) report([...at, 'link'], 'A link can’t answer this kind of question.', id)
+      if (type.kind !== 'none' && !type.compute && question.hidden !== true) answerable++
+      if (type.compute && question.required === true) report([...at, 'required'], 'Visitors don’t answer this themselves, so it can’t be required.', id)
+      if (question.link !== undefined && !canLink(type)) report([...at, 'link'], 'A link can’t answer this kind of question.', id)
       const settings = question.settings ?? {}
       if (!isRecord(settings)) return report([...at, 'settings'], 'The settings are not valid.', id)
       const before = issues.length
@@ -154,6 +156,7 @@ export function validateDefinition(input: unknown, types: QuestionTypes = defaul
       }
       const problem = issues.length === before ? type.checkSettings?.(settings) : undefined
       if (problem) report([...at, 'settings'], `${problem}.`, id)
+      if (question.type === CALCULATION && !problem && issues.length === before) for (const message of calculationProblems(settings, question.restricted === true, earlier)) report([...at, 'settings', 'parts'], message, id)
       if (isId(id)) earlier.set(id, { type, settings, restricted: question.restricted === true })
     })
   })

@@ -82,6 +82,11 @@ export function evaluateForm(definition: FormDefinition, input: unknown, types: 
     const type = types.get(question.type)
     if (!type) throw new Error(`Unknown question type "${question.type}"`)
     if (type.kind === 'none') return
+    if (type.compute) {
+      const value = type.compute(question.settings ?? {}, answers)
+      if (value !== undefined) answers[question.id] = value
+      return
+    }
     let value = own(raw, question.id)
     if (type.kind === 'boolean') value ??= false
     else if (isEmpty(value)) {

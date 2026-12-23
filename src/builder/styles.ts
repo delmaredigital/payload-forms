@@ -138,6 +138,9 @@ textarea.pfb-input{resize:vertical;field-sizing:content;max-height:320px}
 .pfb-log__top span:last-child{flex:none;font-weight:600;color:var(--mut)}
 .pfb-log[data-rule=true] .pfb-log__top span:last-child{color:var(--blue)}
 .pfb-log p{margin-top:2px;color:var(--mut)}
+.pfb-part{border:1px solid var(--line);border-radius:4px;margin:0;padding:12px;min-width:0;display:grid;gap:10px}
+.pfb-part__top{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:4px;align-items:end}
+.pfb-worth{display:grid;grid-template-columns:minmax(0,1fr) 96px;gap:8px;align-items:center;overflow-wrap:anywhere}
 .pfb-copy{display:flex;gap:8px}
 .pfb-copy .pfb-input{flex:1;min-width:0}
 .pfb-fieldset{border:0;margin:0;padding:0;min-width:0}

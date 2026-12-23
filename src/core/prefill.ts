@@ -1,4 +1,4 @@
-import type { AnswerKind, Answers, Choice, FormDefinition, Question, QuestionTypes } from './types.js'
+import type { AnswerKind, Answers, Choice, FormDefinition, Question, QuestionType, QuestionTypes } from './types.js'
 import { isRecord, own } from './util.js'
 
 /*
@@ -8,7 +8,7 @@ import { isRecord, own } from './util.js'
 
 /** Never a consent box: nobody can agree by opening a link. */
 const KINDS: ReadonlySet<AnswerKind> = new Set(['text', 'number', 'date', 'choice', 'choices'])
-export const canLink = (kind: AnswerKind | undefined): boolean => kind !== undefined && KINDS.has(kind)
+export const canLink = (type: Pick<QuestionType, 'kind' | 'compute'> | undefined): boolean => type !== undefined && KINDS.has(type.kind) && !type.compute
 export const isLinkName = (value: unknown): value is string => typeof value === 'string' && /^[a-z][a-z0-9_-]{0,39}$/i.test(value) && !(value in {})
 
 export const linkedQuestions = (definition: FormDefinition): (Question & { link: string })[] =>
@@ -46,7 +46,7 @@ export function answersFrom(definition: FormDefinition, types: QuestionTypes, gi
   return Object.fromEntries(linkedQuestions(definition).flatMap((question) => {
     const type = types.get(question.type)
     const raw = own(given, question.link)
-    if (!type || !canLink(type.kind) || raw === undefined || raw === null) return []
+    if (!type || !canLink(type) || raw === undefined || raw === null) return []
     const texts = (Array.isArray(raw) ? raw : [raw]).filter((one) => typeof one === 'string' || typeof one === 'number').map(String)
     const value = read(type.kind, texts, question.settings)
     if (value === undefined || value === '' || (Array.isArray(value) && !value.length)) return []
