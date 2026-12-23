@@ -2,7 +2,7 @@ import { APIError, type Access, type CollectionBeforeChangeHook, type Field, typ
 import type { FormDefinition } from '../core/index.js'
 import { isRecord } from '../core/util.js'
 import { fieldsIn, formMatches, ofForm, pathsOf } from './access.js'
-import { changedIn, hasResponses, storedForm } from './moves.js'
+import { changedIn, hasResponses, refuseLocalized, storedForm } from './moves.js'
 import { isEncrypted } from './encrypt.js'
 import { safeMessage } from './log.js'
 import type { FormsContext } from './options.js'
@@ -73,15 +73,21 @@ const CONTENT = new Set(['definition', 'followUps', 'extensions', 'autosaved', '
  * they weren't meant to. So only those who may see the answers can do that.
  */
 export const keepRestricted = (context: FormsContext): CollectionBeforeChangeHook => async ({ data, operation, originalDoc, overrideAccess, req }) => {
-  if (operation !== 'update' || overrideAccess || !req.user || !context.options.access?.readRestricted) return data
+  if (overrideAccess || !req.user || !context.options.access?.readRestricted) return data
   const sees = await askRestricted(context, req)
   if (typeof sees === 'boolean') return data
+  if (operation !== 'update') {
+    // Better now than when someone wants to change it.
+    if (sees) refuseLocalized(req, fieldsIn(sees), req.payload.collections[context.slugs.forms]!.config.flattenedFields)
+    return data
+  }
   const id = originalDoc.id as number | string
   const { flattenedFields } = req.payload.collections[context.slugs.forms]!.config
   // When the rule failed, any of them could be the one that decides.
   const paths = sees ? fieldsIn(sees) : pathsOf(flattenedFields).filter((name) => !CONTENT.has(name))
+  if (sees) refuseLocalized(req, paths, flattenedFields)
   // Compared with the form itself and not with its latest draft, because the form decides.
-  const changed = changedIn(req, paths, data, await storedForm(context, req, id), flattenedFields)
+  const changed = changedIn(paths, data, await storedForm(context, req, id), flattenedFields)
   if (!changed.length || (sees && await formMatches(context, req, id, sees)) || !(await hasResponses(context, req, id))) return data
   throw new APIError(`You can’t change ${changed.map((name) => `“${name}”`).join(', ')} on this form, because it decides who sees its restricted answers. Ask someone who may see them.`, 403, null, true)
 }

@@ -311,10 +311,10 @@ describe('what a rule on forms means for what belongs to them', () => {
   })
 
   it('ordinary edits are not refused by mistake', async () => {
-    let edit: () => Where
+    let edit: (status?: string) => Where
     let draftsOnly = false
     const teams: CollectionConfig = { slug: 'tenants', fields: [{ name: 'name', type: 'text' }] }
-    const site = await createSite({ overrides: { forms: (collection) => ({ ...collection, trash: true, access: { ...collection.access, update: ({ data }) => (draftsOnly && data?._status === 'published' ? false : edit()) }, fields: [...collection.fields, tenantField] }) } }, { collections: [teams] })
+    const site = await createSite({ overrides: { forms: (collection) => ({ ...collection, trash: true, access: { ...collection.access, update: ({ data }) => (draftsOnly && data?._status === 'published' ? false : edit(data?._status)) }, fields: [...collection.fields, tenantField] }) } }, { collections: [teams] })
     for (const name of ['One', 'Two']) await site.payload.create({ collection: 'tenants' as never, data: { name } as never, overrideAccess: true })
     const { id } = await site.createForm({ title: 'Yearly', tenant: 1 })
     await site.submit(id, { answers: { email: 'a@example.com' } })
@@ -342,6 +342,11 @@ describe('what a rule on forms means for what belongs to them', () => {
     expect((await site.request('POST', `/forms/versions/${old!.id}?draft=true`, undefined, { as: site.tokens.editor })).status).toBe(200)
     expect(await change({ _status: 'published' })).toBe(403)
     draftsOnly = false
+    // Publishing for one team, and drafts for both.
+    await site.payload.update({ collection: 'forms' as never, id, data: { tenant: 2, _status: 'published' } as never, overrideAccess: true })
+    edit = (status) => ({ tenant: { in: status === 'published' ? [1] : [1, 2] } })
+    expect((await site.request('POST', `/forms/versions/${old!.id}?draft=true`, undefined, { as: site.tokens.editor })).status).toBe(200)
+    expect((await site.request('POST', `/forms/versions/${old!.id}`, undefined, { as: site.tokens.editor })).status).toBeGreaterThanOrEqual(403)
     // Into the trash and back.
     edit = () => ({ tenant: { equals: 2 } })
     expect(await change({ deletedAt: new Date().toISOString() })).toBe(200)
@@ -366,6 +371,27 @@ describe('what a rule on forms means for what belongs to them', () => {
     expect(await change(id, { tenant: 2, _status: 'published' })).toBe(403)
     expect((await site.request('GET', '/form-responses', undefined, { as: site.tokens.editor })).body.docs).toEqual([])
     expect((await site.request('POST', '/forms?depth=0', { title: 'New', definition: relabeled('Email'), tenant: 1, _status: 'published' }, { as: site.tokens.editor })).status).toBe(400)
+    // A move that someone else prepared: publishing it is what gives the responses away. Both teams as the one who publishes.
+    const prepare = (tenant: number) => site.payload.update({ collection: 'forms' as never, id, draft: true, data: { tenant, _status: 'draft' } as never, overrideAccess: true })
+    await prepare(2)
+    for (const team of [1, 2]) {
+      mine = { tenant: { equals: team } }
+      expect(await change(id, { _status: 'published' })).toBe(403)
+    }
+    // Someone of both teams can.
+    mine = { tenant: { in: [1, 2] } }
+    expect(await change(id, { _status: 'published' })).toBe(200)
+    expect(await change(id, { tenant: 1, _status: 'published' })).toBe(200)
+    // The rule is asked about the live form as it is, and about the draft as it is.
+    mine = { or: [{ _status: { equals: 'published' } }, { tenant: { equals: 2 } } as Where] }
+    await prepare(2)
+    expect(await change(id, { _status: 'published' })).toBe(200)
+    await site.payload.update({ collection: 'forms' as never, id, data: { tenant: 1, _status: 'published' } as never, overrideAccess: true })
+    // Everyone may open drafts. A live form that has one is still not theirs.
+    mine = { or: [{ tenant: { equals: 2 } } as Where, { _status: { equals: 'draft' } }] }
+    await site.payload.update({ collection: 'forms' as never, id, draft: true, data: { title: 'Pending', _status: 'draft' } as never, overrideAccess: true })
+    for (const query of ['', '&draft=true']) expect(await change(id, { tenant: 2, _status: query ? 'draft' : 'published' }, query)).toBe(403)
+    expect((await site.request('GET', '/form-responses', undefined, { as: site.tokens.editor })).body.docs).toEqual([])
     mine = { tenant: { not_equals: 1 } }
     for (const tenant of ['1', '01', ' 1', '1.0', '1e0', true, [2, 1], [1], { id: 1 }, 1]) expect(await change(own.id, { tenant, _status: 'draft' }, '&draft=true'), JSON.stringify(tenant)).toBeGreaterThanOrEqual(400)
     mine = { tenant__name: { equals: 'Two' } } as Where
@@ -384,6 +410,18 @@ describe('what a rule on forms means for what belongs to them', () => {
       const { status, body } = await site.request('PATCH', `/forms/${id}?depth=0${query}`, { place, _status: 'published' }, { as: site.tokens.editor })
       expect([status, body.errors?.[0].message]).toEqual([400, expect.stringContaining('each language')])
     }
+  })
+
+  it('a rule that fails does not blame a field per language', async () => {
+    const site = await createSite({
+      access: { readRestricted: () => { throw new Error('No connection') } },
+      overrides: { forms: (collection) => ({ ...collection, fields: [...collection.fields, { name: 'intro', type: 'text', localized: true }] }) },
+    }, { plugins: [(config) => ({ ...config, localization: { locales: ['en', 'de'], defaultLocale: 'en' } })] })
+    const { id } = await site.createForm({ intro: 'Hello' })
+    await site.submit(id, { answers: { email: 'a@example.com' } })
+    const change = async (data: object) => (await site.request('PATCH', `/forms/${id}?depth=0`, { definition: relabeled('New'), ...data, _status: 'published' }, { as: site.tokens.editor })).status
+    expect(await change({ intro: 'Hello' })).toBe(200)
+    expect(await change({ intro: 'Other' })).toBe(403)
   })
 
   it('people who may only create forms still can, where they belong', async () => {

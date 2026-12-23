@@ -1,4 +1,4 @@
-import { APIError, type CollectionBeforeChangeHook, type CollectionSlug, type FlattenedField, type PayloadRequest, type Where } from 'payload'
+import { APIError, type CollectionBeforeChangeHook, type CollectionBeforeOperationHook, type CollectionSlug, type FlattenedField, type PayloadRequest, type Where } from 'payload'
 import { stableStringify } from '../core/util.js'
 import { fieldsIn, formMatches, isAdminUser, isLocalized, locate, pathOf, valueAt } from './access.js'
 import type { FormsContext } from './options.js'
@@ -16,15 +16,21 @@ export const storedForm = async ({ slugs }: FormsContext, req: PayloadRequest, i
   await req.payload.findByID({ collection: slugs.forms, id, draft: false, depth: 0, disableErrors: true, showHiddenFields: true, trash: true, req, overrideAccess: true }) as unknown as Record<string, unknown> | null
 
 /** A form could belong to someone in one language and to someone else in another, and a change says nothing about the rest. */
-function refuseLocalized(req: PayloadRequest, paths: readonly string[], fields: readonly FlattenedField[]) {
+export function refuseLocalized(req: PayloadRequest, paths: readonly string[], fields: readonly FlattenedField[]) {
   const localized = req.payload.config.localization && paths.find((path) => isLocalized(path, fields))
   if (localized) throw new APIError(`“${localized}” decides who may do what with this form, so it can’t have a value for each language. Ask your developer.`, 400, null, true)
 }
 
 /** Which of these paths a change would give another value. What isn't sent stays as it is. */
-export function changedIn(req: PayloadRequest, paths: readonly string[], data: unknown, before: unknown, fields: readonly FlattenedField[]): string[] {
-  refuseLocalized(req, paths, fields)
+export function changedIn(paths: readonly string[], data: unknown, before: unknown, fields: readonly FlattenedField[]): string[] {
   return paths.filter((path) => { const value = valueAt(data, path, fields); return value !== undefined && stableStringify(value) !== stableStringify(valueAt(before, path, fields) ?? null) })
+}
+
+/** Remembers that a version is restored as a draft. Payload says so only here. */
+export const noteRestore: CollectionBeforeOperationHook = ({ args, operation, req }) => {
+  if (operation === 'restoreVersion') req.context.payloadFormsRestoresDraft = (args as { draft?: boolean }).draft === true
+  // A request can be used again.
+  else if (operation === 'update' || operation === 'updateByID') delete req.context.payloadFormsRestoresDraft
 }
 
 /**
@@ -49,8 +55,8 @@ export const keepInReach = (context: FormsContext): CollectionBeforeChangeHook =
   }
   const id = originalDoc.id as number | string
   // Payload asked before, but a rule can look at the form or at what is sent. A published version that is restored
-  // as a draft still says that it is published here, and only Payload knows better.
-  const allowed = await access.update({ req, id, data }) || await access.update({ req, id, data: { ...data, _status: 'draft' } })
+  // as a draft still says that it is published here.
+  const allowed = await access.update({ req, id, data: req.context.payloadFormsRestoresDraft ? { ...data, _status: 'draft' } : data })
   if (!allowed) throw new APIError('You can’t make this change to the form.', 403, null, true)
   // `access.manage` decides who gets the responses, also when a site lets more people edit its forms.
   const queries = [manage, allowed].filter((query) => typeof query === 'object')
@@ -58,13 +64,15 @@ export const keepInReach = (context: FormsContext): CollectionBeforeChangeHook =
   const where: Where = { and: queries }
   // Whether it is a draft isn't about where it belongs. Those who may only edit drafts can still work on a published form.
   const paths = fieldsIn(where).filter((path) => path !== '_status')
+  refuseLocalized(req, paths, flattenedFields)
   const stored = await storedForm(context, req, id)
   const change = { context, req, id, data, before: originalDoc, stored, fields: flattenedFields }
-  if (changedIn(req, paths, data, stored, flattenedFields).length && await hasResponses(context, req, id) && !(await meets({ ...change, data: stored, before: { ...stored, _status: originalDoc._status } }, where))) {
+  // All of it is about the stored form. That there is a draft too says nothing about who has the responses.
+  if (changedIn(paths, data, stored, flattenedFields).length && await hasResponses(context, req, id) && !(await meets({ ...change, data: stored, before: stored }, where))) {
     throw new APIError('This form has responses, so only someone who has access to it now can move it.', 403, null, true)
   }
-  // What the latest draft says already is what Payload asked about.
-  const changed = changedIn(req, paths, data, originalDoc, flattenedFields)
+  // Also what the latest draft says already: publishing is what makes it count.
+  const changed = [...new Set([originalDoc, stored].flatMap((before) => changedIn(paths, data, before, flattenedFields)))]
   if (!changed.length || await meets(change, where)) return data
   throw new APIError(`You can’t set ${changed.map((path) => `“${path}”`).join(', ')} to this, because the form would no longer be yours to edit.`, 403, null, true)
 }
