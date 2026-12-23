@@ -18,7 +18,7 @@ import * as ops from './ops.js'
 import { Outline } from './Outline.js'
 import { builderStyles } from './styles.js'
 import { TestPanel } from './TestPanel.js'
-import { Check, Confirm, IconButton, Menu, NumberRow, Row, Segments, Select } from './ui.js'
+import { Check, Confirm, IconButton, Menu, NumberRow, Row, Segments, Select, isNarrow } from './ui.js'
 import { useAutosave, useDraft, type Draft } from './useDraft.js'
 
 const FONT_LABELS: Record<string, string> = {
@@ -92,7 +92,7 @@ export function Builder(props: BuilderProps) {
   const select = useCallback((id: Selection) => {
     setSelected(id)
     // On a narrow screen the settings are below the outline, and could be out of sight.
-    if (typeof matchMedia === 'function' && matchMedia('(max-width: 960px)').matches) requestAnimationFrame(() => panel.current?.scrollIntoView({ block: 'start' }))
+    if (isNarrow()) requestAnimationFrame(() => panel.current?.scrollIntoView({ block: 'start' }))
   }, [])
   const [locale, setLocale] = useState(defaultLocale)
   const [notice, setNotice] = useState('')

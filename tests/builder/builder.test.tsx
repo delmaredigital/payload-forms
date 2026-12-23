@@ -62,6 +62,16 @@ describe('Builder', () => {
     expect(screen.getAllByRole('textbox', { name: /^Choice/ }).map((input) => (input as HTMLTextAreaElement).value)).toEqual(['Yes', 'Maybe', 'One', 'Two', 'Three', 'No'])
   })
 
+  it('opens at the top on a phone, and goes to the settings of what is chosen', async () => {
+    const scrolled = vi.fn()
+    Element.prototype.scrollIntoView = function () { scrolled(this.className) }
+    vi.stubGlobal('matchMedia', () => ({ matches: true }))
+    open()
+    expect(scrolled).not.toHaveBeenCalled()
+    await user.click(outline().getByText('Age'))
+    await waitFor(() => expect(scrolled.mock.calls).toEqual([[expect.stringContaining('pfb-panel')]]))
+  })
+
   it('refuses a move that would break a rule, and says why', async () => {
     const { save } = open()
     await user.click(button('Move down'))
