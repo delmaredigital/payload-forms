@@ -2,6 +2,7 @@ import type { Payload, Plugin, PayloadRequest, Where } from 'payload'
 import { createQuestionTypes } from '../core/index.js'
 import { addedFields } from './access.js'
 import { createCollections, deleteLeftovers } from './collections.js'
+import { deleteOldCounts } from './counts.js'
 import { applyExtensions } from './extensions.js'
 import { deleteAbandonedFiles } from './files.js'
 import { deleteExpired, deliverDue } from './followUps.js'
@@ -25,9 +26,9 @@ const MARK = '@delmaredigital/payload-forms'
 
 export const formsPlugin = (given: FormsPluginOptions = {}): Plugin => (config) => {
   const options = applyExtensions(given)
-  const slugs = { forms: 'forms', versions: 'form-versions', responses: 'form-responses', deliveries: 'form-deliveries', locks: 'form-locks', places: 'form-places', files: 'form-files', ...options.slugs } as FormsContext['slugs']
+  const slugs = { forms: 'forms', versions: 'form-versions', responses: 'form-responses', deliveries: 'form-deliveries', locks: 'form-locks', places: 'form-places', counts: 'form-counts', files: 'form-files', ...options.slugs } as FormsContext['slugs']
   for (const [name, slug] of Object.entries(slugs)) {
-    if (name === 'files' && !options.uploads) continue
+    if ((name === 'files' && !options.uploads) || (name === 'counts' && options.insights === false)) continue
     if (config.collections?.some((collection) => collection.slug === slug)) {
       throw new Error(`[payload-forms] There is already a collection called "${slug}". Choose another name with the \`slugs\` option.`)
     }
@@ -63,6 +64,7 @@ export async function runFormTasks(payload: Payload, { limit = 50 }: { limit?: n
   await settleStarted(context, payload)
   await deleteAbandonedFiles(context, payload)
   await deleteLeftovers(context, payload)
+  await deleteOldCounts(context, payload)
   // Long after anyone could still be working on the same thing.
   await release(payload, context.slugs.locks, { olderThan: new Date(Date.now() - 86_400_000) })
   return { ...(await deliverDue(context, payload, limit)), deleted: await deleteExpired(context, payload) }

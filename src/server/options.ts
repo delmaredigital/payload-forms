@@ -93,6 +93,12 @@ export interface FormsPluginOptions {
      */
     maxWaiting?: number
   }
+  /**
+   * Counts how many people open, start and send each form, and on which page
+   * they stop, for the Insights tab. Only plain numbers per day: no cookies and
+   * nothing about who it was. `false` turns the counting and the tab off.
+   */
+  insights?: boolean
   responses?: {
     /**
      * Encrypts answers in the database. `true` uses a key made from Payload's
@@ -137,6 +143,8 @@ export interface Slugs {
   locks: string
   /** Internal: who has a place, for forms that can be full. */
   places: string
+  /** Internal: how many people open a form and how far they get. Not with `insights: false`. */
+  counts: string
   /** Only with `uploads`. */
   files: string
 }
@@ -160,6 +168,8 @@ export interface LiveForm {
   maxFileBytes?: number
   /** The names of the `answerChecks` that answers have to pass here, by question id. */
   checks?: Record<string, string[]>
+  /** The form tells the server how far visitors get, as plain numbers. */
+  insights?: true
   /** For forms that can be full, as it was a moment ago. `form` stands for the form itself, `question:choice` for a choice. */
   places?: { full: string[]; /** Only if the form shows it. */ left?: Record<string, number> }
 }

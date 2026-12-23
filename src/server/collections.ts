@@ -1,6 +1,7 @@
 import { APIError, type Access, type CollectionAfterDeleteHook, type CollectionBeforeDeleteHook, type CollectionConfig, type CollectionSlug, type Payload, type PayloadRequest } from 'payload'
 import { checkExtensions, outdated, validateDefinition, validateFollowUps, VERSIONS, type FormDefinition } from '../core/index.js'
 import { isRecord, stableStringify } from '../core/util.js'
+import { countsCollection, deleteCounts } from './counts.js'
 import { encryptionHooks } from './encrypt.js'
 import { idField } from './ids.js'
 import { addedFields, formMatches, isAdminUser, likeForm, readHistory } from './access.js'
@@ -14,6 +15,7 @@ import { keepInReach, keepResponses, noteRestore, refuseShorter } from './moves.
 import { claim, lockCollection, release } from './locks.js'
 import { deleteRegister, givePlacesBack, placesCollection } from './places.js'
 import { safeMessage } from './log.js'
+import { ACCEPTED } from './responses.js'
 import type { BuilderSettings, FormsContext } from './options.js'
 
 const nobody: Access = () => false
@@ -21,11 +23,10 @@ const nobody: Access = () => false
 export function createCollections(context: FormsContext): CollectionConfig[] {
   const { options, slugs, types } = context
   const manage = options.access?.manage ?? isAdminUser
-  /** Nobody should act on a response that may still be taken back. See `StartedResponse`. */
   const accepted = (access: Access): Access => async (args) => {
     const allowed = await access(args)
     if (!allowed) return false
-    return { and: [...(typeof allowed === 'object' ? [allowed] : []), { or: [{ state: { exists: false } }, { state: { in: ['accepted', 'granting'] } }] }] }
+    return { and: [...(typeof allowed === 'object' ? [allowed] : []), ACCEPTED] }
   }
   const [read, update, remove] = [likeForm(context, 'read'), likeForm(context, 'update'), likeForm(context, 'delete')]
   const group = 'Forms'
@@ -50,6 +51,7 @@ export function createCollections(context: FormsContext): CollectionConfig[] {
         components: { views: { edit: {
           default: { Component: builder ?? '@delmaredigital/payload-forms/admin#FormBuilder' },
           responses: { Component: '@delmaredigital/payload-forms/admin#FormResponses', path: '/responses', tab: { label: 'Responses', href: '/responses', order: 150 } },
+          ...(options.insights !== false && { insights: { Component: '@delmaredigital/payload-forms/admin#FormInsights', path: '/insights', tab: { label: 'Insights', href: '/insights', order: 160 } } }),
           // Payload's own fields, for fields a site added and for looking at the JSON.
           details: { Component: '@delmaredigital/payload-forms/admin#FormDetails', path: '/details', tab: { label: 'Details', href: '/details', order: 50, condition: ({ collectionConfig }) => Boolean(options.overrides?.forms) || addedFields(collectionConfig, context.fields.get(slugs.forms)).length > 0 } },
         } } },
@@ -170,7 +172,7 @@ export function createCollections(context: FormsContext): CollectionConfig[] {
         remember(slugs.versions, 'form'),
         ...(options.uploads ? [remember(slugs.files, 'form')] : []),
       ],
-      afterDelete: [forget, ({ id, req }) => deleteRegister(context, req.payload, id, req)],
+      afterDelete: [forget, ({ id, req }) => deleteRegister(context, req.payload, id, req), ({ id, req }) => deleteCounts(context, req.payload, id, req)],
       afterError: [
         async ({ req }) => {
           // A save that failed must not stand in the way of the next one. With transactions the lock is gone already.
@@ -295,7 +297,7 @@ export function createCollections(context: FormsContext): CollectionConfig[] {
   }
 
   const files = options.uploads ? { files: fileCollection(context, { create: nobody, read: readFiles(context, read), update: nobody, delete: nobody }) } : {}
-  const all: Partial<Record<keyof typeof slugs, CollectionConfig>> = { forms, versions, responses, deliveries, locks: lockCollection(slugs.locks), places: placesCollection(slugs.places), ...files }
+  const all: Partial<Record<keyof typeof slugs, CollectionConfig>> = { forms, versions, responses, deliveries, locks: lockCollection(slugs.locks), places: placesCollection(slugs.places), ...(options.insights !== false && { counts: countsCollection(slugs.counts) }), ...files }
   for (const { slug, fields } of Object.values(all)) context.fields.set(slug, new Set(fields.flatMap((field) => ('name' in field ? [field.name] : []))))
   return (Object.entries(all) as [keyof typeof slugs, CollectionConfig][]).map(([name, collection]) => options.overrides?.[name]?.(collection) ?? collection)
 }

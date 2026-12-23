@@ -1,14 +1,16 @@
 import { commitTransaction, headersWithCors, initTransaction, killTransaction, type Endpoint, type Payload, type PayloadRequest, type Where } from 'payload'
-import { checkAnswers, checkFile, checksOf, evaluateForm, extensionData, fileType, FORM_POOL, misfits, missingTypes, outdated, placeLimits, readAnswers, ruleHolds, validateDefinition, validateFollowUps, type AnswerError, type FileSettings, type FormDefinition } from '../core/index.js'
+import { checkAnswers, checkFile, checksOf, evaluateForm, extensionData, fileType, FORM_POOL, getSteps, misfits, missingTypes, outdated, placeLimits, readAnswers, ruleHolds, validateDefinition, validateFollowUps, type AnswerError, type Evaluation, type FileSettings, type FormDefinition } from '../core/index.js'
 import { isRecord, own } from '../core/util.js'
 import { findLive, followUpsOf, forVisitors, latestVersion, toId, type FormLookup, type VersionDoc } from './live.js'
 import type { FormsContext, VerifyArgs } from './options.js'
 import { art } from './art.js'
 import { changeBooking } from './bookings.js'
 import { columns, heading, responseRow, row } from './csv.js'
+import { addCounts, isCounted } from './counts.js'
 import { deleteExpired, deliver, deliverDue, planFollowUps } from './followUps.js'
 import { readBytes, readJson, reply } from './http.js'
 import { contentFits, deleteAbandonedFiles, findFiles, maxFileBytes, storeFile, tooManyWaiting } from './files.js'
+import { createInsightsEndpoints } from './insights.js'
 import { safeMessage } from './log.js'
 import { newId } from './ids.js'
 import { openRegister, placesNow, type Booking, type Full } from './places.js'
@@ -191,9 +193,18 @@ export function createEndpoints(context: FormsContext): Endpoint[] {
           return refuse(req, 'unavailable')
         }
       }
+      await countSent(payload, live, version, seen)
       await followUp(payload, live, done.ready)
       return accept(req, done.booking)
     },
+  }
+
+  /** So that the last page isn't where they stopped. A response counts with or without it. */
+  async function countSent(payload: Payload, { form }: NonNullable<FormLookup>, { number, definition }: VersionDoc, seen: Evaluation) {
+    if (!isCounted(context, form).insights) return
+    const last = getSteps(definition, seen).at(-1)?.page.id
+    await addCounts(context, payload, form.id, number, ['sent', ...(last ? [`passed:${last}` as const] : [])])
+      .catch((error: unknown) => payload.logger.error({ msg: `[payload-forms] could not count a response to form ${form.id}: ${safeMessage(error)}` }))
   }
 
   /** Everything after a response is stored. The visitor waits for it only briefly. */
@@ -396,7 +407,7 @@ export function createEndpoints(context: FormsContext): Endpoint[] {
     },
   }
 
-  return [picture, read, submit, test, places, exportCsv, ...(options.uploads ? [upload] : [])]
+  return [picture, read, submit, test, places, exportCsv, ...(options.uploads ? [upload] : []), ...(options.insights === false ? [] : createInsightsEndpoints(context, { limit, mayRespond, usableVersion }))]
 }
 
 const PLACE: Record<string, string> = { confirmed: 'Has a place', waiting: 'Waiting', canceled: 'Canceled' }

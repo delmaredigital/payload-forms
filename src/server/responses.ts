@@ -30,6 +30,8 @@ export interface StartedResponse {
   /** What happens once someone who waits gets a place. */
   later?: PlannedFollowUp[] | null
 }
+/** Responses that stay. Nobody should act on one that may still be taken back. */
+export const ACCEPTED: Where = { or: [{ state: { exists: false } }, { state: { in: ['accepted', 'granting'] } }] }
 /** The follow-ups that are ready now, or why a response can't be accepted. */
 export type Completed = { ready: Id[]; booking?: Booking | null } | { refused: 'files' | 'canceled' } | ({ refused: 'full' } & Full)
 

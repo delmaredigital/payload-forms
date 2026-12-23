@@ -44,6 +44,14 @@ const like = ({ options, slugs }: FormsContext, operation: 'read' | 'update' | '
   return wheres.length > 1 ? { and: wheres } : wheres[0] ?? true
 }
 export const likeForm = (context: FormsContext, operation: 'read' | 'update' | 'delete'): Access => like(context, operation, (where) => ofForm(byOwner(where)))
+/**
+ * Whether someone may read the responses to this form, also when there are none
+ * to ask about yet. A site's own rule for responses counts on top: see `insights.ts`.
+ */
+export async function mayReadLike(context: FormsContext, req: PayloadRequest, id: number | string): Promise<boolean> {
+  const allowed = await like(context, 'read', byOwner)({ req })
+  return Boolean(allowed) && formMatches(context, req, id, typeof allowed === 'object' ? allowed : {})
+}
 /** Whether someone may delete all responses of this form. It asks the responses, because a site can have its own rule for them. */
 export async function mayDeleteResponses({ slugs }: FormsContext, req: PayloadRequest, id: number | string): Promise<boolean> {
   const allowed = await req.payload.collections[slugs.responses]!.config.access.delete({ req })
