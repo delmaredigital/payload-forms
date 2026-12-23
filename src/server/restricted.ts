@@ -1,7 +1,8 @@
 import { APIError, type Access, type CollectionBeforeChangeHook, type Field, type FieldHook, type PayloadRequest, type Where } from 'payload'
 import type { FormDefinition } from '../core/index.js'
-import { isRecord, stableStringify } from '../core/util.js'
-import { addedFields, fieldsIn, formMatches, ofForm, valueAt } from './access.js'
+import { isRecord } from '../core/util.js'
+import { fieldsIn, formMatches, ofForm, pathsOf } from './access.js'
+import { changedIn, hasResponses, storedForm } from './moves.js'
 import { isEncrypted } from './encrypt.js'
 import { safeMessage } from './log.js'
 import type { FormsContext } from './options.js'
@@ -63,8 +64,8 @@ function seesThere(context: FormsContext, req: PayloadRequest, form: number | st
   return forms.get(form)!
 }
 
-/** Relationships as ids, so that the same one always looks the same. */
-const plain = (value: unknown): string => stableStringify(isRecord(value) && 'id' in value ? value.id : value ?? null)
+/** What a form says. A rule on who sees restricted answers can look at anything else. */
+const CONTENT = new Set(['definition', 'followUps', 'extensions', 'autosaved', 'id', 'createdAt', 'updatedAt', 'deletedAt', 'createdBy', 'updatedBy', '_status'])
 
 /**
  * Where a condition decides who sees restricted answers, changing the form can
@@ -76,14 +77,12 @@ export const keepRestricted = (context: FormsContext): CollectionBeforeChangeHoo
   const sees = await askRestricted(context, req)
   if (typeof sees === 'boolean') return data
   const id = originalDoc.id as number | string
-  const { forms, responses } = context.slugs
+  const { flattenedFields } = req.payload.collections[context.slugs.forms]!.config
+  // When the rule failed, any of them could be the one that decides.
+  const paths = sees ? fieldsIn(sees) : pathsOf(flattenedFields).filter((name) => !CONTENT.has(name))
   // Compared with the form itself and not with its latest draft, because the form decides.
-  const form = await req.payload.findByID({ collection: forms, id, draft: false, depth: 0, disableErrors: true, showHiddenFields: true, req, overrideAccess: true }) as unknown as Record<string, unknown> | null
-  // When the rule failed, any field that was added could be the one that decides.
-  const paths = sees ? fieldsIn(sees) : addedFields(req.payload.collections[forms]!.config, context.fields.get(forms))
-  const changed = paths.filter((path) => { const value = valueAt(data, path); return value !== undefined && plain(value) !== plain(valueAt(form, path)) })
-  if (!changed.length || (sees && await formMatches(context, req, id, sees))) return data
-  if (!(await req.payload.count({ collection: responses, where: { form: { equals: id } }, req, overrideAccess: true })).totalDocs) return data
+  const changed = changedIn(paths, data, await storedForm(context, req, id), flattenedFields)
+  if (!changed.length || (sees && await formMatches(context, req, id, sees)) || !(await hasResponses(context, req, id))) return data
   throw new APIError(`You can’t change ${changed.map((name) => `“${name}”`).join(', ')} on this form, because it decides who sees its restricted answers. Ask someone who may see them.`, 403, null, true)
 }
 

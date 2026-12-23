@@ -161,6 +161,8 @@ describe.each([['Payload’s multi-tenant plugin', official], ['a rule of the si
       expect(refused.status).toBe(403)
       expect(refused.body.errors[0].message).toContain('“tenant”')
     }
+    const odd = await site.request('PATCH', `/forms/${formA}?depth=0`, { tenant: { id: b }, _status: 'published' }, { as: both })
+    expect(odd.status).toBeGreaterThanOrEqual(400)
     const many = await site.request('PATCH', `/forms?where[id][equals]=${formA}&depth=0`, { tenant: b, _status: 'published' }, { as: both })
     expect(many.body.docs ?? []).toEqual([])
     expect(JSON.stringify((await get('/form-responses', both)).body)).not.toContain('Health of of-a')
@@ -187,6 +189,25 @@ describe.each([['Payload’s multi-tenant plugin', official], ['a rule of the si
     expect(await getLiveForm(site.payload, formA, { where: where(b) })).toBeNull()
     const page = { content: [formA, formB].map((id) => ({ type: 'Form', props: { form: { id } } })) }
     expect(Object.keys(await getFormsInPage(site.payload, page, { where: where(b) }))).toEqual([String(formB)])
+  })
+
+  it('keeps a form where its editors may put it', async () => {
+    const { ann, bob } = people
+    const patch = (as: string, data: object, query = '') => site.request('PATCH', `/forms/${formB}?depth=0${query}`, data, { as })
+    const stored = async () => (await site.payload.findByID({ collection: 'forms' as never, id: formB, depth: 0, overrideAccess: true }) as unknown as { tenant: Id }).tenant
+    // Giving it away would send emails and create records in the name of A.
+    for (const query of ['', '&draft=true']) expect((await patch(bob, { tenant: a, _status: query ? 'draft' : 'published' }, query)).status).toBeGreaterThanOrEqual(400)
+    expect((await site.request('PATCH', `/forms?where[id][equals]=${formB}`, { tenant: a, _status: 'published' }, { as: bob })).body.docs ?? []).toEqual([])
+    expect(await stored()).toBe(b)
+    expect((await site.request('POST', `/forms/${formB}/duplicate?depth=0`, { tenant: a }, { as: bob })).status).toBeGreaterThanOrEqual(400)
+    // A move that isn't published yet doesn't give the other team the responses.
+    await site.payload.update({ collection: 'forms' as never, id: formB, draft: true, data: { tenant: a, _status: 'draft' } as never, overrideAccess: true })
+    const taken = await patch(ann, { _status: 'published' })
+    expect([taken.status, taken.body.errors[0].message]).toEqual([403, expect.stringContaining('about to move')])
+    expect(await stored()).toBe(b)
+    expect(await list('form-responses', ann)).toHaveLength(1)
+    await site.payload.update({ collection: 'forms' as never, id: formB, data: { tenant: b, _status: 'published' } as never, overrideAccess: true })
+    expect((await patch(bob, { title: 'B', tenant: b, _status: 'published' })).status).toBe(200)
   })
 
   it('refuses a new form that its maker could not open', async () => {
@@ -227,6 +248,7 @@ describe('what a rule on forms means for what belongs to them', () => {
   let openToAll = false
   let site: Site
   let own: Id
+  let other: Id
   const forms: Id[] = []
   beforeAll(async () => {
     const teams: CollectionConfig = { slug: 'tenants', fields: [{ name: 'name', type: 'text' }, { name: 'tags', type: 'select', hasMany: true, options: ['x', 'y'] }] }
@@ -239,6 +261,7 @@ describe('what a rule on forms means for what belongs to them', () => {
     const team = async (name: string, tags: string[]) => ((await site.payload.create({ collection: 'tenants' as never, data: { name, tags } as never, overrideAccess: true })) as unknown as { id: Id }).id
     const [one, two] = [await team('One', ['x']), await team('Two', ['y'])]
     own = one
+    other = two
     for (const data of [{ tenant: one, rank: 1, place: { city: 'Rome' } }, { tenant: two, rank: 2, others: [one] }, { rank: 3, others: [one, two] }, {}]) {
       forms.push((await site.createForm({ title: `Form ${forms.length}`, ...data })).id)
       await site.submit(forms.at(-1), { answers: { email: 'a@example.com' } })
@@ -270,7 +293,7 @@ describe('what a rule on forms means for what belongs to them', () => {
     let answer = (): boolean | Where => ({ 'place.city': { equals: 'Rome' } })
     const other = await createSite({
       access: { readRestricted: () => answer() },
-      overrides: { forms: (collection) => ({ ...collection, fields: [...collection.fields, { name: 'place', type: 'group', fields: [{ name: 'city', type: 'text' }, { name: 'zip', type: 'text' }] }] }) },
+      overrides: { forms: (collection) => ({ ...collection, fields: [...collection.fields, { type: 'row', fields: [{ name: 'place', type: 'group', fields: [{ name: 'city', type: 'text' }, { name: 'zip', type: 'text' }] }] }] }) },
     })
     const { id } = await other.createForm({ place: { city: 'Oslo', zip: '1' } })
     await other.submit(id, { answers: { email: 'a@example.com' } })
@@ -278,8 +301,12 @@ describe('what a rule on forms means for what belongs to them', () => {
     expect(await change({ place: { zip: '2' } })).toBe(200)
     expect(await change({ place: { city: 'Oslo', zip: '3' } })).toBe(200)
     expect(await change({ place: { city: 'Rome' } })).toBe(403)
+    // Nothing that is added to it makes it look unchanged.
+    for (const more of [{ id: 'Oslo' }, { relationTo: 'x', id: 'Oslo' }, { id: null }]) expect(await change({ place: { ...more, city: 'Rome' } })).toBe(403)
+    await change({ 'place.city': 'Rome' })
+    expect((await other.payload.findByID({ collection: 'forms' as never, id, overrideAccess: true }) as unknown as { place: { city: string } }).place.city).toBe('Oslo')
     answer = () => { throw new Error('No connection') }
-    expect(await change({ title: 'New' })).toBe(200)
+    expect(await change({ definition: relabeled('New'), place: { city: 'Oslo' } })).toBe(200)
     expect(await change({ place: { city: 'Rome' } })).toBe(403)
   })
 
@@ -287,6 +314,19 @@ describe('what a rule on forms means for what belongs to them', () => {
     const strict = await createSite({ overrides: { forms: (collection) => ({ ...collection, access: { ...collection.access, read: () => ({ title: { equals: 'Open' } }) } }) } })
     for (const title of ['Open', 'Closed']) await strict.submit((await strict.createForm({ title })).id, { answers: { email: 'a@example.com' } })
     for (const path of ['/forms', '/forms/versions', '/form-versions', '/form-responses']) expect((await strict.request('GET', path, undefined, { as: strict.tokens.editor })).body.docs, path).toHaveLength(1)
+  })
+
+  it.each<[string, () => Where, () => object, boolean]>([
+    ['another team', () => ({ tenant: { equals: own } }), () => ({ tenant: other }), false], ['no team', () => ({ tenant: { equals: own } }), () => ({ tenant: null }), false],
+    ['one of their teams', () => ({ tenant: { in: [own, other] } }), () => ({ tenant: other }), true], ['a team by its name', () => ({ 'tenant.name': { in: ['One', 'Two'] } }), () => ({ tenant: other }), true],
+    ['a team with another name', () => ({ 'tenant.name': { equals: 'One' } }), () => ({ tenant: other }), false], ['another team that a second part allows', (): Where => ({ or: [{ tenant: { equals: own } } as Where, { rank: { less_than: 5 } }] }), () => ({ tenant: other }), true],
+    ['another city', () => ({ 'place.city': { not_equals: 'Oslo' } }), () => ({ place: { city: 'Oslo' } }), false], ['a city that is allowed', () => ({ 'place.city': { not_equals: 'Oslo' } }), () => ({ place: { city: 'Bari' } }), true],
+    ['something that only the database could tell', () => ({ 'place.city': { like: 'Rom' } }), () => ({ place: { city: 'Romance' } }), false], ['anything else', () => ({ 'place.city': { like: 'Rom' } }), () => ({ title: 'Form 0' }), true],
+  ])('a form can move to %s, or not', async (_, make, data, fine) => {
+    rule = make()
+    const { status } = await site.request('PATCH', `/forms/${forms[0]}`, { ...data(), _status: 'published' }, { as: site.tokens.editor })
+    expect(status).toBe(fine ? 200 : 403)
+    await site.payload.update({ collection: 'forms' as never, id: forms[0]!, data: { tenant: own, place: { city: 'Rome' }, _status: 'published' } as never, overrideAccess: true })
   })
 
   it('nobody makes a form outside their own query, also when they could read it', async () => {
@@ -350,7 +390,12 @@ it('says when something could not be deleted, and finishes it later', async () =
   await site.submit(form.id, { answers: { email: 'a@example.com' } })
   const left = async () => (await site.payload.count({ collection: 'form-deliveries' as never, overrideAccess: true })).totalDocs
   expect(await left()).toBe(1)
-  await expect(deleteForms(site.payload, { where: { id: { equals: form.id } } })).rejects.toThrow('could not delete the responses')
+  await expect(deleteForms(site.payload, { where: { id: { equals: form.id } } })).rejects.toThrow(/could not delete the responses(?!.*Storage)/)
+  // Without transactions, the response is gone and its follow-up is left. Nobody but the log learns why.
+  const log = vi.spyOn(site.payload.logger, 'error')
+  await runFormTasks(site.payload)
+  const problem = expect.objectContaining({ msg: expect.stringContaining('Storage is away') })
+  if (!process.env.POSTGRES_URL) expect(log).toHaveBeenCalledWith(problem)
   broken = false
   await deleteForms(site.payload, { where: { id: { equals: form.id } } })
   await runFormTasks(site.payload)

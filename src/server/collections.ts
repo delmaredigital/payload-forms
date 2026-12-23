@@ -10,6 +10,7 @@ import { fileCollection } from './files.js'
 import { hideRestricted, keepRestricted, noFilters, readFiles, restrictedFields, restrictedIn } from './restricted.js'
 import { upgradeDefinition, upgradeHooks, upgradeSettings } from './versions.js'
 import { latestVersion, type VersionDoc } from './live.js'
+import { keepInReach } from './moves.js'
 import { claim, lockCollection, release } from './locks.js'
 import type { BuilderSettings, FormsContext } from './options.js'
 
@@ -111,6 +112,7 @@ export function createCollections(context: FormsContext): CollectionConfig[] {
     endpoints: createEndpoints(context),
     hooks: {
       beforeChange: [
+        keepInReach(context),
         keepRestricted(context),
         async ({ data, originalDoc, operation, req }) => {
           // The builder says which version it started from, so two people can't undo each other's work unseen.
@@ -132,7 +134,8 @@ export function createCollections(context: FormsContext): CollectionConfig[] {
           // Payload can't check a query before something exists. Nobody may make a form for a team that isn't theirs, or
           // one in the builder that is gone right away because it belongs to none.
           if (operation === 'create' && req.user && !overrideAccess) {
-            const allowed = await manage({ req })
+            // Whoever may only create forms gets no query here, and can.
+            const allowed = await req.payload.collections[slugs.forms]!.config.access.update({ req, id: doc.id })
             const mine = (typeof allowed !== 'object' || await formMatches(context, req, doc.id, allowed))
               && (req.query?.start !== 'true' || await req.payload.findByID({ collection: slugs.forms, id: doc.id, draft: true, depth: 0, disableErrors: true, req, overrideAccess: false }))
             if (!mine) {
@@ -339,7 +342,10 @@ const forget: CollectionAfterDeleteHook = async ({ id, req, collection }) => {
     if (!ids.length) continue
     const { errors } = await req.payload.delete({ collection: part, where: { id: { in: ids } }, depth: 0, req, overrideAccess: true })
     // Payload only lists them. With transactions this brings everything back. Without, `deleteLeftovers` finishes it.
-    if (errors.length) throw new APIError(`Not everything that belongs to this could be deleted: ${errors.map(({ message }) => message).join(' ')}`, 500, null, true)
+    if (errors.length) {
+      req.payload.logger.error({ msg: `[payload-forms] could not delete everything in "${part}": ${undeleted(errors)}` })
+      throw new APIError('Not everything that belongs to this could be deleted. Try again, or ask your developer to look at the server’s log.', 500, null, true)
+    }
   }
   parts.delete(owner)
 }
@@ -365,9 +371,12 @@ async function thinVersions(slug: string, req: PayloadRequest, id: number | stri
   await req.payload.db.deleteVersions({ collection: slug as never, where: { id: { equals: previous.id } }, req })
 }
 
+const undeleted = (errors: { id: number | string; message: string }[]) => errors.map(({ id, message }) => `${id} (${message})`).join(', ')
+
 /** Finishes deletions that stopped halfway. The database has emptied the relationship by then. Files are tidied up with the abandoned ones. */
 export async function deleteLeftovers({ slugs }: FormsContext, payload: Payload): Promise<void> {
   for (const [collection, field] of [[slugs.deliveries, 'response'], [slugs.versions, 'form']] as const) {
-    await payload.delete({ collection, where: { [field]: { exists: false } }, depth: 0, overrideAccess: true })
+    const { errors } = await payload.delete({ collection, where: { [field]: { exists: false } }, depth: 0, overrideAccess: true })
+    if (errors.length) payload.logger.error({ msg: `[payload-forms] could not tidy up "${collection}": ${undeleted(errors)}` })
   }
 }

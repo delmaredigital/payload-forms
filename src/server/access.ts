@@ -1,4 +1,4 @@
-import type { Access, CollectionConfig, PayloadRequest, Where } from 'payload'
+import type { Access, FlattenedField, PayloadRequest, SanitizedCollectionConfig, Where } from 'payload'
 import { isRecord } from '../core/util.js'
 import type { FormsContext } from './options.js'
 
@@ -50,17 +50,32 @@ export async function formMatches({ slugs }: FormsContext, req: Pick<PayloadRequ
 export const fieldsIn = (where: Where): string[] => [...new Set(Object.entries(where).flatMap(([key, value]) =>
   (/^(and|or)$/i.test(key) && Array.isArray(value) ? value.flatMap(fieldsIn) : [key])))].filter((path) => path !== 'id')
 
-/** What is at a path, up to the first relationship: what comes after it isn't part of the form. */
-export function valueAt(doc: unknown, path: string): unknown {
+/**
+ * What is at a path, as far as it is part of the form: a relationship ends it.
+ * The site's fields say where that is, and never what someone sent. `rest` is
+ * what is left of the path then.
+ */
+export function locate(doc: unknown, path: string, fields: readonly FlattenedField[]): { value: unknown; field?: FlattenedField; rest: string } {
+  const parts = path.split('.')
   let value = doc
-  for (const part of path.split('.')) {
-    if (!isRecord(value) || (value !== doc && ('id' in value || 'relationTo' in value))) break
-    value = value[part]
+  let field: FlattenedField | undefined
+  let inside: readonly FlattenedField[] | undefined = fields
+  while (inside && parts.length) {
+    const part = parts.shift()!
+    field = inside.find(({ name }) => name === part)
+    value = isRecord(value) ? value[part] : undefined
+    inside = field && (field.type === 'group' || field.type === 'tab') ? field.flattenedFields : undefined
   }
-  return value
+  return { value, field, rest: parts.join('.') }
 }
+export const valueAt = (doc: unknown, path: string, fields: readonly FlattenedField[]): unknown => locate(doc, path, fields).value
+
+/** Every field with a value of its own, those in groups by their path. */
+export const pathsOf = (fields: readonly FlattenedField[]): string[] =>
+  fields.flatMap((field) => (field.type === 'group' || field.type === 'tab' ? pathsOf(field.flattenedFields).map((path) => `${field.name}.${path}`) : [field.name]))
 
 const PAYLOADS = new Set(['id', 'createdAt', 'updatedAt', 'deletedAt', 'createdBy', 'updatedBy', '_status'])
 /** The fields a site or another plugin added to a collection. `own` are the plugin's. */
-export const addedFields = ({ fields }: Pick<CollectionConfig, 'fields'>, own: ReadonlySet<string> = new Set()): string[] =>
-  fields.flatMap((field) => ('name' in field && field.type !== 'ui' && !own.has(field.name) && !PAYLOADS.has(field.name) ? [field.name] : []))
+export const addedFields = ({ flattenedFields }: Pick<SanitizedCollectionConfig, 'flattenedFields'>, own: ReadonlySet<string> = new Set()): string[] =>
+  // Also those inside rows, collapsibles and tabs.
+  flattenedFields.flatMap((field) => (!own.has(field.name) && !PAYLOADS.has(field.name) ? [field.name] : []))
