@@ -18,13 +18,15 @@ function askRestricted({ options }: FormsContext, req: PayloadRequest): Promise<
   if (!rule) return Promise.resolve(false)
   // Asked once per request, not once per response. The user is part of the key, because a request can be reused for someone else.
   const known = (req.context.payloadFormsSees ??= new Map()) as Map<unknown, Promise<boolean | Where | undefined>>
-  const before = known.get(req.user)
+  // A site can let someone in without a user, such as with a key in a header.
+  const who = req.user ?? req
+  const before = known.get(who)
   if (before) return before
   const answer = Promise.resolve().then(() => rule({ req })).then((may) => (isRecord(may) ? byOwner(may as Where) : may === true), (error: unknown) => {
     req.payload.logger.error({ msg: `[payload-forms] \`access.readRestricted\` failed, so nobody sees restricted answers: ${safeMessage(error)}` })
     return undefined
   })
-  known.set(req.user, answer)
+  known.set(who, answer)
   return answer
 }
 
@@ -73,7 +75,7 @@ const CONTENT = new Set(['definition', 'followUps', 'extensions', 'autosaved', '
  * they weren't meant to. So only those who may see the answers can do that.
  */
 export const keepRestricted = (context: FormsContext): CollectionBeforeChangeHook => async ({ data, operation, originalDoc, overrideAccess, req }) => {
-  if (overrideAccess || !req.user || !context.options.access?.readRestricted) return data
+  if (overrideAccess || !context.options.access?.readRestricted) return data
   const sees = await askRestricted(context, req)
   if (typeof sees === 'boolean') return data
   if (operation !== 'update') {

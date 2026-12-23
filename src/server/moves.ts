@@ -46,7 +46,7 @@ export const noteRestore: CollectionBeforeOperationHook = ({ args, operation, re
  * It runs before anything is written: many databases can't take it back.
  */
 export const keepInReach = (context: FormsContext): CollectionBeforeChangeHook => async ({ data, operation, originalDoc, overrideAccess, req }) => {
-  if (overrideAccess || !req.user) return data
+  if (overrideAccess) return data
   const { access, flattenedFields } = req.payload.collections[context.slugs.forms]!.config
   const manage = await (context.options.access?.manage ?? isAdminUser)({ req })
   if (operation !== 'update') {
@@ -91,7 +91,7 @@ export const keepInReach = (context: FormsContext): CollectionBeforeChangeHook =
  * published last, because that is what the cleanup goes by.
  */
 export const keepResponses = (context: FormsContext): CollectionBeforeChangeHook => async ({ data, operation, originalDoc, overrideAccess, req }) => {
-  if (operation !== 'update' || overrideAccess || !req.user || data._status === 'draft' || req.context.payloadFormsRestoresDraft) return data
+  if (operation !== 'update' || overrideAccess || data._status === 'draft' || req.context.payloadFormsRestoresDraft) return data
   const id = originalDoc.id as number | string
   const days = (data.keepDays === undefined ? originalDoc.keepDays : data.keepDays) as number | null | undefined
   if (!days) return data

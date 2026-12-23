@@ -453,14 +453,25 @@ describe('what a rule on forms means for what belongs to them', () => {
   it('nor by keeping one language as a draft', async () => {
     const site = await createSite({
       overrides: { forms: (collection) => ({ ...collection, versions: { ...(collection.versions as object), drafts: { ...((collection.versions as { drafts: object }).drafts), localizeStatus: true } }, access: { ...collection.access, delete: () => false }, fields: [...collection.fields, { name: 'intro', type: 'text', localized: true }] } as CollectionConfig) },
-    }, { plugins: [(config) => ({ ...config, experimental: { ...config.experimental, localizeStatus: true }, localization: { locales: ['en', 'de'], defaultLocale: 'en' } })] })
+    }, { plugins: [(config) => ({ ...config, experimental: { ...config.experimental, localizeStatus: true }, localization: { locales: ['en', 'de'], defaultLocale: 'en', fallback: false } })] })
+    for (const query of ['', '&locale=de', '&locale=all', '&draft=true']) for (const _status of ['draft', 'published', undefined]) {
+      const { id } = await site.createForm({ keepDays: 30 })
+      await site.payload.update({ collection: 'forms' as never, id, locale: 'de', data: { _status: 'published' } as never, overrideAccess: true })
+      await site.submit(id, { answers: { email: 'a@example.com' } })
+      await site.request('PATCH', `/forms/${id}?select[title]=true${query}`, { keepDays: 1, ...(_status && { _status }) }, { as: site.tokens.editor })
+      const { docs: [version] } = await site.payload.find({ collection: 'form-versions' as never, where: { form: { equals: id } }, sort: '-number', limit: 1, overrideAccess: true })
+      expect((version as unknown as { keepDays: number }).keepDays, `${query} ${_status}`).toBe(30)
+    }
+  })
+
+  it('nor without a user, where a site lets in requests with a key', async () => {
+    const key = ({ req }: { req: { headers: Headers } }) => req.headers.get('x-key') === 'yes'
+    const site = await createSite({ overrides: { forms: (collection) => ({ ...collection, access: { ...collection.access, update: key, delete: () => false } }) } })
     const { id } = await site.createForm({ keepDays: 30 })
     await site.submit(id, { answers: { email: 'a@example.com' } })
-    const kept = async () => (await site.payload.find({ collection: 'form-versions' as never, where: { form: { equals: id } }, sort: '-number', limit: 1, overrideAccess: true })).docs[0] as unknown as { keepDays: number }
-    for (const query of ['', '&locale=de', '&locale=all', '&draft=true']) for (const _status of ['draft', 'published', undefined]) {
-      await site.request('PATCH', `/forms/${id}?select[title]=true${query}`, { keepDays: 1, ...(_status && { _status }) }, { as: site.tokens.editor })
-      expect((await kept()).keepDays, `${query} ${_status}`).toBe(30)
-    }
+    const change = async (data: object) => (await site.request('PATCH', `/forms/${id}?depth=0`, { ...data, _status: 'published' }, { headers: { 'x-key': 'yes' } })).status
+    expect(await change({ title: 'New' })).toBe(200)
+    expect(await change({ keepDays: 1 })).toBe(403)
   })
 
   it('a field per language can not decide', async () => {
