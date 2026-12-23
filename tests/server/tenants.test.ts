@@ -612,6 +612,52 @@ it('asks again when a request is used for someone else', async () => {
   expect(await read()).not.toContain('Secret')
 })
 
+it.each([['a query', { tenant: { in: [1, 2] } }], ['a query about something else', { title: { not_equals: 'Locked' } }], ['a plain yes', true]])('lets nobody who may not see responses hand them to another team, with %s', async (_, update) => {
+  // The site lets this person build forms of both teams, but the responses are for others.
+  const site = await createSite({
+    access: { manage: () => false },
+    overrides: { forms: (collection) => ({ ...collection, access: { ...collection.access, read: ({ req }) => Boolean(req.user), update: ({ req }) => (req.user ? update as never : false) }, fields: [...collection.fields, tenantField as never] }) },
+  }, { collections: [{ slug: 'tenants', fields: [{ name: 'name', type: 'text' }] }] })
+  for (const name of ['One', 'Two']) await site.payload.create({ collection: 'tenants' as never, data: { name } as never, overrideAccess: true })
+  const { id } = await site.createForm({ tenant: 1 })
+  const move = (tenant: number, more: object = {}) => site.request('PATCH', `/forms/${id}?depth=0`, { tenant, ...more }, { as: site.tokens.editor })
+  // Without responses, there is nothing to give away.
+  expect([(await move(2)).status, (await move(1)).status]).toEqual([200, 200])
+  await site.submit(id, { answers: { email: 'secret@example.com' } })
+  expect((await move(2)).body.errors[0].message).toContain('only someone who has access to them')
+  expect((await move(1, { title: 'Other title' })).body.doc).toMatchObject({ tenant: 1, title: 'Other title' })
+})
+
+it.each([['none', { id: { in: [] } }], ['another form', { id: { equals: 999 } }], ['only drafts', { _status: { equals: 'draft' } }], ['forms of another kind', { title: { equals: 'Locked' } }]])('counts a rule that leaves this form out as not seeing it: %s', async (_, own) => {
+  const site = await createSite({
+    access: { manage: ({ req }) => (req.user ? own as never : false) },
+    overrides: { forms: (collection) => ({ ...collection, access: { ...collection.access, read: ({ req }) => Boolean(req.user), update: ({ req }) => Boolean(req.user) }, fields: [...collection.fields, tenantField as never] }) },
+  }, { collections: [{ slug: 'tenants', fields: [{ name: 'name', type: 'text' }] }] })
+  for (const name of ['One', 'Two']) await site.payload.create({ collection: 'tenants' as never, data: { name } as never, overrideAccess: true })
+  const { id } = await site.createForm({ tenant: 1 })
+  await site.submit(id, { answers: { email: 'secret@example.com' } })
+  const change = async (data: object) => (await site.request('PATCH', `/forms/${id}?depth=0`, data, { as: site.tokens.editor })).status
+  expect(await change({ tenant: 2 })).toBe(403)
+  expect((await site.payload.findByID({ collection: 'forms', id, depth: 0, overrideAccess: true } as never) as { tenant?: unknown }).tenant).toBe(1)
+})
+
+it('takes who made a form, and values per language, for something that can decide too', async () => {
+  const site = await createSite({
+    access: { manage: () => false },
+    overrides: { forms: (collection) => ({ ...collection, access: { ...collection.access, read: ({ req }) => Boolean(req.user), update: ({ req }) => Boolean(req.user) }, fields: [...collection.fields.filter((field) => !('name' in field) || field.name !== 'createdBy'), { name: 'createdBy', type: 'text' }, { name: 'team', type: 'text', localized: true }] }) },
+  }, { plugins: [(config) => ({ ...config, localization: { locales: ['en', 'de'], defaultLocale: 'en' } })] })
+  const { id } = await site.createForm({ createdBy: 'ann', team: 'one' })
+  await site.submit(id, { answers: { email: 'secret@example.com' } })
+  const change = async (data: object, locale = 'en') => (await site.request('PATCH', `/forms/${id}?depth=0&locale=${locale}`, data, { as: site.tokens.editor })).status
+  for (const locale of ['en', 'de', 'en', 'de']) expect(await change({ title: `Title ${locale}` }, locale), locale).toBe(200)
+  expect(await change({ createdBy: 'bob' })).toBe(403)
+  expect(await change({ team: 'two' })).toBe(403)
+  expect(await change({ team: 'two' }, 'de')).toBe(403)
+  await change({ team: { en: 'one', de: 'two' } }, 'all')
+  const { team } = await site.payload.findByID({ collection: 'forms', id, locale: 'all', overrideAccess: true } as never) as unknown as { team: Record<string, string> }
+  expect([team.en, team.de ?? 'one']).toEqual(['one', 'one'])
+})
+
 it('starts a form for the team that the site picks', async () => {
   const site = await createSite({
     access: { manage: ({ req }) => (req.user ? { tenant: { equals: 1 } } : false) },
