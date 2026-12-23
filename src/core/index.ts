@@ -3,7 +3,7 @@ export { conditionHolds, evaluateForm, missingTypes, OPERATORS, type Evaluation 
 export { misfits, validateDefinition, type DefinitionIssue } from './validate.js'
 export { builtInTypes, createQuestionTypes, defaultQuestionTypes, formatAnswer, LIMITS, type Address } from './questionTypes.js'
 export { defaultMessages, errorMessage } from './messages.js'
-export { checkAnswers, checkExtensions, extensionData, extensionOf, fullName, isExtensionName, isShortName, outdated, stamped, VERSIONS, withFullNames, type ExtensionCheck, type ExtensionCheckArgs, type ExtensionIssue } from './extensions.js'
+export { checkAnswers, checkExtensions, extensionData, extensionOf, fullName, isExtensionName, isShortName, outdated, ownError, stamped, VERSIONS, withFullNames, type ExtensionCheck, type ExtensionCheckArgs, type ExtensionIssue } from './extensions.js'
 export { isRecord, resolveText } from './util.js'
 export {
   contrast, CORNERS, DEFAULT_SHADE, defaultDesign, FONTS, isColor, isSafeUrl, LAYOUTS, mix, readableOn, textContrast, videoSource,

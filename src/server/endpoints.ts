@@ -110,7 +110,7 @@ export function createEndpoints(context: FormsContext): Endpoint[] {
 
       const digest = digestOf(context, payload, form.id, key, body.answers)
       /** The reply when this was sent before, for example when the connection dropped during the first reply. */
-      const repeated = async () => {
+      const repeated = async (again = false): Promise<Response | undefined> => {
         const started = await findStarted(context, payload, form.id, key)
         if (!started) return
         if (started.digest && started.digest !== digest) return refuse(req, 'keyUsed')
@@ -119,7 +119,8 @@ export function createEndpoints(context: FormsContext): Endpoint[] {
           const done = await complete(context, payload, started)
           if ('refused' in done) {
             // It can't be accepted anymore. Make room, so the next try can say what is missing.
-            await cancel(context, payload, started.id)
+            // Unless the first request was luckier a moment ago: then it's stored, and that counts.
+            if (!(await cancel(context, payload, started.id))) return again ? refuse(req, 'unavailable') : await repeated(true)
             return done.refused === 'full' ? refuseFull(req, latest.definition, done) : refuse(req, 'unavailable')
           }
           if (done.ready.length) await followUp(payload, live, done.ready)
@@ -407,8 +408,13 @@ export function createEndpoints(context: FormsContext): Endpoint[] {
       const id = toId(context, payload, req.routeParams?.id)
       const mine = { req, overrideAccess: false, depth: 0 } as const
       if (!req.user || id === undefined || !(await payload.findByID({ collection: slugs.forms, id, draft: true, disableErrors: true, ...mine }))) return refuse(req, 'notFound')
-      // Fails for those who may not read responses.
-      await payload.count({ collection: slugs.responses, where: { form: { equals: id } }, req, overrideAccess: false })
+      // The numbers count every response, so they are for those who may read every one. This fails for those who may read none.
+      const seesAll = async () => {
+        const everything = await payload.count({ collection: slugs.responses, where: { and: [{ form: { equals: id } }, { or: [{ state: { exists: false } }, { state: { in: ['accepted', 'granting'] } }] }] }, req, overrideAccess: true })
+        return (await payload.count({ collection: slugs.responses, where: { form: { equals: id } }, req, overrideAccess: false })).totalDocs >= everything.totalDocs
+      }
+      // Again, because someone may have deleted one in between.
+      if (!(await seesAll()) && !(await seesAll())) return refuse(req, 'notFound')
       const latest = await latestVersion(context, payload, id, req)
       const now = latest && await placesNow(context, payload, id, latest)
       return reply(req, now ? { waiting: now.waiting, waitingList: latest.definition.places?.waitingList === true, pools: [...now.limits].map(([pool, max]) => ({ pool, max, taken: now.taken.get(pool) ?? 0 })) } : { pools: [] }, 200)

@@ -12,6 +12,7 @@ import { upgradeDefinition, upgradeHooks, upgradeSettings } from './versions.js'
 import { latestVersion, type VersionDoc } from './live.js'
 import { keepInReach, keepResponses, noteRestore, refuseShorter } from './moves.js'
 import { claim, lockCollection, release } from './locks.js'
+import { lookAgain } from './responses.js'
 import { deleteRegister, givePlacesBack, placesCollection } from './places.js'
 import { safeMessage } from './log.js'
 import type { BuilderSettings, FormsContext } from './options.js'
@@ -262,9 +263,10 @@ export function createCollections(context: FormsContext): CollectionConfig[] {
     endpoints: createResponseEndpoints(context),
     hooks: {
       beforeChange: [keepStage(context)],
-      beforeDelete: [remember(slugs.deliveries, 'response'), ...(options.uploads ? [remember(slugs.files, 'response')] : [])],
-      afterDelete: [forget, async ({ doc, id, req }) => {
-        const form = isRecord(doc.form) ? doc.form.id as number | string : doc.form as number | string | null | undefined
+      beforeDelete: [remember(slugs.deliveries, 'response'), ...(options.uploads ? [remember(slugs.files, 'response')] : []), rememberForm(context)],
+      afterDelete: [forget, async ({ id, req }) => {
+        const form = formsOf(req).get(id)
+        formsOf(req).delete(id)
         if (form === null || form === undefined) return
         try {
           await givePlacesBack(context, req.payload, { form, id }, req)
@@ -396,6 +398,13 @@ const forget: CollectionAfterDeleteHook = async ({ id, req, collection }) => {
     }
   }
   parts.delete(owner)
+}
+
+/** The form of each response that is being deleted. What Payload hands on afterwards has only the fields the caller asked for. */
+const formsOf = (req: PayloadRequest) => (req.context.payloadFormsDeleting ??= new Map<unknown, number | string>()) as Map<unknown, number | string>
+const rememberForm = (context: FormsContext): CollectionBeforeDeleteHook => async ({ id, req }) => {
+  const form = (await lookAgain(context, req.payload, id, req))?.form
+  if (form !== undefined && form !== null) formsOf(req).set(id, form)
 }
 
 const savedByBuilder = (req: PayloadRequest) => req.query?.builder === 'true'

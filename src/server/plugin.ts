@@ -7,7 +7,7 @@ import { deleteAbandonedFiles } from './files.js'
 import { deleteExpired, deliverDue } from './followUps.js'
 import { findLive, forVisitors } from './live.js'
 import { release } from './locks.js'
-import { placesNow } from './places.js'
+import { placesNow, tidyRegisters } from './places.js'
 import { settleStarted } from './responses.js'
 import type { FormsContext, FormsPluginOptions, LiveForm } from './options.js'
 
@@ -64,6 +64,7 @@ export const formsPlugin = (given: FormsPluginOptions = {}): Plugin => (config) 
 export async function runFormTasks(payload: Payload, { limit = 50 }: { limit?: number } = {}): Promise<{ sent: number; failed: number; deleted: number }> {
   const context = contextOf(payload)
   await settleStarted(context, payload)
+  await tidyRegisters(context, payload)
   await deleteAbandonedFiles(context, payload)
   await deleteLeftovers(context, payload)
   // Long after anyone could still be working on the same thing.

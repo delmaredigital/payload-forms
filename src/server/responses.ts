@@ -131,7 +131,7 @@ export async function settleGrant(context: FormsContext, payload: Payload, { id,
   if (!(await updateIf(payload, context.slugs.responses, stillMine, accepted, req))) {
     // It took so long that someone else went on with it, or the response is gone.
     const stored = await lookAgain(context, payload, id, req)
-    if (stored?.booking !== 'confirmed') await givePlacesBack(context, payload, { form, id, only: { turn } }, req)
+    if (stored?.booking !== 'confirmed') await givePlacesBack(context, payload, { form, id, only: { turn }, wait: stored?.booking === 'waiting' }, req)
     return stored?.booking === 'confirmed' ? [] : undefined
   }
   const done = await complete(context, payload, { id, form, turn, todo, ...accepted }, { ...(req && { req }), ...(decided === undefined && { wait: 0 }) })
