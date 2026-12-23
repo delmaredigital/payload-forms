@@ -38,6 +38,7 @@
 
 - Saving a response, for example a note, no longer undoes what the server or a colleague changed at the same moment, such as a place, a status, a stage or who it is assigned to. No update through Payload writes the plugin's own bookkeeping anymore, so a follow-up that was sent isn't sent again.
   - The status of a follow-up in the log (`form-deliveries`) has a default value in the database now. Every site on Postgres or SQLite needs a migration for it.
+  - While developing on SQLite, where Payload changes the database by itself, the first start can stop with “index … already exists”. Nothing is lost: start it again.
 - On a MongoDB replica set, saving or deleting a response no longer fails when something else changes it at the same moment. It starts again by itself, with your hooks too. The Local API and GraphQL still give MongoDB's error.
 - On a database without transactions, deleting a response no longer reports a failure when the response is gone and only its place could not be given back yet.
 
