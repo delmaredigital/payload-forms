@@ -1,8 +1,8 @@
 import { defaultMessages } from '../core/index.js'
 import { localesFor } from '../core/util.js'
 
-/** Every English text the form shows by itself. Pass your own through `messages`. */
-export const defaultTexts: Record<string, string> = {
+/** What every form can need. A form that asks for money loads the rest: see `paymentTexts.ts`. */
+export const formTexts: Record<string, string> = {
   ...defaultMessages,
   start: 'Start',
   next: 'Continue',
@@ -33,38 +33,9 @@ export const defaultTexts: Record<string, string> = {
   payNext: 'You’ll pay {amount} on the next page.',
   payContinue: 'Continue to payment',
   payTestMode: 'Test mode: no real money moves.',
-  payLeavingTitle: 'Taking you to the payment page…',
-  payLeavingMessage: 'We’ve got your answers. You’ll pay {amount} there.',
-  payOpen: 'Open the payment page',
-  payCheckingTitle: 'Checking your payment…',
-  payCheckingMessage: 'This usually takes a few seconds.',
-  paySlowTitle: 'Your payment hasn’t shown up yet',
-  paySlowMessage: 'It can take a few minutes. Please don’t pay again.',
   payUnknownTitle: 'We can’t check your payment right now',
   payUnknownMessage: 'We’ve got your answers. If you’ve paid already, don’t pay again.',
   payCheck: 'Check again',
-  payOpenTitle: 'You haven’t paid yet',
-  payOpenMessage: 'We’ve got your answers. Pay to finish.',
-  payUntil: 'Your place is kept until {time}.',
-  payNow: 'Pay {amount}',
-  payChange: 'Change my answers',
-  payFailed: 'The payment page couldn’t be opened. Your answers are saved. Try again in a moment.',
-  payOffline: 'You seem to be offline. Try again when you’re connected.',
-  payPaid: 'Paid: {amount}',
-  payOnItsWayTitle: 'Your payment is on its way',
-  payOnItsWayMessage: 'It can take a few days to arrive. If you were given instructions for paying, follow them.',
-  payFailedTitle: 'Your payment didn’t go through',
-  payFailedMessage: 'We’ve got your answers, but no money arrived. You can try again.',
-  payFullTitle: 'There are no places left',
-  payFullMessage: 'Your place was only kept while the payment page was open. You haven’t paid anything.',
-  payNoPlaceTitle: 'You’ve paid, but you don’t have a place',
-  payNoPlaceMessage: 'We’ve got your answers and your {amount}. We’ll contact you about it.',
-  payClosedTitle: 'You can’t pay for this anymore',
-  payClosedMessage: 'The form was closed, or your place was canceled. You haven’t paid anything.',
-  payRefundedTitle: 'Your payment was refunded',
-  payRefundedMessage: 'It can take a few days until the money is back.',
-  payPretendTitle: 'Here they would pay {amount}',
-  payPretendMessage: 'Stripe’s payment page opens at this point. In this test, nothing is paid.',
   clearChoice: 'Clear',
   choiceIsFull: 'full',
   choiceWaiting: 'full, waiting list',
@@ -98,4 +69,4 @@ export function textsFor(languages: Languages | undefined, locale: string | unde
 
 export type Texts = (key: string, values?: Record<string, string | number>) => string
 export const createTexts = (custom: Record<string, string> = {}): Texts => (key, values = {}) =>
-  (custom[key] ?? defaultTexts[key] ?? key).replace(/\{(\w+)\}/g, (match, name: string) => String(values[name] ?? match))
+  (custom[key] ?? formTexts[key] ?? key).replace(/\{(\w+)\}/g, (match, name: string) => String(values[name] ?? match))

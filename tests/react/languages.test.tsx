@@ -13,7 +13,7 @@ const holes = (text: string) => [...text.matchAll(/\{\w+\}/g)].map(([hole]) => h
 const codes = readdirSync('src/languages').map((file) => file.replace('.ts', ''))
 it.each(codes)('%s has every text, with the same values in it', async (code) => {
   const texts = (await import(`../../src/languages/${code}.ts`))[code] as Record<string, string>
-  expect(Object.keys(texts)).toEqual(Object.keys(defaultTexts))
+  expect(Object.keys(texts).sort()).toEqual(Object.keys(defaultTexts).sort())
   for (const [key, text] of Object.entries(texts)) {
     expect([key, holes(text)]).toEqual([key, holes(defaultTexts[key]!)])
     expect(text.trim()).toBe(text)

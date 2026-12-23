@@ -1,6 +1,6 @@
 'use client'
 
-import { useCallback, useContext, useEffect, useMemo, useReducer, useRef, useState, type ComponentType, type CSSProperties, type FormEvent } from 'react'
+import { lazy, Suspense, useCallback, useContext, useEffect, useMemo, useReducer, useRef, useState, type ComponentType, type CSSProperties, type FormEvent } from 'react'
 import {
   answersFrom, checkAnswers, computedIn, createQuestionTypes, evaluateForm, fileEnding, FORM_POOL, formatMoney, getSteps, givenIn, missingTypes, paymentDue, placesFor, resolveText, withoutHidden,
   type AnswerCheck, type AnswerError, type Answers, type Evaluation, type FormDefinition, type Given, type QuestionType,
@@ -8,8 +8,9 @@ import {
 import { SiteExtensions, SiteLanguages, withVisitorExtensions, type VisitorExtension } from './extensions.js'
 import type { FieldProps, FormContext } from './fields.js'
 import type { UploadFile } from './FileField.js'
-import { PaymentView, takeReturn, type PaymentStart, type PaymentToMake } from './Payment.js'
+import { Boundary } from './Boundary.js'
 import { createProgress } from './progress.js'
+import { takeReturn, type PaymentStart, type PaymentToMake } from './returning.js'
 import { DoneAction, Frame, Screen, StepView } from './stage.js'
 import { createTexts, textsFor, type Languages } from './texts.js'
 
@@ -92,6 +93,10 @@ export interface PayloadFormProps {
 export type FormStyle = CSSProperties & Partial<Record<
   | '--pf-bg' | '--pf-text' | '--pf-muted' | '--pf-line' | '--pf-soft' | '--pf-field' | '--pf-accent' | '--pf-on-accent' | '--pf-mark' | '--pf-error'
   | '--pf-heading-font' | '--pf-body-font' | '--pf-radius' | '--pf-button-radius' | '--pf-space-block' | '--pf-space-inline' | '--pf-width', string>>
+
+// Forms that ask for no money never load it.
+const loadPayment = async () => ({ default: (await import('./Payment.js')).PaymentView })
+const PaymentView = lazy(loadPayment)
 
 /** Nobody can send it anymore, not even to wait. */
 const isFull = ({ places, definition }: FormToShow) => Boolean(places?.full.includes(FORM_POOL)) && !definition.places?.waitingList
@@ -252,6 +257,9 @@ function LiveForm(props: Omit<PayloadFormProps, 'extensions' | 'languages'>) {
     if (!remember) return
     try { if (token) sessionStorage.setItem(paymentKey, token); else sessionStorage.removeItem(paymentKey) } catch { /* see above */ }
   }, [remember, paymentKey])
+  // Before anyone needs it, so that sending the form goes straight on to the payment page.
+  const asksForMoney = Boolean(definition.payment)
+  useEffect(() => { if (asksForMoney) void loadPayment().catch(() => undefined) }, [asksForMoney])
   useEffect(() => {
     if (isTest || send || !form.definition.payment) return
     let stored: string | null = null
@@ -463,17 +471,24 @@ function LiveForm(props: Omit<PayloadFormProps, 'extensions' | 'languages'>) {
     return <div role="status"><Screen screen={{ title, message }} title={texts('waitingTitle')} message={title ? undefined : texts('waitingMessage')} context={context} focusRef={stepRef} /></div>
   }
   if (place === 'pay' && paying) {
-    const amount = paying.status && formatMoney(paying.status.amount, paying.status.currency, locale)
+    const { url } = paying.status ?? {}
+    // The rest of the page couldn't be loaded, for example because they went offline. Their answers are stored, and so is the way back here.
+    const broken = <div role="status"><Screen screen={{}} title={texts('payUnknownTitle')} message={texts('payUnknownMessage')} context={context} focusRef={stepRef} action={
+      url && /^https?:/.test(url) ? <a className="pf__button" href={url} target="_top">{texts('payContinue')}</a> : <button type="button" className="pf__button" onClick={() => location.reload()}>{texts('payCheck')}</button>
+    } /></div>
     return (
       <Frame {...frame} look={confirmation}>
-        {isTest
-          ? <div role="status"><Screen screen={{}} title={texts('payPretendTitle', { amount: amount ?? '' })} message={texts('payPretendMessage')} context={context} focusRef={stepRef} action={<button type="button" className="pf__button" onClick={() => { forget(); go('done') }}>{texts('next')}</button>} /></div>
-          : <PaymentView
-              key={paying.token} start={paying} url={`${serverURL}${path}/${form.id}/payment`} context={context} done={thanks} waiting={waitingNote()}
+        <Boundary fallback={broken}>
+          <Suspense fallback={<div className="pf__step" aria-busy="true" />}>
+            <PaymentView
+              key={paying.token} start={paying} url={`${serverURL}${path}/${form.id}/payment`} context={context} messages={messages} done={thanks} waiting={waitingNote()}
+              pretend={isTest ? () => { forget(); go('done') } : undefined}
               onChange={kept ? () => { storePayment(); payToken.current = ''; key.current = ''; sentAs.current = ''; store(values); void load.current().catch(() => undefined); go(0) } : undefined}
               onGone={() => { storePayment(); setPaying(undefined); go(form.closed ? 'closed' : isFull(live) ? 'full' : definition.welcome ? 'welcome' : 0) }}
               onSettled={({ state, amount, currency, test }) => { forget(); if (state === 'paid' && paying.returned && !thanked.current) { thanked.current = true; onPaid?.({ amount, currency, test: Boolean(test) }) } }}
-            />}
+            />
+          </Suspense>
+        </Boundary>
       </Frame>
     )
   }

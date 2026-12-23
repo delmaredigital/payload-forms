@@ -1,43 +1,11 @@
-import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { formatMoney } from '../core/index.js'
 import { localeTag } from '../core/util.js'
 import type { FormContext } from './fields.js'
+import { paymentTexts } from './paymentTexts.js'
+import type { PaymentStart, PaymentToMake } from './returning.js'
 import { Screen } from './stage.js'
-
-/** How a payment stands, as the server says. `token` lets this visitor ask again. */
-export interface PaymentToMake {
-  token: string
-  state: 'unpaid' | 'processing' | 'paid' | 'failed' | 'refunded' | 'waiting'
-  amount: number
-  currency: string
-  /** No real money moves. */
-  test?: boolean
-  /** The payment page. */
-  url?: string
-  heldUntil?: string
-  place?: 'full' | 'missing'
-  closed?: true
-}
-/** What this tab knows about a payment before it has asked. */
-export interface PaymentStart { token: string; status?: PaymentToMake; /** They are on their way to the payment page. */ leaving?: boolean; /** They come from the payment page, and it says that they paid. */ returned?: boolean }
-
-const PARAMETER = 'pf-payment'
-/** Whether this address says something about a payment for this form. Takes it off the address, so that nobody passes it on by accident. */
-export function takeReturn(form: string | number): PaymentStart | undefined {
-  const url = new URL(location.href)
-  const given = url.searchParams.get(PARAMETER)
-  // Another form on the page can be the one it is for.
-  if (!given?.startsWith(`${form}.`)) return
-  url.searchParams.delete(PARAMETER)
-  history.replaceState(history.state, '', url)
-  const [own, id, signature, paid] = given.split('.')
-  return { token: [own, id, signature].join('.'), returned: paid === 'paid' }
-}
-/** The token in the address, for a form that would otherwise be closed. */
-export const returnIn = (form: string | number): string | undefined => {
-  const given = typeof location === 'undefined' ? null : new URLSearchParams(location.search).get(PARAMETER)
-  return given?.startsWith(`${form}.`) ? given : undefined
-}
+import { createTexts } from './texts.js'
 
 /** Where they pay. Stripe’s page can't be shown inside another one. */
 function leave(url: string) {
@@ -56,6 +24,8 @@ export interface PaymentViewProps {
   start: PaymentStart
   url: string
   context: FormContext
+  /** The site's own words. */
+  messages?: Record<string, string>
   /** The thank-you page. */
   done: ReactNode
   /** The page for someone on the waiting list. */
@@ -66,9 +36,25 @@ export interface PaymentViewProps {
   onGone: () => void
   /** There is nothing left to wait for. */
   onSettled: (payment: PaymentToMake) => void
+  /** Only shows where they would pay, and goes on from there. */
+  pretend?: () => void
 }
 
-export function PaymentView({ start, url, context, done, waiting, onChange, onGone, onSettled }: PaymentViewProps) {
+export function PaymentView({ messages, ...props }: PaymentViewProps) {
+  const texts = useMemo(() => createTexts({ ...paymentTexts, ...messages }), [messages])
+  const context = { ...props.context, texts }
+  return props.pretend ? <Pretend {...props} context={context} pretend={props.pretend} /> : <Paying {...props} context={context} />
+}
+
+function Pretend({ start: { status }, context, pretend }: Pick<PaymentViewProps, 'start' | 'context'> & { pretend: () => void }) {
+  const { texts, locale } = context
+  const root = useRef<HTMLDivElement>(null)
+  useEffect(() => { root.current?.focus() }, [])
+  const amount = status ? formatMoney(status.amount, status.currency, locale) : ''
+  return <div role="status"><Screen screen={{}} title={texts('payPretendTitle', { amount })} message={texts('payPretendMessage')} context={context} focusRef={root} action={<button type="button" className="pf__button" onClick={pretend}>{texts('next')}</button>} /></div>
+}
+
+function Paying({ start, url, context, done, waiting, onChange, onGone, onSettled }: Omit<PaymentViewProps, 'messages' | 'pretend'>) {
   const { texts, locale } = context
   const [status, setStatus] = useState(start.status)
   const [mode, setMode] = useState<'leaving' | 'checking' | 'slow' | 'failed' | 'idle'>(start.leaving && start.status?.url ? 'leaving' : start.status && !start.returned ? 'idle' : 'checking')

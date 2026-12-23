@@ -6,7 +6,7 @@ import axe from 'axe-core'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { Payment } from '../../src/core/index.js'
 import { FormLoader } from '../../src/react/FormLoader.js'
-import type { PaymentToMake } from '../../src/react/Payment.js'
+import type { PaymentToMake } from '../../src/react/returning.js'
 import { PayloadForm, type FormToShow } from '../../src/react/PayloadForm.js'
 
 const form = (payment: Partial<Payment> = { amount: 25 }, more: Partial<FormToShow> = {}): FormToShow => ({
