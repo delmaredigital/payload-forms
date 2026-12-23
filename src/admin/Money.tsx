@@ -20,11 +20,13 @@ export const NO_PLACE = mark('Paid, but no place')
 /** Someone has to do something about these: give them a place, or the money back. */
 const lacksPlace = ({ payment, booking }: WithPlace) => isPaid(payment) && booking === 'canceled'
 const TROUBLE = { twice: mark('Paid twice'), deleted: mark('Paid, but deleted'), refund: mark('Refund failed') }
-/** A refund that failed. While their bank decides about all of it, or has decided, that is what counts. */
+/** What didn't get through when they gave money back, for all payments of a response. While their bank decides about all of it, or has decided, that is what counts. */
 const failedRefund = ({ payment, paymentProblem }: Paying) => {
   if (payment !== 'paid' && payment !== 'partlyRefunded' && payment !== 'refunded') return
   const { refund, secondRefund } = paymentProblem ?? {}
-  return [refund, secondRefund].find((one) => one && !one.past) ?? refund ?? secondRefund
+  const failed = [refund, secondRefund].filter((one) => one !== undefined)
+  const open = failed.filter(({ past }) => !past)
+  return open.length ? { amount: open.reduce((sum, { amount }) => sum + amount, 0) } : failed[0]
 }
 const troubleOf = (response: Paying) => {
   const failed = failedRefund(response)
@@ -57,6 +59,13 @@ export function paymentWhere(where: URLSearchParams, payment: string): void {
 function advise(response: WithPlace, t: Translate): string {
   const { payment, booking } = response
   const trouble = troubleOf(response)
+  const failed = failedRefund(response)
+  if (failed && !failed.past) {
+    // Stripe won't take another refund, so nothing here may ask for one.
+    if (trouble === 'deleted') return t('This payment came in after the response had been deleted, so its answers are gone. Open it in Stripe to see who paid.')
+    if (trouble === 'twice') return t('They paid for this twice, so they should get one of the two payments back.')
+    return lacksPlace(response) ? t('They also have no place. Instead of paying them back, you can give them one.') : ''
+  }
   if (trouble === 'deleted') return t('This payment came in after the response had been deleted, so its answers are gone. Open it in Stripe to see who paid, and refund it there if they should have their money back.')
   if (trouble === 'twice') return t('They paid for this a second time. Refund one of the two payments in Stripe.')
   if (lacksPlace(response)) return t('They paid, but have no place: it was canceled, or their payment came in too late. Give them a place, or refund them in Stripe.')
@@ -104,7 +113,7 @@ export function PaymentDetails({ response, request, path, onChanged }: { respons
       </div>
       {paymentRefunded ? <p>{t('{amount} given back.', { amount: money(paymentRefunded, response, t) })}</p> : null}
       {paidAt && <p>{t('Paid on {date}.', { date: new Date(paidAt).toLocaleString(t.locale, { dateStyle: 'medium', timeStyle: 'short' }) })}</p>}
-      {failedOne && <p>{t(failedOne.past ? 'A refund of {amount} failed. You’ve made another one since.' : 'A refund of {amount} failed, so you still have that money. Look in Stripe for the reason. Then refund it again, or pay them back another way.', { amount: money(failedOne.amount, response, t) })}</p>}
+      {failedOne && <p>{t(failedOne.past ? 'A refund failed earlier. You’ve given that money back since.' : '{amount} didn’t get through when you gave money back, so you still have it. Pay it back another way, such as by bank transfer: Stripe usually doesn’t allow another refund to the same card.', { amount: money(failedOne.amount, response, t) })}</p>}
       {advice && <p>{advice}</p>}
       <div className="pfb-money__links">
         {paymentLink && <a href={paymentLink} target="_blank" rel="noopener noreferrer">{t('Open in Stripe')}</a>}

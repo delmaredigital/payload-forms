@@ -121,12 +121,11 @@ function connect(secretKey: string, webhookSecret: string, test: boolean, apiURL
     /** One by one, because a refund can still fail later. */
     const sumRefunds = async () => {
       let refunded = 0
-      let most = 0
       const failedRefunds: FailedRefund[] = []
       // The latest comes first. A canceled one was their own choice.
       for await (const { id, status, amount, failure_reason: reason } of stripe.refunds.list({ payment_intent: reference!, limit: 100 })) {
-        if (status === 'failed') failedRefunds.push({ id, units: amount, ...(reason && { reason }), again: most >= amount })
-        else if (status !== 'canceled') { refunded += amount; most = Math.max(most, amount) }
+        if (status === 'failed') failedRefunds.push({ id, units: amount, ...(reason && { reason }), later: refunded })
+        else if (status !== 'canceled') refunded += amount
       }
       return { refunded, failedRefunds }
     }

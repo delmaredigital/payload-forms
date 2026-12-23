@@ -11,7 +11,7 @@ import { latestVersion, toId } from './live.js'
 import { claim, DELETED, hasNote, leaveNote, release } from './locks.js'
 import { safeMessage } from './log.js'
 import type { FormInfo, FormsContext } from './options.js'
-import type { AccountProblem, KeyCheck, PaymentAccount, PaymentLook, PaymentPage } from './paymentProvider.js'
+import type { AccountProblem, FailedRefund, KeyCheck, PaymentAccount, PaymentLook, PaymentPage } from './paymentProvider.js'
 import { pause, type Booking } from './places.js'
 import { complete, dueNow, settleGrant, type StartedResponse } from './responses.js'
 import { newId } from './ids.js'
@@ -64,8 +64,8 @@ export interface PaymentTrouble {
   /** A refund that didn't get through. `secondRefund` is about the other payment of `twice`. */
   refund?: RefundTrouble; secondRefund?: RefundTrouble
 }
-/** Stripe says no more than that a refund failed, not when. So this remembers which ones we know, and how much was given back at that moment. */
-export interface RefundTrouble { amount: number; /** They have given money back since. */ past?: true; known: string[]; given: number }
+/** Stripe says no more than that a refund failed, not when. So this remembers which ones we know, and how much was given back when we last looked. */
+export interface RefundTrouble { /** All that is still here. */ amount: number; /** They have given as much back since. */ past?: true; known: string[]; given: number }
 
 const MINUTE = 60_000
 const DAY = 1440 * MINUTE
@@ -298,22 +298,23 @@ async function look(context: FormsContext, payload: Payload, doc: PaymentDoc): P
 }
 
 type PaidLook = Extract<PaymentLook, { state: 'paid' }>
-/** What to say about refunds that failed. `stored` is what we thought was given back. */
+/** How much of what they gave back never got through, and is still here. `stored` is what we thought was given back. */
 function troubleWith({ refunded, failedRefunds, units, currency }: PaidLook, before: RefundTrouble | undefined, stored = 0): RefundTrouble | undefined {
   // The key may not read them.
   if (!failedRefunds || refunded === undefined) return before
-  const known = failedRefunds.map(({ id }) => id)
   const news = failedRefunds.filter(({ id }) => !before?.known.includes(id))
-  // Another refund can have made up for it before we heard of either. If less is given back than we thought, it hasn't.
-  const open = refunded < units ? news.find(({ again }) => refunded < stored || !again) : undefined
-  if (open) return { amount: fromUnits(open.units, currency), known, given: refunded }
-  if (before && !before.past) return refunded > before.given ? { ...before, known, past: true } : { ...before, known }
-  return news.length ? { amount: fromUnits(news[0]!.units, currency), known, given: refunded, past: true } : before
+  if (!before && !news.length) return
+  const more = refunded - (before?.given ?? stored)
+  // Refunds we hadn't heard of either can have made up for it, but only those made later.
+  const madeUp = Math.max(0, Math.min(more + sumOf(news), Math.max(more, ...news.map(({ later }) => later))))
+  const left = Math.min((before && !before.past ? toUnits(before.amount, currency) : 0) + sumOf(news) - madeUp, units - refunded)
+  return { amount: fromUnits(Math.max(0, left), currency), known: failedRefunds.map(({ id }) => id), given: refunded, ...(left <= 0 && { past: true }) }
 }
+const sumOf = (refunds: readonly FailedRefund[]) => refunds.reduce((sum, { units }) => sum + units, 0)
 function sayRefund(payload: Payload, id: Id, { failedRefunds = [], currency, link, dispute }: PaidLook, now: RefundTrouble | undefined, before: RefundTrouble | undefined) {
   if (!now || now.past || same(now.known, before?.known)) return
   const reason = failedRefunds.find((one) => !before?.known.includes(one.id))?.reason
-  payload.logger.error({ msg: `[payload-forms] a refund of ${formatMoney(now.amount, currency)} for response ${id} failed${reason ? ` (${reason})` : ''}, so that money hasn’t reached them. ${dispute ? 'They have also asked their bank for it, so answer that in Stripe first' : 'Look at the payment in Stripe, then refund it again or pay them back another way'}${link ? `: ${link}` : '.'}` })
+  payload.logger.error({ msg: `[payload-forms] a refund for response ${id} failed${reason ? ` (${reason})` : ''}, so ${formatMoney(now.amount, currency)} hasn’t reached them. ${dispute ? 'They have also asked their bank for it, so answer that in Stripe first' : 'Pay it back another way, such as by bank transfer, because Stripe usually doesn’t allow another refund to the same card'}${link ? `: ${link}` : '.'}` })
 }
 /** Without what is empty, and null when nothing is left. */
 function troubleOf(trouble: PaymentTrouble): PaymentTrouble | null {
@@ -357,7 +358,7 @@ async function follow(context: FormsContext, payload: Payload, doc: PaymentDoc):
   const { id, form, booking, payment, paymentHold: hold, paymentAttempt, paymentProblem: problem } = doc
   // They paid twice, and got the payment back that we show. From now on the other one counts.
   if (payment === 'refunded' && problem?.kind === 'twice' && problem.session) {
-    await change(context, payload, doc, { paymentAttempt: { ...paymentAttempt!, session: problem.session, over: false }, paymentProblem: null })
+    await change(context, payload, doc, { paymentAttempt: { ...paymentAttempt!, session: problem.session, over: false }, paymentProblem: troubleOf({ refund: problem.secondRefund }) })
     return []
   }
   if (hold === 'held' && (payment === 'unpaid' || payment === 'failed') && paymentAttempt?.over) {
@@ -424,7 +425,8 @@ async function adopt(context: FormsContext, payload: Payload, doc: PaymentDoc, {
     if (same(doc.paymentProblem, paymentProblem)) return false
     if (!(await change(context, payload, doc, { paymentProblem }))) return false
     if (found.state === 'paid') sayRefund(payload, doc.id, found, twice?.secondRefund, secondRefund)
-    if (twice && !same({ ...doc.paymentProblem, refund: undefined, secondRefund: undefined }, { ...twice, secondRefund: undefined })) payload.logger.error({ msg: `[payload-forms] response ${doc.id} was paid twice. Refund one of the two payments in Stripe: ${doc.paymentReference ?? attempt.session} or ${found.reference ?? session}.` })
+    // If they refunded one already, and it failed, they have just heard what to do.
+    if (twice && !(twice.secondRefund && !twice.secondRefund.past) && !same({ ...doc.paymentProblem, refund: undefined, secondRefund: undefined }, { ...twice, secondRefund: undefined })) payload.logger.error({ msg: `[payload-forms] response ${doc.id} was paid twice. Refund one of the two payments in Stripe: ${doc.paymentReference ?? attempt.session} or ${found.reference ?? session}.` })
     return true
   }
   return change(context, payload, doc, { paymentAttempt: mine, paymentProblem: null })
