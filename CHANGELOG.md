@@ -25,6 +25,7 @@
 ### Security
 
 - Payload leaves out a condition it can't read, so a rule such as `{ tenant: { in: user.tenants } }` showed everything to someone whose `tenants` is missing. The same went for an operator that doesn't exist, also inside a condition as a value (`{ contains: { … } }`), and an id that can't be one could match forms without any. On SQL databases it also went for what comes after some operators in one condition, such as `{ not_equals: 'a', equals: 'b' }`. In the rules of the plugin's collections, and in the `where` of `getLiveForm`, `getFormsInPage` and `deleteForms`, nothing meets what can't be read now, and every operator counts. The log names what can't be read.
+- In the same places, `{ or: [] }` now matches nothing. This differs from Payload on purpose, which reads it as no condition: `{ or: user.teams.map(…) }` showed everything to someone without teams. `{ and: [] }` is still no condition.
 
 ### Fixed
 

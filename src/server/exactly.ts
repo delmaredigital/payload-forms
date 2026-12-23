@@ -30,7 +30,11 @@ export async function exactly(asked: Asked, collection: CollectionSlug, where: W
   const parts: Where[] = []
   // One after the other: MongoDB doesn't support more at once in a transaction.
   for (const [key, condition] of Object.entries(where)) {
-    if (/^(and|or)$/i.test(key) && Array.isArray(condition)) {
+    if (/^or$/i.test(key) && Array.isArray(condition) && !condition.length) {
+      // Payload reads this as no condition. A rule such as `{ or: teams.map(…) }` means nothing for someone without teams.
+      if (how.strict) throw new Error('"or" has no conditions')
+      parts.push(NOTHING)
+    } else if (/^(and|or)$/i.test(key) && Array.isArray(condition)) {
       const inside: Where[] = []
       for (const part of condition) inside.push(await exactly(asked, collection, part, how))
       parts.push({ [key.toLowerCase()]: inside })
