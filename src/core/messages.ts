@@ -1,4 +1,5 @@
 import type { AnswerError } from './types.js'
+import { localeTag } from './util.js'
 
 /** English texts for answer errors. A site can pass its own for other languages. */
 export const defaultMessages: Record<string, string> = {
@@ -36,7 +37,15 @@ export const defaultMessages: Record<string, string> = {
   addressIncomplete: 'Enter the street, city and country.',
 }
 
-export const errorMessage = ({ code, limit }: AnswerError, messages: Record<string, string> = {}): string =>
+/** Without a locale it's written as the visitor's browser would, like the date in the field itself. */
+function limitText(limit: AnswerError['limit'], locale?: string): string {
+  const tag = localeTag(locale)
+  if (typeof limit === 'number') return new Intl.NumberFormat(tag, { maximumFractionDigits: 20 }).format(limit)
+  if (typeof limit === 'string' && /^\d{4}-\d\d-\d\d$/.test(limit) && !Number.isNaN(Date.parse(limit))) return new Intl.DateTimeFormat(tag, { dateStyle: 'long', timeZone: 'UTC' }).format(new Date(limit))
+  return String(limit ?? '')
+}
+
+export const errorMessage = ({ code, limit }: AnswerError, messages: Record<string, string> = {}, locale?: string): string =>
   (messages[code] ?? defaultMessages[code]
     // A type the site itself put in the place of an extension's uses the site's own words.
-    ?? messages[/^[^/]+\/([^/]+)$/.exec(code)?.[1] ?? ''] ?? defaultMessages.invalid!).replace('{limit}', () => String(limit ?? ''))
+    ?? messages[/^[^/]+\/([^/]+)$/.exec(code)?.[1] ?? ''] ?? defaultMessages.invalid!).replace('{limit}', () => limitText(limit, locale))

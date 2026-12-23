@@ -4,6 +4,7 @@ import {
   defaultQuestionTypes, errorMessage, FORM_POOL, formatAnswer, poolOf, resolveText, videoSource,
   type AnswerError, type Choice, type FormImage, type Question, type QuestionTypes,
 } from '../core/index.js'
+import { localeTag } from '../core/util.js'
 import { inline, Prose } from './inline.js'
 import { FileField, type UploadFile } from './FileField.js'
 import type { Texts } from './texts.js'
@@ -197,8 +198,9 @@ function AddressInput({ value, onChange, controlProps, context }: FieldProps) {
   // Servers and browsers can name and sort countries differently, so the list is made in the browser.
   const [countries, setCountries] = useState<[string, string][]>([])
   useEffect(() => {
-    const names = new Intl.DisplayNames([context.locale || navigator.language, 'en'], { type: 'region' })
-    setCountries(COUNTRIES.map((code): [string, string] => [code, names.of(code) ?? code]).sort((a, b) => a[1].localeCompare(b[1], context.locale)))
+    const locale = localeTag(context.locale)
+    const names = new Intl.DisplayNames([locale ?? navigator.language, 'en'], { type: 'region' })
+    setCountries(COUNTRIES.map((code): [string, string] => [code, names.of(code) ?? code]).sort((a, b) => a[1].localeCompare(b[1], locale)))
   }, [context.locale])
   return (
     <div className="pf__parts">
@@ -272,7 +274,7 @@ export function Field({ question, value, error, onChange, context }: FieldViewPr
   }
   const name: ReactNode = <>{inline(text)}{question.required && <span className="pf__mark"> {context.texts('requiredMark')}</span>}</>
   const hint = help && <Prose id={`${id}-help`} className="pf__help pf__prose" text={help} />
-  const problem = error && <p id={`${id}-error`} className="pf__error">{errorMessage(error, context.messages)}</p>
+  const problem = error && <p id={`${id}-error`} className="pf__error">{errorMessage(error, context.messages, context.locale)}</p>
   const props: FieldProps = { question, value, onChange, controlProps, labelId: `${id}-label`, context }
 
   if (question.type === 'checkbox' && !context.components?.checkbox) {

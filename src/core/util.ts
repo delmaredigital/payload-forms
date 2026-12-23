@@ -16,10 +16,21 @@ export const own = <T>(record: Record<string, T>, key: string): T | undefined =>
 /** Postgres cannot store NUL characters or half of a surrogate pair in JSON. */
 export const isStorable = (text: string) => !/[\0\p{Cs}]/u.test(text)
 
+/** The locale as browsers know it: Payload sites also write `de_AT`. Nothing for one that `Intl` would refuse. */
+export function localeTag(locale: string | undefined): string | undefined {
+  try { return Intl.getCanonicalLocales(locale?.replaceAll('_', '-') || [])[0] } catch { return undefined }
+}
+
+/** `zh-Hant-TW`, then `zh-Hant`, then `zh`. */
+export const localesFor = (locale: string | undefined): string[] => {
+  const parts = (localeTag(locale) ?? locale)?.split('-') ?? []
+  return parts.map((_, index) => parts.slice(0, parts.length - index).join('-'))
+}
+
 /** The text for a locale, then its base language, then the fallback, then any text there is. */
 export function resolveText(text: LocalizedText | undefined, locale?: string, fallback?: string): string {
   if (text === undefined || typeof text === 'string') return text ?? ''
-  for (const code of [locale, locale?.split('-')[0], fallback]) {
+  for (const code of [locale, ...localesFor(locale), fallback]) {
     const match = code && own(text, code)
     if (match) return match
   }

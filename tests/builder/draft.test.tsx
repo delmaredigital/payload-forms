@@ -39,6 +39,21 @@ it('can be stopped, and says what went wrong', async () => {
   expect((await screen.findByRole('alert')).textContent).toMatch(/didn’t turn into a form/)
 })
 
+it('doesn’t cut a long text, and says what isn’t in the draft', async () => {
+  const draft = vi.fn(async (): Promise<DraftResult> => ({ ok: true, name: 'Cleanup', definition, withoutRule: [], leftOut: ['A', 'B', 'C', 'D', 'E', 'F', 'G'] }))
+  render(<TemplatePicker templates={[]} onPick={() => {}} draft={draft} fonts={fontStacks} />)
+  const box = screen.getByRole('textbox', { name: 'Describe the form you need' })
+  await userEvent.click(box)
+  await userEvent.paste('x'.repeat(12_000))
+  expect(box).toHaveProperty('value.length', 12_000)
+  expect(screen.getByText(/too long.*12,000 of 10,000/)).toBeTruthy()
+  expect(button('Write a draft')).toHaveProperty('disabled', true)
+  await userEvent.clear(box)
+  await userEvent.type(box, 'Hello')
+  await userEvent.click(button('Write a draft'))
+  expect(await screen.findByText(/Not in the draft.*“E” and 2 more/)).toBeTruthy()
+})
+
 it('isn’t there without a model', () => {
   render(<TemplatePicker templates={[]} onPick={() => {}} fonts={fontStacks} />)
   expect(screen.queryByText('Describe the form you need')).toBeNull()
