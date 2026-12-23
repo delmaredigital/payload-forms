@@ -18,7 +18,7 @@ beforeAll(async () => {
 const definition = (max = 5): FormDefinition => ({ places: { max, waitingList: true }, pages: [{ id: 'p', questions: [{ id: 'email', type: 'email', label: 'Email', required: true }] }] })
 const all = async (collection: string, where: object = {}) => (await site.payload.find({ collection, where, pagination: false, sort: 'createdAt', showHiddenFields: true, overrideAccess: true } as never)).docs as any[]
 const editor = () => ({ as: site.tokens.editor })
-const patch = async (id: string, data: object) => { expect((await orAgain(() => site.request('PATCH', `/form-responses/${id}`, data, editor()), ({ status }) => status === 200)).status).toBe(200) }
+const patch = async (id: string, data: object) => { expect((await site.request('PATCH', `/form-responses/${id}`, data, editor())).status).toBe(200) }
 const sent = async (form: unknown, count = 1) => {
   for (let i = 0; i < count; i++) expect((await site.submit(form, { answers: { email: `a${i}@example.com` } })).body.ok).toBe(true)
   return all('form-responses', { form: { equals: form } })

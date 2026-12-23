@@ -14,13 +14,14 @@ import { latestVersion, toIdOf, type VersionDoc } from './live.js'
 import { keepInReach, keepResponses, noteRestore, refuseShorter } from './moves.js'
 import { claim, lockCollection, release } from './locks.js'
 import { clearDeletion, finishDeletions, noteDeletion } from './deletions.js'
-import { inTransaction, isConflict } from './mongo.js'
+import { inTransaction, isConflict, sayConflict } from './mongo.js'
 import { formPage, keepWhilePaying, paymentFields, readyFor, sayNotReady } from './payments.js'
 import { deleteRegister, givePlacesBack, placesCollection } from './places.js'
 import { safeMessage } from './log.js'
 import { ACCEPTED, lookAgain } from './responses.js'
 import { onlyChanges, serverOnly } from './updates.js'
 import type { BuilderSettings, FormsContext } from './options.js'
+import { saveAgain } from './again.js'
 
 const nobody: Access = () => false
 
@@ -280,7 +281,7 @@ export function createCollections(context: FormsContext): CollectionConfig[] {
       ...(options.payments ? paymentFields(context, sent).map(serverOnly) : []),
     ],
     indexes: [{ fields: ['form', 'key'], unique: true }, { fields: ['form', 'createdAt'] }],
-    endpoints: createResponseEndpoints(context),
+    endpoints: [...createResponseEndpoints(context), ...saveAgain(slugs.responses)],
     hooks: {
       beforeChange: [keepAssignee(context), keepStage(context)],
       beforeDelete: [...(options.payments ? [keepWhilePaying(context)] : []), remember(context, slugs.deliveries, 'response'), ...(options.uploads ? [remember(context, slugs.files, 'response')] : []), rememberForm(context)],
@@ -292,7 +293,7 @@ export function createCollections(context: FormsContext): CollectionConfig[] {
           await givePlacesBack(context, req.payload, { form, id }, req)
         } catch (error) {
           // With transactions, this brings the response back. Without, it is gone, and its place comes free later: see `dropGone`.
-          if (await inTransaction(req)) throw isConflict(error) ? new APIError('Someone else is getting a place in this form right now. Try again.', 409, null, true) : error
+          if (await inTransaction(req)) throw isConflict(error) ? sayConflict('Someone else is getting a place in this form right now. Try again.') : error
           req.payload.logger.error({ msg: `[payload-forms] could not give back the place of response ${id} yet: ${safeMessage(error)}` })
         }
       }],

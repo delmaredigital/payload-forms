@@ -57,6 +57,7 @@
     "test": "vitest run",
     "test:watch": "vitest",
     "test:postgres": "scripts/test-postgres.sh",
+    "test:mongodb": "scripts/test-mongodb.sh",
     "test:payload-4": "PAYLOAD_MAJOR=4 PAYLOAD_DISABLE_DEPENDENCY_CHECKER=true vitest run"
   },
   "peerDependencies": {

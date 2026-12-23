@@ -9,8 +9,8 @@ import { createSite, databaseName, definition, key, relabeled, type Site } from 
 
 /*
  * What only goes wrong on MongoDB. These run on the stand-in in `fakeMongo.ts`,
- * with Payload's own adapter. All other tests here run on a real MongoDB when
- * `MONGODB_URL` is set.
+ * with Payload's own adapter. When `MONGODB_URL` names a real MongoDB, they run
+ * there, like all other tests.
  */
 
 type Id = number | string
@@ -152,7 +152,7 @@ describe('deleting a response', () => {
     expect(await all(site, 'form-responses')).toEqual([])
   })
 
-  it('says so when someone else is getting a place at that moment, and leaves it there', async () => {
+  it('waits for someone who is getting a place at that moment, and says so when that takes too long', async () => {
     const site = await createSite({}, { mongo: 'fake-replica' })
     const { payload } = site
     const { id } = await site.createForm({ definition: limited(2) })
@@ -162,10 +162,14 @@ describe('deleting a response', () => {
     const transactionID = await payload.db.beginTransaction()
     await payload.db.updateOne({ collection: 'form-places' as never, id: register.id, data: { revision: register.revision + 1 }, req: { transactionID, payload } as never })
     const remove = () => site.request('DELETE', `/form-responses/${response.id}`, undefined, { as: site.tokens.editor })
+    let clock = Date.now()
+    const time = vi.spyOn(Date, 'now').mockImplementation(() => clock += 50)
     expect(await remove()).toMatchObject({ status: 409, body: { errors: [{ message: expect.stringContaining('getting a place') }] } })
     expect(await all(site, 'form-responses')).toHaveLength(1)
-    await payload.db.rollbackTransaction(transactionID!)
-    expect((await remove()).status).toBe(200)
+    time.mockRestore()
+    const [{ status }] = await Promise.all([remove(), new Promise((done) => setTimeout(done, 150)).then(() => payload.db.rollbackTransaction(transactionID!))])
+    expect(status).toBe(200)
+    expect(await all(site, 'form-responses')).toEqual([])
   })
 })
 
@@ -316,11 +320,13 @@ describe.each(['fake', 'fake-replica', ...(process.env.MONGODB_URL?.startsWith('
     const as = { as: site.tokens.editor }
     const teamOf = async (name: string) => ((await site.payload.findByID({ collection: 'forms', id: forms[name], depth: 0, overrideAccess: true } as never)) as any).team as Id
     const [a, c] = [await teamOf('A'), await teamOf('C')]
+    const change = async (name: string, data: object) => (await site.request('PATCH', `/forms/${forms[name]}?depth=0`, { ...data, _status: 'published' }, as)).status
+    // Only one rule asks here, about the team that comes and not the one that is there.
+    by = 'manage alone'
+    rule = { 'team.city.name': { exists: true } }
+    expect(await change('A', { team: await teamOf('B') })).toBe(403)
     for (const from of ['manage', 'overrides'] as const) {
-      const change = async (name: string, data: object) => (await site.request('PATCH', `/forms/${forms[name]}?depth=0`, { ...data, _status: 'published' }, as)).status
       by = from
-      rule = { 'team.city.name': { exists: true } }
-      expect(await change('A', { team: await teamOf('B') })).toBe(403)
       rule = { 'team.name': { exists: false } }
       expect(await change('A', { title: 'Mine' })).toBe(403)
       expect(await change('C', { title: 'C' })).toBe(200)
@@ -637,5 +643,83 @@ describe('in a transaction', () => {
     await site.submit(id, { answers })
     expect(run).toHaveBeenCalledTimes(4)
     expect(await all(site, 'people')).toHaveLength(1)
+  })
+})
+
+describe('saving a response while something else changes it, on MongoDB with transactions', () => {
+  /** Runs in every try to save or delete, after Payload has read the response and before it writes. */
+  let during: ((id: Id) => Promise<unknown>) | undefined
+  let tries = 0
+  let site: Site
+  beforeAll(async () => {
+    const run = async (id: Id) => { tries++; await during?.(id) }
+    site = await createSite({
+      submissions: { rateLimit: false },
+      overrides: { responses: (collection) => ({ ...collection, hooks: { ...collection.hooks,
+        beforeChange: [...(collection.hooks?.beforeChange ?? []), async ({ data, operation, originalDoc }) => { if (operation === 'update') { await run(originalDoc.id); data.note += '!' } return data }],
+        beforeDelete: [...(collection.hooks?.beforeDelete ?? []), ({ id }) => run(id)],
+      } }) },
+    }, { mongo: 'fake-replica' })
+  })
+  beforeEach(() => { during = undefined; tries = 0 })
+  const as = () => ({ as: site.tokens.editor })
+  const set = (id: Id, data: object) => site.payload.db.updateOne({ collection: 'form-responses', id, data } as never)
+  const once = (work: (id: Id) => Promise<unknown>) => { during = async (id) => { during = undefined; await work(id) } }
+  const sent = async (count = 1) => {
+    const { id } = await site.createForm({ definition: limited(9) })
+    for (let i = 0; i < count; i++) expect((await site.submit(id, { answers })).status).toBe(200)
+    return { form: id, docs: await all(site, 'form-responses', { form: { equals: id } }) }
+  }
+  const now = async (form: Id) => (await all(site, 'form-responses', { form: { equals: form } })).map(({ note, status }) => [note, status])
+
+  it('begins again, so that nobody has to press the button twice', async () => {
+    const { form, docs: [doc] } = await sent()
+    once((id) => set(id, { status: 'done' }))
+    expect((await site.request('PATCH', `/form-responses/${doc.id}`, { note: 'Called' }, as())).status).toBe(200)
+    // With what was sent, not with what a hook made of it the first time.
+    expect(await now(form)).toEqual([['Called!', 'done']])
+    expect(tries).toBe(2)
+    once((id) => set(id, { status: 'open' }))
+    expect((await site.request('DELETE', `/form-responses/${doc.id}`, undefined, as())).status).toBe(200)
+    expect(await now(form)).toEqual([])
+    expect((await all(site, 'form-places', { id: { equals: String(form) } }))[0]).toBeTruthy()
+  })
+
+  it('does so for Payload’s own screen too, which sends it as a form', async () => {
+    const { form, docs: [doc] } = await sent()
+    once((id) => set(id, { status: 'done' }))
+    const raw = '--x\r\nContent-Disposition: form-data; name="_payload"\r\n\r\n{"note":"Called"}\r\n--x--\r\n'
+    expect((await site.request('PATCH', `/form-responses/${doc.id}`, undefined, { ...as(), raw, headers: { 'content-type': 'multipart/form-data; boundary=x' } })).status).toBe(200)
+    expect(await now(form)).toEqual([['Called!', 'done']])
+  })
+
+  it('does so for many at once', async () => {
+    const { form, docs } = await sent(3)
+    once((id) => set(id, { status: 'done' }))
+    const where = `where[form][equals]=${form}`
+    expect((await site.request('PATCH', `/form-responses?${where}`, { note: 'Called' }, as())).status).toBe(200)
+    expect((await now(form)).sort()).toEqual([['Called!', 'done'], ['Called!', 'new'], ['Called!', 'new']])
+    once(() => set(docs[1].id, { status: 'open' }))
+    expect((await site.request('DELETE', `/form-responses?${where}`, undefined, as())).status).toBe(200)
+    expect(await now(form)).toEqual([])
+  })
+
+  it('says what to do when it never works, and changes nothing', async () => {
+    const { form, docs: [doc] } = await sent()
+    let status = 0
+    during = async (id) => { await set(id, { status: ['new', 'open'][++status % 2] }) }
+    const start = Date.now()
+    vi.spyOn(Date, 'now').mockImplementation(() => start + tries * 1_500)
+    const reply = await site.request('PATCH', `/form-responses/${doc.id}`, { note: 'Called' }, as())
+    expect([reply.status, reply.body.errors[0].message]).toEqual([409, 'Someone else changed this at the same moment. Try again.'])
+    expect(tries).toBeGreaterThan(2)
+    expect((await now(form))[0]![0]).toBeFalsy()
+  })
+
+  it('doesn’t try again when something else is wrong', async () => {
+    const { docs: [doc] } = await sent()
+    expect((await site.request('PATCH', `/form-responses/${doc.id}`, { status: 'nonsense' }, as())).status).toBe(400)
+    expect((await site.request('PATCH', `/form-responses/${doc.id}`, { note: 'x' })).status).toBe(403)
+    expect(tries).toBe(1)
   })
 })

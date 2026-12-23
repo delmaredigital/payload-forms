@@ -32,7 +32,7 @@
   - Extensions translate their panels with `translations` in `createAdminExtension` and the hook `useT`. `FormBuilder` takes `translations` too.
 - `submissions.save`, also for extensions, stores your own records together with a response: either all of it or nothing. It needs a database with transactions. On MongoDB that is a replica set, and `save` can run more than once for one response. The same goes for actions with `transaction: true`.
 - `fromFormBuilder` turns upload fields into file questions when you give it `payload` and `uploads` is on.
-- Preparations for MongoDB, with and without a replica set. It has not run on a MongoDB server yet.
+- MongoDB, with and without a replica set. All server tests also run on a MongoDB 8.2 server, on Payload 3 and 4.
   - Payload's adapter leaves out some conditions, such as `{ 'tenant.name': { exists: false } }`. In your rules, the plugin looks these up itself.
 
 ### Security
@@ -46,7 +46,9 @@
 
 ### Fixed
 
-- Saving a response, for example a note, no longer undoes what the server or a colleague changed at the same moment, such as a place, a payment, a status or who it is assigned to. No update through Payload writes the plugin's own bookkeeping anymore. The status of a follow-up in the log has a default value in the database now, which a migration adds.
+- Saving a response, for example a note, no longer undoes what the server or a colleague changed at the same moment, such as a place, a payment, a status, a stage or who it is assigned to. No update through Payload writes the plugin's own bookkeeping anymore, so a follow-up that was sent isn't sent again.
+  - The status of a follow-up in the log (`form-deliveries`) has a default value in the database now, so Postgres needs a migration.
+- On a MongoDB replica set, saving or deleting a response no longer fails when something else changes it at the same moment. It starts again by itself, with your hooks too. The Local API and GraphQL still give MongoDB's error.
 - On a database without transactions, deleting a response no longer reports a failure when the response is gone and only its place could not be given back yet.
 
 ## [0.0.1] - 2026-12-23

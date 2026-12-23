@@ -192,7 +192,11 @@ export function fakeMongo(connection: Connection, { transactions = false, strict
       find: (filter, options) => ({ toArray: () => read(filter, options) }),
       findOne: async (filter, options) => (await read(filter, { ...options, limit: 1 }))[0] ?? null,
       countDocuments: async (filter, options) => (await read(filter, options)).length,
-      estimatedDocumentCount: async () => (await read({}, {})).length,
+      estimatedDocumentCount: async (options) => {
+        // Payload counts like this when there is no `where`.
+        if (options?.session?.transaction) { end(options.session.transaction, 'aborted'); throw fail(263, 'Cannot run \'count\' in a multi-document transaction.') }
+        return (await read({}, {})).length
+      },
       insertOne: (doc, options) => run(options?.session, (transaction, wait) => { insert(doc, transaction, wait); return { acknowledged: true, insertedId: doc._id } }),
       findOneAndUpdate: async (filter, changes, options) => { if (options?.upsert) throw new Error('This stand-in for MongoDB can’t upsert.'); const [doc] = await update(true)(filter, changes, options); return doc ? project(doc, options?.projection) : null },
       updateOne: async (...args) => { const { length } = await update(true)(...args as [Doc, Doc, Options]); return { acknowledged: true, matchedCount: length, modifiedCount: length } },

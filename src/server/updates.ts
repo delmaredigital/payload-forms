@@ -3,8 +3,8 @@ import { validations, type Field, type FieldHook, type Validate } from 'payload'
 /*
  * When Payload updates a document, it writes back everything it has read at the
  * start, not only what someone changed. A note that is saved in the inbox would
- * then undo what the server wrote down in the meantime, such as a payment or a
- * place. What is taken out here isn't written at all, so the database keeps what
+ * then undo what the server wrote down in the meantime, such as a place or a
+ * status. What is taken out here isn't written at all, so the database keeps what
  * it has. The server's own changes go through `updateIf`, which runs no hooks.
  *
  * A required field needs a default value here: on SQL databases, Payload can

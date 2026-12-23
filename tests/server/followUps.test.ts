@@ -177,7 +177,7 @@ describe('several servers', () => {
     })
     const { id } = await site.createForm({ followUps: [action('custom')] })
     const first = site.submit(id, { answers: { email: 'ada@example.com' } })
-    await vi.waitFor(() => expect(run).toHaveBeenCalledOnce())
+    await vi.waitFor(() => expect(run).toHaveBeenCalledOnce(), 10_000)
     later(5)
     await runFormTasks(site.payload)
     expect(run).toHaveBeenCalledOnce()
@@ -197,7 +197,7 @@ describe('several servers', () => {
     run = vi.fn(async () => { await new Promise<void>((done) => { resume = done }); return { record: { collection: 'customers', id: 1 } } })
     const { id } = await site.createForm({ followUps: [action('inside')] })
     const first = site.submit(id, { answers: { email: 'ada@example.com' } })
-    await vi.waitFor(() => expect(run).toHaveBeenCalledOnce())
+    await vi.waitFor(() => expect(run).toHaveBeenCalledOnce(), 10_000)
     later(11)
     const second = runFormTasks(site.payload)
     await new Promise((done) => setTimeout(done, 300))
@@ -561,7 +561,7 @@ describe('a long export', () => {
     const rows = csv.trim().split('\r\n').slice(1).map((line) => line.split(',')[3])
     expect(rows).toHaveLength(850)
     expect(new Set(rows).size).toBe(850)
-  }, 30_000)
+  }, 60_000)
 })
 
 describe('encrypted answers', () => {

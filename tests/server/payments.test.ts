@@ -683,9 +683,8 @@ describe('the team', () => {
     const [first, second] = await all(id)
     const remove = ({ id }: { id: string }) => site.request('DELETE', `/form-responses/${id}`, undefined, editor())
     expect((await remove(second)).body.errors[0].message).toContain('is on its way')
-    // On a MongoDB replica set, the webhook about the closed page can get in the way of the deletion. It works the second time.
-    const deleted = await remove(first)
-    expect((process.env.MONGODB_URL && deleted.status === 500 ? await remove(first) : deleted).status).toBe(200)
+    // On a MongoDB replica set, the webhook about the closed page gets in the way. The server starts again by itself.
+    expect((await remove(first)).status).toBe(200)
     expect(stripe.session(sessionIn(open.url)).status).toBe('expired')
     stripe.listen(undefined)
     const paid = (await send(id)).body.payment

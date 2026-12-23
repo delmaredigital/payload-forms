@@ -148,7 +148,8 @@ describe('counting visits', () => {
 
 describe('counting on SQLite with transactions', () => {
   it.skipIf(!canHaveTransactions)('never costs a response', async () => {
-    const save = async ({ req }: { req: any }) => { await req.payload.count({ collection: 'users', req, overrideAccess: true }) }
+    // Not `count` without a `where`: Payload can't do that in a transaction on MongoDB.
+    const save = async ({ req }: { req: any }) => { await req.payload.count({ collection: 'users', where: { email: { exists: true } }, req, overrideAccess: true }) }
     const site = await createSite({ submissions: { rateLimit: false, save } }, { transactions: true })
     const { tell, see } = tools(site)
     const { id } = await site.createForm({ definition })

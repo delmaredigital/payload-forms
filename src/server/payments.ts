@@ -14,7 +14,7 @@ import type { AccountProblem, PaymentAccount, PaymentLook, PaymentPage } from '.
 import { pause, type Booking } from './places.js'
 import { complete, dueNow, settleGrant, type StartedResponse } from './responses.js'
 import { newId } from './ids.js'
-import { inTransaction, isMongo } from './mongo.js'
+import { inTransaction, isMongo, sayConflict } from './mongo.js'
 import { inTurn } from './turns.js'
 import { updateIf } from './updateIf.js'
 
@@ -563,6 +563,7 @@ export async function belongsTo(context: FormsContext, payload: Payload, id: str
 export const keepWhilePaying = (context: FormsContext): CollectionBeforeDeleteHook => async ({ id, req }) => {
   const { payload } = req
   const refuse = (message: string, status = 409) => new APIError(message, status, null, true)
+  const busy = 'Someone is paying for this response right now. Try again in a moment.'
   const onItsWay = () => refuse('A payment for this response is on its way. Delete it once the payment has arrived or failed.')
   for (let tries = 0; tries < 20; tries++) {
     const doc = await read(context, payload, id)
@@ -586,9 +587,9 @@ export const keepWhilePaying = (context: FormsContext): CollectionBeforeDeleteHo
     if (await updateIf(payload, context.slugs.responses, { and: [{ id: { equals: id } }, { paymentRevision: { equals: paymentRevision ?? 0 } }] }, {
       paymentRevision: (paymentRevision ?? 0) + 1, ...(attempt && { paymentAttempt: { ...attempt, over: true, leaving: Date.now() } }),
     }, req)) return
-    // A transaction on MongoDB goes on seeing the response as it was. Only a new one can work.
-    if (isMongo(payload) && await inTransaction(req)) break
+    // A transaction on MongoDB goes on seeing the response as it was. Only a new one can work: see `again.ts`.
+    if (isMongo(payload) && await inTransaction(req)) throw sayConflict(busy)
     await pause(tries)
   }
-  throw refuse('Someone is paying for this response right now. Try again in a moment.')
+  throw refuse(busy)
 }

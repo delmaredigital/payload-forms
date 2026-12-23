@@ -5,7 +5,7 @@ import { PATIENCE, pause } from './places.js'
 
 export const savesTogether = ({ submissions, extensions }: FormsPluginOptions): boolean => Boolean(submissions?.save || extensions?.some(({ save }) => save))
 
-class Undone extends Error {
+export class Undone extends Error {
   override message = 'an operation in `save` failed, which undid everything.'
 }
 
@@ -42,16 +42,16 @@ const UNCLEAR = 3
  * databases let them wait.
  */
 export class Starts {
-  private readonly until = Date.now() + PATIENCE
+  private readonly until: number
   private count = 0
   private unclear = 1
-  constructor(private readonly payload: Payload) {}
+  constructor(private readonly payload: Payload, patience = PATIENCE, private readonly most = UNCLEAR) { this.until = Date.now() + patience }
   /** `save` can catch such an error and go on, or take it for something else. A real problem is still there the next time. */
-  get mayBeHidden() { return isMongo(this.payload) && this.unclear < UNCLEAR }
+  get mayBeHidden() { return isMongo(this.payload) && this.unclear < this.most }
   /** Whether to begin again after an error. Waits a moment before. */
   async again(error: unknown): Promise<boolean> {
     if (!isMongo(this.payload) || Date.now() > this.until) return false
-    if (!isConflict(error) && (!(error instanceof Undone || canStartOver(error)) || this.unclear++ >= UNCLEAR)) return false
+    if (!isConflict(error) && (!(error instanceof Undone || canStartOver(error)) || this.unclear++ >= this.most)) return false
     await pause(this.count++)
     return true
   }

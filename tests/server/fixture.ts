@@ -30,27 +30,29 @@ export const transactions = databaseName === 'postgres'
 export const canHaveTransactions = !mongodb || mongodb === 'fake-replica' || mongodb.includes('replicaSet=')
 
 /**
- * MongoDB with transactions refuses a write when someone else changed the document since Payload read it. Nothing
- * is lost, but the person has to save again, and more than once while others keep changing it. Everywhere else,
- * the first try has to work.
+ * For the Local API. MongoDB with transactions refuses a write when someone else changed the document since Payload
+ * read it, and there it's up to the caller to try again. Everywhere else, the first try has to work.
  */
-export async function orAgain<Result>(work: () => Promise<Result>, worked: (result: Result) => boolean = () => true): Promise<Result> {
-  if (!process.env.MONGODB_URL || !canHaveTransactions) return work()
-  for (let tries = 0; tries < 8; tries++) {
-    const done = await work().then((result) => (worked(result) ? { result } : undefined), () => undefined)
-    if (done) return done.result
-    await new Promise((next) => setTimeout(next, 20 * tries))
+export async function orAgain<Result>(work: () => Promise<Result>): Promise<Result> {
+  if (!mongodb || !canHaveTransactions) return work()
+  for (let tries = 0; ; tries++) {
+    try { return await work() } catch (error) {
+      if (tries > 8 || (error as { code?: unknown }).code !== 112) throw error
+      await new Promise((next) => setTimeout(next, 20 * tries))
+    }
   }
-  return work()
 }
 
-async function mongoDatabase(url: string) {
+async function mongoDatabase(wanted: string) {
   const { mongooseAdapter } = await import('@payloadcms/db-mongodb')
+  // Tests that ask for the stand-in run on the real server when there is one that can do the same.
+  const real = mongodb && !mongodb.startsWith('fake') && (wanted === 'fake' || (wanted === 'fake-replica' && canHaveTransactions))
+  const url = real ? mongodb : wanted
   if (url.startsWith('fake')) return mongooseAdapter({ url: 'mongodb://fake', afterCreateConnection: ({ connection }) => fakeMongo(connection as never, { transactions: url !== 'fake', strict: url === 'fake-strict' }) })
   const own = new URL(url)
   own.pathname = `/forms_${process.pid}_${++count}`
   // Without it, the first requests could come before the unique indexes are there.
-  return mongooseAdapter({ url: own.href, ensureIndexes: true })
+  return mongooseAdapter({ url: own.href, ensureIndexes: true, ...(wanted === 'fake' && { transactionOptions: false }) })
 }
 
 interface Database { connections?: number; /** For SQLite. Postgres always has them, and MongoDB as `MONGODB_URL` says. */ transactions?: boolean; /** Ids that are UUIDs, on SQLite and Postgres. */ uuid?: boolean; mongo?: 'fake' | 'fake-replica' | 'fake-strict' | (string & {}) }
