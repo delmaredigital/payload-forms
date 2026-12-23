@@ -4,6 +4,9 @@
 
 ### Added
 
+- Insights, next to Responses: how many people opened, started and sent a form, on which page they stop, and a summary of each question. It counts without cookies and stores only plain numbers per day. `insights: false` turns it off.
+  - This adds the collection `form-counts`, so Postgres needs a migration, and a new tab, so run `payload generate:importmap`.
+  - Only those who may read a form's responses see its insights, and numbers that would give away a restricted answer are left out.
 - Places: a form or a single choice closes when it's full. One response can take several places, and visitors can see how many are left.
 - A waiting list. Your team gives and cancels places under Responses, and each follow-up says whether it's for those who have a place, those who wait, or everyone.
 - Visitors can take back their answer to an optional question with one choice.
