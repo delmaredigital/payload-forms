@@ -390,6 +390,11 @@ describe('what a rule on forms means for what belongs to them', () => {
     await prepare(2)
     expect(await change(id, { _status: 'published' })).toBe(403)
     await site.payload.update({ collection: 'forms' as never, id, data: { tenant: 1, _status: 'published' } as never, overrideAccess: true })
+    // Someone who may only work on drafts can take back a move that isn't live, but not make one.
+    mine = { and: [{ tenant: { in: [1, 2] } } as Where, { _status: { equals: 'draft' } }] }
+    await prepare(2)
+    expect(await change(id, { tenant: 1, _status: 'draft' }, '&draft=true')).toBe(200)
+    expect(await change(id, { tenant: 2, _status: 'draft' }, '&draft=true')).toBe(403)
     // Everyone may open drafts. A live form that has one is still not theirs.
     mine = { or: [{ tenant: { equals: 2 } } as Where, { _status: { equals: 'draft' } }] }
     await site.payload.update({ collection: 'forms' as never, id, draft: true, data: { title: 'Pending', _status: 'draft' } as never, overrideAccess: true })

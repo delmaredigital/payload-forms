@@ -71,7 +71,8 @@ export const keepInReach = (context: FormsContext): CollectionBeforeChangeHook =
   const changed = [...new Set([originalDoc, stored].flatMap((before) => changedIn(paths, data, before, flattenedFields)))]
   if (!changed.length) return data
   const change = { context, req, id, data: result, before: originalDoc, stored, fields: flattenedFields }
-  if (!(await hasResponses(context, req, id))) {
+  // Taking back a move that was never published leaves the responses where they are.
+  if (!changedIn(paths, data, stored, flattenedFields).length || !(await hasResponses(context, req, id))) {
     if (await meets(change, where)) return data
   } else {
     // Those who move responses have to be allowed to see them, here and there.
