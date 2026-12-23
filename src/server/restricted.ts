@@ -81,7 +81,7 @@ export const keepRestricted = (context: FormsContext): CollectionBeforeChangeHoo
   // When the rule failed, any of them could be the one that decides.
   const paths = sees ? fieldsIn(sees) : pathsOf(flattenedFields).filter((name) => !CONTENT.has(name))
   // Compared with the form itself and not with its latest draft, because the form decides.
-  const changed = changedIn(paths, data, await storedForm(context, req, id), flattenedFields)
+  const changed = changedIn(req, paths, data, await storedForm(context, req, id), flattenedFields)
   if (!changed.length || (sees && await formMatches(context, req, id, sees)) || !(await hasResponses(context, req, id))) return data
   throw new APIError(`You can’t change ${changed.map((name) => `“${name}”`).join(', ')} on this form, because it decides who sees its restricted answers. Ask someone who may see them.`, 403, null, true)
 }

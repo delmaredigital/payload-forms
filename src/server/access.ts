@@ -48,7 +48,9 @@ export async function formMatches({ slugs }: FormsContext, req: Pick<PayloadRequ
 
 /** The fields of a form that a condition looks at, such as `tenant` or `place.city`. */
 export const fieldsIn = (where: Where): string[] => [...new Set(Object.entries(where).flatMap(([key, value]) =>
-  (/^(and|or)$/i.test(key) && Array.isArray(value) ? value.flatMap(fieldsIn) : [key])))].filter((path) => path !== 'id')
+  (/^(and|or)$/i.test(key) && Array.isArray(value) ? value.flatMap(fieldsIn) : [pathOf(key)])))].filter((path) => path !== 'id')
+/** Payload takes both spellings. */
+export const pathOf = (key: string): string => key.replaceAll('__', '.')
 
 /**
  * What is at a path, as far as it is part of the form: a relationship ends it.
@@ -67,6 +69,16 @@ export function locate(doc: unknown, path: string, fields: readonly FlattenedFie
     inside = field && (field.type === 'group' || field.type === 'tab') ? field.flattenedFields : undefined
   }
   return { value, field, rest: parts.join('.') }
+}
+/** Whether a path leads through something that has a value per language. */
+export function isLocalized(path: string, fields: readonly FlattenedField[]): boolean {
+  let inside: readonly FlattenedField[] | undefined = fields
+  for (const part of path.split('.')) {
+    const field: FlattenedField | undefined = inside?.find(({ name }) => name === part)
+    if (field && 'localized' in field && field.localized) return true
+    inside = field && (field.type === 'group' || field.type === 'tab') ? field.flattenedFields : undefined
+  }
+  return false
 }
 export const valueAt = (doc: unknown, path: string, fields: readonly FlattenedField[]): unknown => locate(doc, path, fields).value
 

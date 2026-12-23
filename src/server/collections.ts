@@ -136,7 +136,7 @@ export function createCollections(context: FormsContext): CollectionConfig[] {
           if (operation === 'create' && req.user && !overrideAccess) {
             const { access } = req.payload.collections[slugs.forms]!.config
             // Whoever may only create forms can. Any query there is counts.
-            const queries = [await access.create({ req, data: doc }), await access.update({ req, id: doc.id })].filter((allowed) => typeof allowed === 'object')
+            const queries = [await manage({ req }), await access.create({ req, data: doc }), await access.update({ req, id: doc.id })].filter((allowed) => typeof allowed === 'object')
             const mine = (!queries.length || await formMatches(context, req, doc.id, { and: queries }))
               && (req.query?.start !== 'true' || await req.payload.findByID({ collection: slugs.forms, id: doc.id, draft: true, depth: 0, disableErrors: true, req, overrideAccess: false }))
             if (!mine) {

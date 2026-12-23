@@ -203,7 +203,7 @@ describe.each([['Payload’s multi-tenant plugin', official], ['a rule of the si
     // A move that isn't published yet doesn't give the other team the responses.
     await site.payload.update({ collection: 'forms' as never, id: formB, draft: true, data: { tenant: a, _status: 'draft' } as never, overrideAccess: true })
     const taken = await patch(ann, { _status: 'published' })
-    expect([taken.status, taken.body.errors[0].message]).toEqual([403, expect.stringContaining('about to move')])
+    expect([taken.status, taken.body.errors[0].message]).toEqual([403, expect.stringContaining('has access to it now')])
     expect(await stored()).toBe(b)
     expect(await list('form-responses', ann)).toHaveLength(1)
     await site.payload.update({ collection: 'forms' as never, id: formB, data: { tenant: b, _status: 'published' } as never, overrideAccess: true })
@@ -333,6 +333,43 @@ describe('what a rule on forms means for what belongs to them', () => {
     expect(await change({ deletedAt: new Date().toISOString() })).toBe(200)
     expect(await change({ deletedAt: null }, '&trash=true')).toBe(200)
     expect(await deleteForms(site.payload, { where: { tenant: { equals: 2 } } })).toEqual({ forms: 1, responses: 1 })
+  })
+
+  it('opening edits to everyone does not open responses, and odd values count as no', async () => {
+    const teams: CollectionConfig = { slug: 'tenants', fields: [{ name: 'name', type: 'text' }] }
+    let mine: Where = { tenant: { equals: 2 } }
+    const site = await createSite({
+      access: { manage: ({ req }) => (req.user?.collection === 'users' ? mine : false) },
+      overrides: { forms: (collection) => ({ ...collection, access: { ...collection.access, update: ({ req }) => Boolean(req.user) }, fields: [...collection.fields, tenantField, { name: 'rank', type: 'number' }] }) },
+    }, { collections: [teams] })
+    for (const name of ['One', 'Two']) await site.payload.create({ collection: 'tenants' as never, data: { name } as never, overrideAccess: true })
+    const { id } = await site.createForm({ title: 'Of one', tenant: 1 })
+    await site.submit(id, { answers: { email: 'a@example.com' } })
+    const own = await site.createForm({ title: 'Of two', tenant: 2, rank: 1 })
+    const change = async (form: Id, data: object, query = '') => (await site.request('PATCH', `/forms/${form}?depth=0${query}`, data, { as: site.tokens.editor })).status
+    // They may edit it, as the site said. But not take it.
+    expect(await change(id, { title: 'Edited', _status: 'published' })).toBe(200)
+    expect(await change(id, { tenant: 2, _status: 'published' })).toBe(403)
+    expect((await site.request('GET', '/form-responses', undefined, { as: site.tokens.editor })).body.docs).toEqual([])
+    expect((await site.request('POST', '/forms?depth=0', { title: 'New', definition: relabeled('Email'), tenant: 1, _status: 'published' }, { as: site.tokens.editor })).status).toBe(400)
+    mine = { tenant: { not_equals: 1 } }
+    for (const tenant of ['1', '01', ' 1', '1.0', '1e0', true, [2, 1], [1], { id: 1 }, 1]) expect(await change(own.id, { tenant, _status: 'draft' }, '&draft=true'), JSON.stringify(tenant)).toBeGreaterThanOrEqual(400)
+    mine = { tenant__name: { equals: 'Two' } } as Where
+    expect(await change(own.id, { tenant: 1, _status: 'draft' }, '&draft=true')).toBe(403)
+    expect(await change(own.id, { title: 'Still mine', _status: 'draft' }, '&draft=true')).toBe(200)
+  })
+
+  it('a field per language can not decide', async () => {
+    const site = await createSite({
+      access: { readRestricted: () => ({ 'place.city': { equals: 'Rome' } }) },
+      overrides: { forms: (collection) => ({ ...collection, fields: [...collection.fields, { name: 'place', type: 'group', localized: true, fields: [{ name: 'city', type: 'text' }] }] }) },
+    }, { plugins: [(config) => ({ ...config, localization: { locales: ['en', 'de'], defaultLocale: 'en' } })] })
+    const { id } = await site.createForm({ place: { city: 'Oslo' } })
+    await site.submit(id, { answers: { email: 'a@example.com' } })
+    for (const [query, place] of [['&locale=all', { en: { city: 'Rome' }, de: { city: 'Rome' } }], ['&locale=de', { city: 'Rome' }], ['', { city: 'Rome' }]] as const) {
+      const { status, body } = await site.request('PATCH', `/forms/${id}?depth=0${query}`, { place, _status: 'published' }, { as: site.tokens.editor })
+      expect([status, body.errors?.[0].message]).toEqual([400, expect.stringContaining('each language')])
+    }
   })
 
   it('people who may only create forms still can, where they belong', async () => {
