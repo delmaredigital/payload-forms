@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.0.2] - 2026-12-23
+
+### Changed
+
+- Releases are now built and published by GitHub, so npm can show where each one came from. The code is the same as in 0.0.1.
+
 ## [0.0.1] - 2026-12-23
 
 ### Added
