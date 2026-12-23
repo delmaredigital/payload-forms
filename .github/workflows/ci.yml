@@ -42,6 +42,45 @@ jobs:
         env: { POSTGRES_URL: 'postgres://postgres@127.0.0.1:5432' }
       - run: pnpm build
 
+  # Written without a MongoDB at hand and never run so far. Once it passes, remove `continue-on-error` so that it counts.
+  mongodb:
+    name: MongoDB (Payload ${{ matrix.payload }}, ${{ matrix.server }})
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    strategy:
+      fail-fast: false
+      matrix:
+        payload: ['3', '4']
+        server: [standalone, replica set]
+        include:
+          - { server: standalone, url: 'mongodb://127.0.0.1:27017' }
+          - { server: replica set, url: 'mongodb://127.0.0.1:27018/?replicaSet=rs0' }
+    services:
+      mongodb:
+        image: mongo:8
+        ports: ['27017:27017']
+        options: --health-cmd "mongosh --quiet --eval 'db.hello()'" --health-interval 5s --health-retries 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with: { node-version: '24', cache: 'pnpm' }
+      # A service can't be started with arguments, and a server only has transactions as part of a replica set.
+      - if: matrix.server == 'replica set'
+        run: |
+          docker run -d --name replica -p 27018:27018 mongo:8 --replSet rs0 --port 27018 --bind_ip_all
+          for i in $(seq 30); do
+            docker exec replica mongosh --quiet --port 27018 --eval "rs.initiate({ _id: 'rs0', members: [{ _id: 0, host: '127.0.0.1:27018' }] })" && exit
+            sleep 1
+          done
+          exit 1
+      - run: pnpm install --frozen-lockfile
+      - if: matrix.payload == '4'
+        run: pnpm install --frozen-lockfile --ignore-workspace
+        working-directory: compat/payload-4
+      - run: pnpm exec vitest run tests/server --testTimeout=30000
+        env: { MONGODB_URL: '${{ matrix.url }}', PAYLOAD_MAJOR: '${{ matrix.payload }}', PAYLOAD_DISABLE_DEPENDENCY_CHECKER: 'true' }
+
   # Payload 4 is still in beta: this shows what breaks, without holding up a release.
   payload-4:
     name: Payload 4 beta
