@@ -2,7 +2,7 @@ import { createHmac } from 'node:crypto'
 import type { Endpoint, Payload, PayloadRequest, Where } from 'payload'
 import { LIMITS, type FormDefinition } from '../core/index.js'
 import { isRecord } from '../core/util.js'
-import { mayReadLike } from './access.js'
+import { isOurs, mayReadLike } from './access.js'
 import { addCounts, dayOf, isCounted, type CountDoc, type Counted } from './counts.js'
 import { isEncrypted } from './encrypt.js'
 import { readJson, reply } from './http.js'
@@ -103,8 +103,8 @@ export function createInsightsEndpoints(context: FormsContext, { limit, mayRespo
       const counted: Counted[] = [
         ...(body.opened === true ? ['opened' as const] : []), ...(body.started === true ? ['started' as const] : []),
         ...(page === undefined ? [] : [`reached:${page}` as const]),
-        // The page before can be gone, when the form changed while someone was filling it in.
-        ...(page !== undefined && known(from) && from !== page ? [`passed:${from}` as const] : []),
+        // Also without a new page: after going back, they can leave one for a page they had seen. It can be gone, when the form changed while someone was filling it in.
+        ...(known(from) && from !== page ? [`passed:${from}` as const] : []),
       ]
       try {
         await addCounts(context, payload, live.form.id, version.number, counted)
@@ -131,7 +131,7 @@ export function createInsightsEndpoints(context: FormsContext, { limit, mayRespo
       const visible = async (since?: string) => (await payload.count({ ...responses, where: { and: [of, ...(since ? [{ createdAt: { greater_than_equal: `${since}T00:00:00.000Z` } }] : [])] }, overrideAccess: false })).totalDocs
       // Fails for those who may not read responses at all. A site's own rule can also hide those of some forms.
       const seen = await visible()
-      if (!(await mayReadLike(context, req, id)) || (existing > 0 && !seen)) return none()
+      if (!(await mayReadLike(context, req, id)) || (existing > 0 ? !seen : !(await isTold(req)))) return none()
 
       const asked = Number(req.query?.days)
       const from = dayOf((PERIODS.includes(asked) ? asked : 30) - 1)
@@ -151,6 +151,12 @@ export function createInsightsEndpoints(context: FormsContext, { limit, mayRespo
         answers: { ...answers, total, questions: answers.questions.filter(({ id }) => !withheld.questions.includes(id)) },
       } satisfies Insights, 200)
     },
+  }
+
+  /** Whether a form without responses may tell something. A site's own rule can't be asked about responses that aren't there, so only a plain yes counts. */
+  async function isTold(req: PayloadRequest): Promise<boolean> {
+    const { read } = req.payload.collections[slugs.responses]!.config.access
+    return isOurs(read) || (await read({ req })) === true
   }
 
   /** Reads what was sent, the newest first, and only what this user may see of it. */
@@ -220,17 +226,19 @@ const pagesOf = ({ pages, welcome }: FormDefinition): string[] => [...(welcome ?
 /**
  * Leaving a page out isn't enough: how many stopped there is what is missing
  * between the others. So they count for a page before it that everybody sees,
- * as if they had never got any further.
+ * as if they had never got any further. Without such a page, those before it
+ * would give it away, so they are left out too.
  */
 export function withoutWithheld(list: Insights['pages']['list'], withheld: readonly string[], definitions: readonly FormDefinition[]): Insights['pages']['list'] {
-  const always = (id: string) => definitions.every(({ pages }) => pages.every((page) => page.id !== id || (!page.showWhen && (!page.questions.length || page.questions.some(({ showWhen }) => !showWhen)))))
-  const kept: Insights['pages']['list'] = []
+  const always = (id: string) => definitions.every(({ pages }) => pages.every((page) => page.id !== id || (!page.showWhen && page.questions.some(({ hidden, showWhen }) => !hidden && !showWhen))))
+  let kept: Insights['pages']['list'] = []
   let before: Insights['pages']['list'][number] | undefined
   for (const page of list) {
     if (!withheld.includes(page.id)) {
       kept.push({ ...page })
-      if (!before || always(page.id)) before = kept.at(-1)
+      if (always(page.id)) before = kept.at(-1)
     } else if (before) Object.assign(before, { stopped: before.stopped + page.stopped, merged: true })
+    else kept = []
   }
   return kept
 }

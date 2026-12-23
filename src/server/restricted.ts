@@ -21,18 +21,22 @@ export function withResults({ pages }: FormDefinition, restricted: readonly stri
 /**
  * What says something about a restricted answer just by being shown: how many
  * people got to a page for one answer is how many gave it. `questions` has the
- * restricted ones too.
+ * restricted ones too, and results that were worked out from them.
  */
 export function revealing({ pages }: FormDefinition, restricted: Iterable<string>): { pages: string[]; questions: string[] } {
   const questions = new Set(restricted)
   const tells = (rule?: Rule) => Boolean(rule?.conditions.some(({ question }) => questions.has(question)))
-  // A rule only looks at earlier questions, so once from top to bottom is enough.
+  // Rules and calculations only look at earlier questions, so once from top to bottom is enough.
   const found = pages.filter(({ showWhen, questions: all }) => {
     const page = tells(showWhen)
-    const shown = all.filter((question) => page || tells(question.showWhen))
-    for (const { id } of shown) questions.add(id)
-    // Without any questions left, a page is skipped.
-    return page || (all.length > 0 && shown.length === all.length)
+    let because = false
+    for (const question of all) {
+      const shown = page || tells(question.showWhen)
+      if (shown && !question.hidden) because = true
+      if (shown || sourcesOf(question).some((id) => questions.has(id))) questions.add(question.id)
+    }
+    // A page without anything to see is skipped. One question that everybody sees is enough to say nothing.
+    return page || (because && !all.some(({ hidden, showWhen }) => !hidden && !showWhen))
   })
   return { pages: found.map(({ id }) => id), questions: [...questions] }
 }

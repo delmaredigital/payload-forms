@@ -25,6 +25,11 @@ export const ofForm = (where: Where): Where => rewrite(where, (key) => `form.${k
  */
 const ofVersion = (where: Where): Where => rewrite(where, (key) => `parent.${key}`)
 
+const ours = new WeakSet<Access>()
+export const asOurs = (access: Access): Access => { ours.add(access); return access }
+/** Whether a rule is the plugin's own, and not one that the site put in its place. */
+export const isOurs = (access: Access): boolean => ours.has(access)
+
 /**
  * What belongs to a form is open to those who may do the same with the form.
  * It asks the finished collection, so rules count whoever added them: the
@@ -33,7 +38,7 @@ const ofVersion = (where: Where): Where => rewrite(where, (key) => `parent.${key
  * `access.manage` always counts as well. A site can let everyone read its
  * forms, and that must never open the responses.
  */
-const like = ({ options, slugs }: FormsContext, operation: 'read' | 'update' | 'delete', turn: (where: Where) => Where): Access => async ({ req }) => {
+const like = ({ options, slugs }: FormsContext, operation: 'read' | 'update' | 'delete', turn: (where: Where) => Where): Access => asOurs(async ({ req }) => {
   const wheres: Where[] = []
   // Without an id: it would be the one of the response, and not of the form.
   for (const rule of [options.access?.manage ?? isAdminUser, req.payload.collections[slugs.forms]!.config.access[operation]]) {
@@ -42,7 +47,7 @@ const like = ({ options, slugs }: FormsContext, operation: 'read' | 'update' | '
     if (typeof allowed === 'object') wheres.push(turn(allowed))
   }
   return wheres.length > 1 ? { and: wheres } : wheres[0] ?? true
-}
+})
 export const likeForm = (context: FormsContext, operation: 'read' | 'update' | 'delete'): Access => like(context, operation, (where) => ofForm(byOwner(where)))
 /**
  * Whether someone may read the responses to this form, also when there are none

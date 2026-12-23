@@ -4,7 +4,7 @@ import { isRecord, stableStringify } from '../core/util.js'
 import { countsCollection, deleteCounts } from './counts.js'
 import { encryptionHooks } from './encrypt.js'
 import { idField } from './ids.js'
-import { addedFields, formMatches, isAdminUser, likeForm, readHistory } from './access.js'
+import { addedFields, asOurs, formMatches, isAdminUser, likeForm, readHistory } from './access.js'
 import { createEndpoints, createResponseEndpoints } from './endpoints.js'
 import { planAutomatic } from './extensions.js'
 import { fileCollection } from './files.js'
@@ -24,11 +24,11 @@ const nobody: Access = () => false
 export function createCollections(context: FormsContext): CollectionConfig[] {
   const { options, slugs, types } = context
   const manage = options.access?.manage ?? isAdminUser
-  const accepted = (access: Access): Access => async (args) => {
+  const accepted = (access: Access): Access => asOurs(async (args) => {
     const allowed = await access(args)
     if (!allowed) return false
     return { and: [...(typeof allowed === 'object' ? [allowed] : []), ACCEPTED] }
-  }
+  })
   const [read, update, remove] = [likeForm(context, 'read'), likeForm(context, 'update'), likeForm(context, 'delete')]
   const group = 'Forms'
   const { builder, extensions = [] } = options

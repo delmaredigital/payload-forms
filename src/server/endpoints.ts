@@ -17,6 +17,7 @@ import { newId } from './ids.js'
 import { openRegister, placesNow, type Booking, type Full } from './places.js'
 import { cancel, complete, digestOf, findStarted, lookAgain, settleStarted, type Completed, type StartedResponse, type Todo } from './responses.js'
 import { createMemoryStore } from './rateLimit.js'
+import { inTurn } from './turns.js'
 import { assertTogether, forSaving, savesTogether } from './together.js'
 import { restrictedIn, withResults } from './restricted.js'
 import { planAutomatic } from './extensions.js'
@@ -163,61 +164,66 @@ export function createEndpoints(context: FormsContext): Endpoint[] {
       const limited = placeLimits((await latestVersion(context, payload, form.id) ?? latest).definition).size > 0
       const todo: Todo = { files, ...(hidden && { restricted: hidden }), followUps: planFollowUps(version, seen) }
       const created: StartedResponse = { id: newId(), form: form.id, todo, state: files.length || todo.followUps.length || limited ? 'open' : null }
-      let done: Completed | undefined
       // The response and what has to happen next are stored together, where the database has transactions.
-      if (limited) await openRegister(context, payload, form.id)
-      let own = false
-      try {
-        own = await initTransaction(req)
-        if (!own && savesTogether(options)) throw new Error('`save` needs a transaction, and the database started none.')
-        const texts = options.responses?.encrypt ? [] : readAnswers(version.definition, answers, types, locale).filter(({ id, answer }) => !restricted.includes(id) && typeof answer !== 'boolean').map(({ text }) => text)
-        await payload.create({
-          collection: slugs.responses, depth: 0,
-          data: {
-            id: created.id, form: form.id, version: version.id, answers, key, digest, locale, status: 'new', restricted, ...(created.state && { state: created.state, todo }),
-            ...(texts.length > 0 && { summary: texts.slice(0, 2).join(', ').replace(/\s+/g, ' ').slice(0, 120), search: texts.join('\n').slice(0, 20_000) }),
-          } as never,
-          // Nobody may create responses directly. This is the checked way in.
-          overrideAccess: true, req,
-        })
-        done = await complete(context, payload, created, own ? { req } : {})
-        if ('refused' in done) {
-          // Full, or someone sent the same file with other answers a moment ago.
-          if (own) await killTransaction(req)
-          // Another copy of this request may have been luckier.
-          else if (!(await cancel(context, payload, created.id))) return await repeated() ?? refuse(req, 'unavailable')
-          if (done.refused === 'full') return refuseFull(req, latest.definition, done)
-          return refuse(req, 'invalidAnswers', Object.fromEntries(Object.keys(answers).filter((id) => fileQuestions.has(id)).map((id) => [id, { code: 'fileMissing' }])))
-        }
-        const wrong = await save({ req, form, response: { id: created.id, answers, ...(locale && { locale }), ...((done.booking === 'confirmed' || done.booking === 'waiting') && { booking: done.booking }) } }, latest.extensions, own)
-        if (wrong) {
-          // Only with a transaction, so nothing of it stays.
-          await killTransaction(req)
-          return refuse(req, 'invalidAnswers', wrong)
-        }
-        if (own) await commitTransaction(req)
-      } catch (error) {
-        if (own) await killTransaction(req)
-        payload.logger.error({ msg: `[payload-forms] could not save a response to form ${form.id}: ${safeMessage(error)}` })
+      const result = await inTurn(payload, async (): Promise<Response | { done: Exclude<Completed, { refused: unknown }>; day: string }> => {
+        if (limited) await openRegister(context, payload, form.id)
+        let own = false
         try {
-          if (!own) await cancel(context, payload, created.id)
-          // Two copies may have arrived together, and the unique index let one through. Or it was stored after all, and only the answer got lost.
-          return await repeated() ?? refuse(req, 'unavailable')
-        } catch {
-          return refuse(req, 'unavailable')
+          own = await initTransaction(req)
+          if (!own && savesTogether(options)) throw new Error('`save` needs a transaction, and the database started none.')
+          const texts = options.responses?.encrypt ? [] : readAnswers(version.definition, answers, types, locale).filter(({ id, answer }) => !restricted.includes(id) && typeof answer !== 'boolean').map(({ text }) => text)
+          const stored = await payload.create({
+            collection: slugs.responses, depth: 0,
+            data: {
+              id: created.id, form: form.id, version: version.id, answers, key, digest, locale, status: 'new', restricted, ...(created.state && { state: created.state, todo }),
+              ...(texts.length > 0 && { summary: texts.slice(0, 2).join(', ').replace(/\s+/g, ' ').slice(0, 120), search: texts.join('\n').slice(0, 20_000) }),
+            } as never,
+            // Nobody may create responses directly. This is the checked way in.
+            overrideAccess: true, req,
+          })
+          const done = await complete(context, payload, created, own ? { req } : {})
+          if ('refused' in done) {
+            // Full, or someone sent the same file with other answers a moment ago.
+            if (own) await killTransaction(req)
+            // Another copy of this request may have been luckier.
+            else if (!(await cancel(context, payload, created.id))) return await repeated() ?? refuse(req, 'unavailable')
+            if (done.refused === 'full') return refuseFull(req, latest.definition, done)
+            return refuse(req, 'invalidAnswers', Object.fromEntries(Object.keys(answers).filter((id) => fileQuestions.has(id)).map((id) => [id, { code: 'fileMissing' }])))
+          }
+          const wrong = await save({ req, form, response: { id: created.id, answers, ...(locale && { locale }), ...((done.booking === 'confirmed' || done.booking === 'waiting') && { booking: done.booking }) } }, latest.extensions, own)
+          if (wrong) {
+            // Only with a transaction, so nothing of it stays.
+            await killTransaction(req)
+            return refuse(req, 'invalidAnswers', wrong)
+          }
+          if (own) await commitTransaction(req)
+          return { done, day: String(stored.createdAt).slice(0, 10) }
+        } catch (error) {
+          if (own) await killTransaction(req)
+          payload.logger.error({ msg: `[payload-forms] could not save a response to form ${form.id}: ${safeMessage(error)}` })
+          try {
+            if (!own) await cancel(context, payload, created.id)
+            // Two copies may have arrived together, and the unique index let one through. Or it was stored after all, and only the answer got lost.
+            return await repeated() ?? refuse(req, 'unavailable')
+          } catch {
+            return refuse(req, 'unavailable')
+          }
         }
-      }
-      await countSent(payload, live, version, seen)
+      })
+      if (result instanceof Response) return result
+      const { done, day } = result
+      // The visitor doesn't wait long for a number.
+      await Promise.race([countSent(payload, live, version, body.counted === true ? seen : undefined, day), new Promise((resolve) => setTimeout(resolve, 1000).unref())])
       await followUp(payload, live, done.ready)
       return accept(req, done.booking)
     },
   }
 
-  /** So that the last page isn't where they stopped. A response counts with or without it. */
-  async function countSent(payload: Payload, { form }: NonNullable<FormLookup>, { number, definition }: VersionDoc, seen: Evaluation) {
+  /** So that the last page isn't where they stopped, unless their browser never said that they got there. A response counts with or without it. */
+  async function countSent(payload: Payload, { form }: NonNullable<FormLookup>, { number, definition }: VersionDoc, seen: Evaluation | undefined, day: string) {
     if (!isCounted(context, form).insights) return
-    const last = getSteps(definition, seen).at(-1)?.page.id
-    await addCounts(context, payload, form.id, number, ['sent', ...(last ? [`passed:${last}` as const] : [])])
+    const last = seen && getSteps(definition, seen).at(-1)?.page.id
+    await addCounts(context, payload, form.id, number, ['sent', ...(last ? [`passed:${last}` as const] : [])], day)
       .catch((error: unknown) => payload.logger.error({ msg: `[payload-forms] could not count a response to form ${form.id}: ${safeMessage(error)}` }))
   }
 

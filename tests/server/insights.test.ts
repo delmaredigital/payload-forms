@@ -43,7 +43,7 @@ describe('counting visits', () => {
     await steps('welcome', 'one', 'three')
     await steps('welcome', 'one', 'three')
     // The last page of someone who sends the form isn't where they stopped.
-    expect((await site.submit(id, { answers: { name: 'Ada', meal: 'stew' } })).body).toEqual({ ok: true })
+    expect((await site.submit(id, { answers: { name: 'Ada', meal: 'stew' }, counted: true })).body).toEqual({ ok: true })
     const { visits, pages, from } = await see(id)
     expect(from).toBe(daysAgo(29))
     expect(visits).toEqual({ from: today, opened: 5, started: 4, sent: 1, deleted: 0, before: 0 })
@@ -60,6 +60,17 @@ describe('counting visits', () => {
       expect(new Set(all)).toEqual(new Set([200]))
       expect((await counts(id)).map(({ what, total }) => [what, total])).toEqual([['opened', round * 25], ['reached:welcome', round * 25]])
     }
+  })
+
+  it('knows whom to believe: browsers that said nothing before don’t hide those who stopped', async () => {
+    const { tell, see } = tools(site)
+    const { id } = await site.createForm({ definition })
+    for (let index = 0; index < 3; index++) await tell(id, { opened: true, page: 'three' })
+    for (let index = 0; index < 2; index++) await site.submit(id, { answers: { name: 'Ada', meal: 'stew' } })
+    expect((await see(id)).pages.list.find((page) => page.id === 'three')).toEqual({ id: 'three', reached: 3, stopped: 3 })
+    // Back to an earlier page and on from there, to one they had seen.
+    expect(await tell(id, { from: 'three' })).toBe(200)
+    expect((await see(id)).pages.list.find((page) => page.id === 'three')).toEqual({ id: 'three', reached: 3, stopped: 2 })
   })
 
   it('stores nothing about who it was, and when only as a day', async () => {
@@ -132,6 +143,21 @@ describe('counting visits', () => {
     expect(all).toEqual([200, 200, 200, 200, 200, 200, 429, 429])
     expect((await counts(id))[0]!.total).toBe(6)
     expect(JSON.stringify(hit.mock.calls)).not.toContain('203.0.113.9')
+  })
+})
+
+describe('counting on SQLite with transactions', () => {
+  it('never costs a response', async () => {
+    const save = async ({ req }: { req: any }) => { await req.payload.count({ collection: 'users', req }) }
+    const site = await createSite({ submissions: { rateLimit: false, save } }, { transactions: true })
+    const { tell, see } = tools(site)
+    const { id } = await site.createForm({ definition })
+    const all = await Promise.all(Array.from({ length: 30 }, async (_, index) => {
+      const seen = await Promise.all([tell(id, { opened: true, page: 'welcome' }), tell(id, { started: true, page: 'one', from: 'welcome' })])
+      return [...seen, (await site.submit(id, { answers: { name: `Person ${index}`, meal: 'stew' }, counted: true })).status]
+    }))
+    expect(new Set(all.flat())).toEqual(new Set([200]))
+    expect((await see(id)).visits).toMatchObject({ opened: 30, started: 30, sent: 30, deleted: 0 })
   })
 })
 
@@ -238,6 +264,19 @@ describe('insights', () => {
     expect((await site.request('POST', '/form-counts', { id: 'x' }, { as: site.tokens.editor })).status).toBe(403)
   })
 
+  it('stay closed under a site’s own rule while there are no responses to ask it about', async () => {
+    const site = await createSite({ ...open, overrides: { responses: (collection) => ({ ...collection, access: { ...collection.access, read: () => ({ 'form.title': { equals: 'Mine' } }) } }) } })
+    const { id } = await site.createForm({ definition, title: 'Theirs' })
+    await tools(site).tell(id, { opened: true })
+    const status = async () => (await site.request('GET', `/forms/${id}/insights`, undefined, { as: site.tokens.editor })).status
+    expect(await status()).toBe(404)
+    await site.submit(id, { answers: { name: 'Ada', meal: 'stew' } })
+    expect(await status()).toBe(404)
+    // Without a rule of its own, an empty form is no secret.
+    const plain = await createSite(open)
+    expect((await tools(plain).see((await plain.createForm({ definition })).id)).answers.total).toBe(0)
+  })
+
   it('follow a site’s own rule for responses, and forms that everyone may read', async () => {
     const own = await createSite({
       ...open,
@@ -316,7 +355,19 @@ describe('what reveals a restricted answer', () => {
       { id: 'b', questions: [text('b1', when('secret')), text('b2', when('open'))] },
       { id: 'c', questions: [text('c1', when('b1'))] },
       { id: 'd', ...when('open'), questions: [text('d1')] },
-    ] }, ['secret'])).toEqual({ pages: ['c'], questions: ['secret', 'b1', 'c1'] })
+    ] }, ['secret'])).toEqual({ pages: ['b', 'c'], questions: ['secret', 'b1', 'c1'] })
+    // A question for everybody makes a page say nothing, unless nobody sees that question.
+    const page = (...questions: object[]) => ({ pages: [{ id: 'a', questions: [text('secret')] }, { id: 'b', questions }] }) as FormDefinition
+    expect(revealing(page(text('b1', when('secret')), text('b2')), ['secret']).pages).toEqual([])
+    expect(revealing(page(text('b1', when('secret')), text('b2', { link: 'b2', hidden: true })), ['secret']).pages).toEqual(['b'])
+    expect(revealing(page(text('b1'), text('b2', { ...when('secret'), link: 'b2', hidden: true })), ['secret'])).toEqual({ pages: [], questions: ['secret', 'b2'] })
+  })
+  it('is also what was worked out from it, and what depends on that', () => {
+    const sum = (id: string, ...of: string[]) => ({ id, type: 'calculation', label: id, settings: { parts: of.map((question) => ({ question })) } })
+    expect(revealing({ pages: [
+      { id: 'a', questions: [{ id: 'secret', type: 'number', label: 'secret' }, sum('one', 'secret'), sum('two', 'one')] },
+      { id: 'b', showWhen: { match: 'all', conditions: [{ question: 'two', operator: 'atLeast', value: 1 }] }, questions: [{ id: 'b1', type: 'shortText', label: 'b1' }] },
+    ] }, ['secret'])).toEqual({ pages: ['b'], questions: ['secret', 'one', 'two', 'b1'] })
   })
 })
 
@@ -329,6 +380,8 @@ describe('stops on withheld pages', () => {
     expect(from(page('a'), page('b'), page('c', rule), page('d'))).toEqual([['welcome', 1, undefined], ['a', 2, undefined], ['b', 7, true], ['d', 5, undefined]])
     // Fewer people than that can have seen a page that is only sometimes shown.
     expect(from(page('a'), page('b', rule), page('c', rule), page('d'))).toEqual([['welcome', 1, undefined], ['a', 6, true], ['b', 3, undefined], ['d', 5, undefined]])
+    // Nobody can be asked to stand in when there is no page that everybody sees.
+    expect(withoutWithheld(list.slice(1), ['c'], [{ pages: [page('a', rule), page('b', rule), page('c', rule), page('d')] }]).map(({ id }) => id)).toEqual(['d'])
   })
 })
 
