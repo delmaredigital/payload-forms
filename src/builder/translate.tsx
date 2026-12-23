@@ -21,7 +21,11 @@ export interface Dictionary {
 }
 
 /** Loaded only for those who use them. */
-const LANGUAGES: Readonly<Record<string, () => Promise<Dictionary>>> = {}
+const LANGUAGES: Readonly<Record<string, () => Promise<Dictionary>>> = {
+  de: () => import('./languages/de.js').then(({ de }) => de),
+  es: () => import('./languages/es.js').then(({ es }) => es),
+  fr: () => import('./languages/fr.js').then(({ fr }) => fr),
+}
 
 type Values = Readonly<Record<string, string | number>>
 export interface Translate {

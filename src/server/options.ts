@@ -2,6 +2,7 @@ import type { Access, CollectionConfig, CollectionSlug, Payload, PayloadRequest,
 import type { ActionInfo, AnswerCheck, AnswerError, Answers, FormDefinition, QuestionType, QuestionTypes } from '../core/index.js'
 import type { FormAction } from './actions.js'
 import type { ServerExtension } from './extensions.js'
+import type { Labels } from './labels.js'
 import type { RateLimitStore } from './rateLimit.js'
 
 export interface FormInfo {
@@ -176,6 +177,8 @@ export interface FormsContext {
   custom: ReadonlySet<string>
   /** The plugin's own fields, by collection. Everything else was added by the site or another plugin. */
   fields: Map<string, ReadonlySet<string>>
+  /** What the admin panel calls things. */
+  labels: Labels
 }
 
 /** The live form as visitors get it. */

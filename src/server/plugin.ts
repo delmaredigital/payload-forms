@@ -6,6 +6,7 @@ import { deleteOldCounts } from './counts.js'
 import { applyExtensions } from './extensions.js'
 import { deleteAbandonedFiles } from './files.js'
 import { deleteExpired, deliverDue } from './followUps.js'
+import { labelsOf } from './labels.js'
 import { findLive, forVisitors } from './live.js'
 import { release } from './locks.js'
 import { placesNow, tidyRegisters } from './places.js'
@@ -35,7 +36,7 @@ export const formsPlugin = (given: FormsPluginOptions = {}): Plugin => (config) 
   }
   // The same choice that Payload makes.
   const users = (config.admin?.user ?? config.collections?.find(({ auth }) => auth)?.slug ?? 'users') as FormsContext['users']
-  const context: FormsContext = { options, slugs, users, types: questionTypes(options), custom: new Set(options.questionTypes?.map(({ name }) => name)), fields: new Map() }
+  const context: FormsContext = { options, slugs, users, types: questionTypes(options), custom: new Set(options.questionTypes?.map(({ name }) => name)), fields: new Map(), labels: labelsOf(config.i18n) }
   const mark = {}
   contexts.set(mark, context)
   const extensions = options.extensions ?? []
@@ -47,7 +48,7 @@ export const formsPlugin = (given: FormsPluginOptions = {}): Plugin => (config) 
     collections.push(collection)
   }
   return {
-    ...config,
+    ...config, ...(context.labels.i18n && { i18n: context.labels.i18n }),
     onInit: async (payload) => {
       await config.onInit?.(payload)
       warnAboutTwins(context, payload)

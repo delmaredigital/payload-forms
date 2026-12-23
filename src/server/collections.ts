@@ -22,7 +22,7 @@ import type { BuilderSettings, FormsContext } from './options.js'
 const nobody: Access = () => false
 
 export function createCollections(context: FormsContext): CollectionConfig[] {
-  const { options, slugs, types } = context
+  const { options, slugs, types, labels: { label, tab } } = context
   const manage = options.access?.manage ?? isAdminUser
   const accepted = (access: Access): Access => async (args) => {
     const allowed = await access(args)
@@ -30,7 +30,7 @@ export function createCollections(context: FormsContext): CollectionConfig[] {
     return { and: [...(typeof allowed === 'object' ? [allowed] : []), ACCEPTED] }
   }
   const [read, update, remove] = [likeForm(context, 'read'), likeForm(context, 'update'), likeForm(context, 'delete')]
-  const group = 'Forms'
+  const group = label('Forms')
   const { builder, extensions = [] } = options
   const encrypt = options.responses?.encrypt
   const actions = (options.followUps?.actions ?? []).map(({ name, label, description, inputs, hidden }) => ({ name, label, description, inputs, ...(hidden && { hidden }) }))
@@ -45,16 +45,16 @@ export function createCollections(context: FormsContext): CollectionConfig[] {
 
   const forms: CollectionConfig = {
     slug: slugs.forms,
-    labels: { singular: 'Form', plural: 'Forms' },
+    labels: { singular: label('Form'), plural: label('Forms') },
     admin: {
       group, useAsTitle: 'title', defaultColumns: ['title', '_status', 'updatedAt'],
       ...(builder !== false && {
         components: { views: { edit: {
           default: { Component: builder ?? '@delmaredigital/payload-forms/admin#FormBuilder' },
-          responses: { Component: '@delmaredigital/payload-forms/admin#FormResponses', path: '/responses', tab: { label: 'Responses', href: '/responses', order: 150 } },
-          ...(options.insights !== false && { insights: { Component: '@delmaredigital/payload-forms/admin#FormInsights', path: '/insights', tab: { label: 'Insights', href: '/insights', order: 160 } } }),
+          responses: { Component: '@delmaredigital/payload-forms/admin#FormResponses', path: '/responses', tab: { label: tab('Responses'), href: '/responses', order: 150 } },
+          ...(options.insights !== false && { insights: { Component: '@delmaredigital/payload-forms/admin#FormInsights', path: '/insights', tab: { label: tab('Insights'), href: '/insights', order: 160 } } }),
           // Payload's own fields, for fields a site added and for looking at the JSON.
-          details: { Component: '@delmaredigital/payload-forms/admin#FormDetails', path: '/details', tab: { label: 'Details', href: '/details', order: 50, condition: ({ collectionConfig }) => Boolean(options.overrides?.forms) || addedFields(collectionConfig, context.fields.get(slugs.forms)).length > 0 } },
+          details: { Component: '@delmaredigital/payload-forms/admin#FormDetails', path: '/details', tab: { label: tab('Details'), href: '/details', order: 50, condition: ({ collectionConfig }) => Boolean(options.overrides?.forms) || addedFields(collectionConfig, context.fields.get(slugs.forms)).length > 0 } },
         } } },
         custom,
       }),
@@ -63,9 +63,9 @@ export function createCollections(context: FormsContext): CollectionConfig[] {
     // No limit from Payload: it would remove what people saved themselves. `thinVersions` tidies up what the builder saved.
     versions: { drafts: true, maxPerDoc: 0 },
     fields: [
-      { name: 'title', type: 'text', required: true, admin: { description: 'For your team. Visitors don’t see it.' } },
+      { name: 'title', label: label('Title'), type: 'text', required: true, admin: { description: label('For your team. Visitors don’t see it.') } },
       {
-        name: 'definition', type: 'json', required: true, ...upgrades(upgradeDefinition),
+        name: 'definition', label: label('Definition'), type: 'json', required: true, ...upgrades(upgradeDefinition),
         // Payload skips this for drafts, so a half-built form can be saved but not published.
         validate: (value: unknown) => {
           // First, because old settings can look wrong in many ways.
@@ -81,14 +81,14 @@ export function createCollections(context: FormsContext): CollectionConfig[] {
         },
       },
       {
-        name: 'acceptingResponses', type: 'checkbox', defaultValue: true,
-        admin: { position: 'sidebar', description: 'Publish the form for a change here to take effect.' },
+        name: 'acceptingResponses', label: label('Accepting Responses'), type: 'checkbox', defaultValue: true,
+        admin: { position: 'sidebar', description: label('Publish the form for a change here to take effect.') },
       },
-      { name: 'closesAt', type: 'date', admin: { position: 'sidebar', date: { pickerAppearance: 'dayAndTime' } } },
-      { name: 'template', type: 'checkbox', index: true, admin: { position: 'sidebar', description: 'Offer this form as a starting point for new ones.' } },
+      { name: 'closesAt', label: label('Closes At'), type: 'date', admin: { position: 'sidebar', date: { pickerAppearance: 'dayAndTime' } } },
+      { name: 'template', label: label('Template'), type: 'checkbox', index: true, admin: { position: 'sidebar', description: label('Offer this form as a starting point for new ones.') } },
       {
         // Not part of the definition, because visitors can read that.
-        name: 'followUps', type: 'json', admin: { hidden: builder !== false },
+        name: 'followUps', label: label('Follow Ups'), type: 'json', admin: { hidden: builder !== false },
         validate: (value: unknown, { siblingData }: { siblingData: Partial<Record<string, unknown>> }) => {
           const { definition } = siblingData
           // The form's own problems come first. They can make a follow-up look broken.
@@ -98,7 +98,7 @@ export function createCollections(context: FormsContext): CollectionConfig[] {
       },
       {
         // What extensions keep on the form, by their names. As private as the follow-ups.
-        name: 'extensions', type: 'json', admin: { hidden: builder !== false }, ...upgrades(upgradeSettings),
+        name: 'extensions', label: label('Extensions'), type: 'json', admin: { hidden: builder !== false }, ...upgrades(upgradeSettings),
         validate: (value: unknown, { siblingData }: { siblingData: Partial<Record<string, unknown>> }) => {
           const definition = siblingData.definition as FormDefinition
           if (value !== undefined && value !== null && !isRecord(value)) return 'The settings of the extensions are not valid.'
@@ -112,9 +112,9 @@ export function createCollections(context: FormsContext): CollectionConfig[] {
       },
       {
         // For the team. The inbox goes by what is published, like everything else about the form.
-        name: 'stages', type: 'json', admin: { hidden: builder !== false }, validate: (value: unknown) => checkStages(value) ?? true,
+        name: 'stages', label: label('Stages'), type: 'json', admin: { hidden: builder !== false }, validate: (value: unknown) => checkStages(value) ?? true,
       },
-      { name: 'keepDays', type: 'number', min: 1, max: 3650, admin: { position: 'sidebar', description: 'Delete responses after this many days. Leave empty to keep them.' } },
+      { name: 'keepDays', label: label('Keep Days'), type: 'number', min: 1, max: 3650, admin: { position: 'sidebar', description: label('Delete responses after this many days. Leave empty to keep them.') } },
       // Marks versions the builder saved by itself, so that they can be thinned out.
       { name: 'autosaved', type: 'checkbox', hidden: true, admin: { disableBulkEdit: true, disableListColumn: true, disableListFilter: true } },
     ],
@@ -215,7 +215,7 @@ export function createCollections(context: FormsContext): CollectionConfig[] {
   const sent = { access: { update: () => false } }
   const responses: CollectionConfig = {
     slug: slugs.responses,
-    labels: { singular: 'Response', plural: 'Responses' },
+    labels: { singular: label('Response'), plural: label('Responses') },
     admin: {
       group, defaultColumns: encrypt ? ['id', 'form', 'status', 'createdAt'] : ['summary', 'form', 'status', 'createdAt'], ...(!encrypt && { useAsTitle: 'summary', listSearchableFields: ['search'] }),
       ...(builder !== false && { custom }),
@@ -225,26 +225,26 @@ export function createCollections(context: FormsContext): CollectionConfig[] {
     versions: false,
     fields: [
       idField,
-      { name: 'form', type: 'relationship', relationTo: slugs.forms, required: true, index: true, ...sent, admin: { readOnly: true, position: 'sidebar' } },
+      { name: 'form', label: label('Form'), type: 'relationship', relationTo: slugs.forms, required: true, index: true, ...sent, admin: { readOnly: true, position: 'sidebar' } },
       { name: 'version', type: 'relationship', relationTo: slugs.versions, required: true, ...sent, admin: { hidden: true } },
       {
-        name: 'answers', type: 'json', required: true, access: { ...sent.access, read: noFilters },
+        name: 'answers', label: label('Answers'), type: 'json', required: true, access: { ...sent.access, read: noFilters },
         hooks: { beforeChange: encryption?.beforeChange, afterRead: [...(encryption?.afterRead ?? []), hideRestricted(context)] },
         admin: { readOnly: true, disableListColumn: true, disableListFilter: true, ...(builder !== false && { components: { Field: '@delmaredigital/payload-forms/admin#AnswersField' } }) },
       },
       ...restrictedFields(context),
       {
-        name: 'status', type: 'select', required: true, defaultValue: 'new', index: true, options: [{ value: 'new', label: 'New' }, { value: 'open', label: 'In progress' }, { value: 'done', label: 'Done' }],
+        name: 'status', label: label('Status'), type: 'select', required: true, defaultValue: 'new', index: true, options: [{ value: 'new', label: label('New') }, { value: 'open', label: label('In progress') }, { value: 'done', label: label('Done') }],
         admin: { position: 'sidebar' },
       },
       // One of the form's own stages. It decides the status: see `keepStage`.
       { name: 'stage', type: 'text', index: true, admin: { hidden: true } },
-      { name: 'assignee', label: 'Assigned to', type: 'relationship', relationTo: context.users, index: true, admin: { position: 'sidebar' } },
-      { name: 'note', type: 'textarea', admin: { position: 'sidebar', description: 'For your team. The visitor never sees it.' } },
-      { name: 'locale', type: 'text', ...sent, admin: { readOnly: true, position: 'sidebar', condition: (data) => Boolean(data?.locale) } },
+      { name: 'assignee', label: label('Assigned to'), type: 'relationship', relationTo: context.users, index: true, admin: { position: 'sidebar' } },
+      { name: 'note', label: label('Note'), type: 'textarea', admin: { position: 'sidebar', description: label('For your team. The visitor never sees it.') } },
+      { name: 'locale', label: label('Locale'), type: 'text', ...sent, admin: { readOnly: true, position: 'sidebar', condition: (data) => Boolean(data?.locale) } },
       // The first answers and all of them as text, for lists and search. Left empty when answers are encrypted.
-      { name: 'summary', type: 'text', ...sent, admin: { hidden: true } },
-      { name: 'search', label: 'Answers', type: 'textarea', ...sent, admin: { hidden: true, disableListColumn: true, disableListFilter: true } },
+      { name: 'summary', label: label('Summary'), type: 'text', ...sent, admin: { hidden: true } },
+      { name: 'search', label: label('Answers'), type: 'textarea', ...sent, admin: { hidden: true, disableListColumn: true, disableListFilter: true } },
       // Chosen by the browser for each attempt, so sending twice stores one response.
       { name: 'key', type: 'text', required: true, ...sent, admin: { hidden: true } },
       // Tells a repeated request from another one with the same key. See `digestOf`.
@@ -255,8 +255,8 @@ export function createCollections(context: FormsContext): CollectionConfig[] {
       { name: 'turn', type: 'text', hidden: true, ...sent },
       // For forms that can be full. Changed by its own route, which knows whether there is a place. See `places.ts`.
       {
-        name: 'booking', label: 'Place', type: 'select', index: true, ...sent, admin: { readOnly: true, position: 'sidebar', condition: (data) => Boolean(data?.booking) },
-        options: [{ value: 'confirmed', label: 'Has a place' }, { value: 'waiting', label: 'On the waiting list' }, { value: 'canceled', label: 'Canceled' }],
+        name: 'booking', label: label('Place'), type: 'select', index: true, ...sent, admin: { readOnly: true, position: 'sidebar', condition: (data) => Boolean(data?.booking) },
+        options: [{ value: 'confirmed', label: label('Has a place') }, { value: 'waiting', label: label('On the waiting list') }, { value: 'canceled', label: label('Canceled') }],
       },
       // The follow-ups for someone who waits, for when they get a place.
       { name: 'later', type: 'json', hidden: true, ...sent },
