@@ -1,5 +1,6 @@
 import type { Access, FlattenedBlock, FlattenedField, Payload, PayloadRequest, SanitizedCollectionConfig, Where } from 'payload'
 import { isRecord } from '../core/util.js'
+import { isMongo } from './mongo.js'
 import type { FormsContext } from './options.js'
 
 /** Sites often have customer logins too, so being signed in is not enough. */
@@ -15,15 +16,18 @@ const rewrite = (where: Where, rename: (key: string) => string): Where => Object
  */
 export const byOwner = (where: Where): Where => ({ and: Object.entries(where).map(([key, value]) =>
   (key === '_status' ? { id: { in: [] } } : { [key]: /^(and|or)$/i.test(key) && Array.isArray(value) ? value.map(byOwner) : value }) as Where) })
-/** Turns a condition on forms into one on what belongs to them. */
-export const ofForm = (where: Where): Where => rewrite(where, (key) => `form.${key}`)
-
 /**
- * Turns a condition on forms into one on Payload's own history of them. It asks
- * the form and not what the form was back then: a form that moved to another
- * team takes its history along.
+ * Turns a condition on forms into one on what belongs to them. `link` is what
+ * points to the form there. In Payload's own history of a form, that is
+ * `parent`. So it asks the form and not what the form was back then: a form
+ * that moved to another team takes its history along.
  */
-const ofVersion = (where: Where): Where => rewrite(where, (key) => `parent.${key}`)
+export async function ofForm({ slugs }: FormsContext, req: PayloadRequest, where: Where, link = 'form'): Promise<Where> {
+  if (!isMongo(req.payload)) return rewrite(where, (key) => `${link}.${key}`)
+  // Payload's adapter for MongoDB drops `exists` when it follows a relationship, and then the condition is met by everything.
+  const { docs } = await req.payload.find({ collection: slugs.forms, where, select: {}, depth: 0, pagination: false, trash: true, overrideAccess: true, req })
+  return { [link]: { in: docs.map((doc) => (doc as { id: number | string }).id) } }
+}
 
 /**
  * What belongs to a form is open to those who may do the same with the form.
@@ -33,17 +37,18 @@ const ofVersion = (where: Where): Where => rewrite(where, (key) => `parent.${key
  * `access.manage` always counts as well. A site can let everyone read its
  * forms, and that must never open the responses.
  */
-const like = ({ options, slugs }: FormsContext, operation: 'read' | 'update' | 'delete', turn: (where: Where) => Where): Access => async ({ req }) => {
+const like = (context: FormsContext, operation: 'read' | 'update' | 'delete', turn: (req: PayloadRequest, where: Where) => Promise<Where>): Access => async ({ req }) => {
+  const { options, slugs } = context
   const wheres: Where[] = []
   // Without an id: it would be the one of the response, and not of the form.
   for (const rule of [options.access?.manage ?? isAdminUser, req.payload.collections[slugs.forms]!.config.access[operation]]) {
     const allowed = await rule({ req })
     if (!allowed) return false
-    if (typeof allowed === 'object') wheres.push(turn(allowed))
+    if (typeof allowed === 'object') wheres.push(await turn(req, allowed))
   }
   return wheres.length > 1 ? { and: wheres } : wheres[0] ?? true
 }
-export const likeForm = (context: FormsContext, operation: 'read' | 'update' | 'delete'): Access => like(context, operation, (where) => ofForm(byOwner(where)))
+export const likeForm = (context: FormsContext, operation: 'read' | 'update' | 'delete'): Access => like(context, operation, (req, where) => ofForm(context, req, byOwner(where)))
 /** Whether someone may delete all responses of this form. It asks the responses, because a site can have its own rule for them. */
 export async function mayDeleteResponses({ slugs }: FormsContext, req: PayloadRequest, id: number | string): Promise<boolean> {
   const allowed = await req.payload.collections[slugs.responses]!.config.access.delete({ req })
@@ -59,7 +64,7 @@ export async function mayDeleteResponses({ slugs }: FormsContext, req: PayloadRe
   return true
 }
 /** The history of a form, for those who may read the form. */
-export const readHistory = (context: FormsContext): Access => like(context, 'read', ofVersion)
+export const readHistory = (context: FormsContext): Access => like(context, 'read', (req, where) => ofForm(context, req, where, 'parent'))
 
 /** Whether a form meets a condition. The condition is the site's own, so it may use any field. */
 export async function formMatches({ slugs }: FormsContext, req: Pick<PayloadRequest, 'payload'> | PayloadRequest, id: number | string, where: Where): Promise<boolean> {
