@@ -1,11 +1,12 @@
 /** The builder's own styles, on top of the Payload admin's colors in light and dark. */
 export const builderStyles = `
-.pfb{--bg:var(--theme-bg,#fff);--input:var(--theme-input-bg,#fff);--soft:var(--theme-elevation-50,#f5f5f5);--fill:var(--theme-elevation-100,#ebebeb);--line:var(--theme-elevation-150,#ddd);--line2:var(--theme-elevation-450,#808080);--mut:var(--theme-elevation-600,#656565);--ink:var(--theme-elevation-800,#2f2f2f);--strong:var(--theme-elevation-1000,#000);--inv:var(--theme-elevation-0,#fff);--blue:#0b6187;--blue-soft:#e8f3f9;--err:#a12f2f;
+.pfb{--bg:var(--theme-bg,var(--color-bg,#fff));--input:var(--theme-input-bg,var(--color-bg,#fff));--soft:var(--theme-elevation-50,color-mix(in srgb,var(--color-bg-inverse,#2f2f2f) 5%,var(--color-bg,#fff)));--fill:var(--theme-elevation-100,color-mix(in srgb,var(--color-bg-inverse,#2f2f2f) 9%,var(--color-bg,#fff)));--line:var(--theme-elevation-150,color-mix(in srgb,var(--color-bg-inverse,#2f2f2f) 16%,var(--color-bg,#fff)));--line2:var(--theme-elevation-450,color-mix(in srgb,var(--color-bg-inverse,#2f2f2f) 61%,var(--color-bg,#fff)));--mut:var(--theme-elevation-600,color-mix(in srgb,var(--color-bg-inverse,#2f2f2f) 73%,var(--color-bg,#fff)));--ink:var(--theme-elevation-800,var(--color-bg-inverse,#2f2f2f));--strong:var(--theme-elevation-1000,var(--color-bg-inverse,#000));--inv:var(--theme-elevation-0,var(--color-bg,#fff));--blue:#0b6187;--blue-soft:#e8f3f9;--err:#a12f2f;
 display:flex;flex-direction:column;min-height:560px;height:calc(100dvh - var(--pfb-top,130px));background:var(--bg);color:var(--ink);font-size:14px;line-height:1.45;border-top:1px solid var(--line)}
 [data-theme=dark] .pfb{--blue:#7dccf8;--blue-soft:#132c3a;--err:#fd9a92}
 .pfb--full{position:fixed;inset:0;z-index:60;height:100dvh;border:0}
 .pfb *,.pfb *::before,.pfb *::after{box-sizing:border-box}
 :where(.pfb) :is(h2,h3,p):where(:not(.pf *)){margin:0}
+:where(.pfb) a:where(:not(.pf *,.pfb-button)){text-decoration:underline}
 :where(.pfb) :is(button,input,select,textarea):where(:not(.pf *)){font:inherit;color:inherit;letter-spacing:inherit}
 .pfb button{cursor:pointer}
 .pfb button:disabled{cursor:default;opacity:.4}
@@ -157,7 +158,7 @@ textarea.pfb-input{resize:vertical;field-sizing:content;max-height:320px}
 .pfb-menu__list button{display:block;width:100%;min-height:38px;padding:6px 10px;border:0;border-radius:4px;background:none;text-align:start}
 .pfb-menu__list button:is(:hover,:focus-visible){background:var(--fill)}
 .pfb-danger{color:var(--err)!important}
-.pfb-dialog{max-width:440px;padding:24px;border:1px solid var(--line2);border-radius:8px;background:var(--bg);color:var(--ink)}
+.pfb-dialog{max-width:440px;margin:auto;padding:24px;border:1px solid var(--line2);border-radius:8px;background:var(--bg);color:var(--ink)}
 .pfb-dialog::backdrop{background:rgb(0 0 0/.5)}
 .pfb-dialog h2{font-size:18px;font-weight:600;color:var(--strong)}
 .pfb-dialog p{margin-top:8px}
@@ -189,7 +190,7 @@ textarea.pfb-input{resize:vertical;field-sizing:content;max-height:320px}
 .pfb-insert{max-width:220px;margin-top:8px}
 .pfb-inbox{height:auto;min-height:0;display:block;border:0}
 .pfb-inbox__bar{display:flex;flex-wrap:wrap;align-items:center;gap:12px;padding:16px 24px}
-.pfb-inbox__bar>.pfb-input{width:260px}.pfb-inbox__bar>.pfb-inbox__place{width:200px}.pfb-inbox__bar .pfb-status{margin-inline-end:auto}
+.pfb-inbox__bar>.pfb-input{width:260px}.pfb-inbox__bar>.pfb-inbox__place{width:200px}@media (min-width:761px){.pfb-inbox__bar>.pfb-input{flex:1 1 180px;max-width:260px}.pfb-inbox__bar>.pfb-inbox__place{flex:1 1 160px;max-width:200px}}.pfb-inbox__bar .pfb-status{margin-inline-end:auto}
 .pfb-inbox__places{display:flex;flex-wrap:wrap;gap:6px 22px;margin:0;padding:0 24px 16px;list-style:none;color:var(--mut)}.pfb-inbox__places strong{color:var(--strong);font-weight:600}.pfb-inbox__places [data-full] strong{color:var(--err)}
 .pfb-stages{display:grid;gap:8px}.pfb-stagerow{display:grid;grid-template-columns:minmax(0,1fr) auto auto auto;gap:4px 8px;align-items:center}
 .pfb-work{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:12px}
@@ -221,7 +222,7 @@ a.pfb-button{display:inline-flex;align-items:center;text-decoration:none;color:i
 .pfb-answers div{padding:10px 0;border-bottom:1px solid var(--line)}
 .pfb-answers dt{color:var(--mut)}.pfb-answers dd{margin:2px 0 0;white-space:pre-wrap;overflow-wrap:anywhere}
 .pfb-pages{display:flex;align-items:center;justify-content:center;gap:16px;padding:18px}
-.pfb-empty{padding:72px 24px;text-align:center}.pfb-empty h2{line-height:1.25;text-wrap:balance}.pfb-empty p{margin-top:6px;color:var(--mut)}
+.pfb-empty{padding:72px 24px;text-align:center}.pfb-empty h2{font-size:26px;font-weight:500;line-height:1.25;text-wrap:balance}.pfb-empty p{margin-top:6px;color:var(--mut)}
 .pfb-insights{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px;align-items:start;padding:24px;border-top:1px solid var(--line)}
 .pfb-insights>*{min-width:0}.pfb-insights__wide{grid-column:1/-1}.pfb-insights__head{margin-top:12px}
 .pfb-insights h2{font-size:16px;line-height:1.4;font-weight:600;color:var(--strong)}

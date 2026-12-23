@@ -1,5 +1,6 @@
 import type { CollectionConfig, CollectionSlug, Payload, PayloadRequest } from 'payload'
 import { isConflict } from './mongo.js'
+import { withoutAuthors } from './payloads.js'
 
 /** How notes about a deletion start. They stay until it is finished: see `deletions.ts`. */
 export const DELETION = 'gone:'
@@ -43,6 +44,7 @@ export const lockCollection = (slug: string): CollectionConfig => ({
   admin: { hidden: true },
   access: { create: nobody, read: nobody, update: nobody, delete: nobody },
   versions: false,
+  ...withoutAuthors,
   lockDocuments: false,
   fields: [{ name: 'key', type: 'text', required: true, unique: true }],
 })

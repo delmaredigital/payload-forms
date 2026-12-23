@@ -6,6 +6,7 @@ import { formatAdminURL } from 'payload/shared'
 import { useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react'
 import { NO_PLACE, PaymentCell, PaymentDetails, PAYMENTS, paymentWhere, type Paying } from './Money.js'
 import { createRequest, type Request } from './request.js'
+import { useTitle } from './useTitle.js'
 import { AdminLanguage } from './AdminLanguage.js'
 import { plain, sayAnswer } from '../builder/meta.js'
 import * as ops from '../builder/ops.js'
@@ -87,7 +88,8 @@ const placesToGo = (stages: readonly Stage[], t: Translate) => [{ value: 'new', 
 export const FormResponses = () => <AdminLanguage><ResponsesTab /></AdminLanguage>
 function ResponsesTab() {
   const t = useT()
-  const { id, collectionSlug, title } = useDocumentInfo()
+  const { id, collectionSlug } = useDocumentInfo()
+  const { title } = useTitle()
   const { settings, request, page } = useSettings(collectionSlug)
   const { user } = useAuth()
   const { getEntityConfig } = useConfig()

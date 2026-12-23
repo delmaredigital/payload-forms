@@ -6,6 +6,7 @@ import { changedIn, hasResponses, refuseLocalized, storedForm } from './moves.js
 import { isEncrypted } from './encrypt.js'
 import { safeMessage } from './log.js'
 import type { FormsContext } from './options.js'
+import { ask, notIn } from './payloads.js'
 
 /** The questions whose answers only some people may see. */
 export const restrictedIn = ({ pages }: FormDefinition): string[] => pages.flatMap(({ questions }) => questions).filter(({ restricted }) => restricted).map(({ id }) => id)
@@ -44,7 +45,7 @@ export function revealing({ pages }: FormDefinition, restricted: Iterable<string
 /** On which forms this user may see them: all, none, or those that meet a condition. Without a rule nobody may, so taking the rule away never opens anything. */
 export const seesRestricted = async (context: FormsContext, req: PayloadRequest): Promise<boolean | Where> => (await askRestricted(context, req)) ?? false
 /** The same, or nothing when the rule failed. */
-function askRestricted({ options }: FormsContext, req: PayloadRequest): Promise<boolean | Where | undefined> {
+function askRestricted({ options, slugs }: FormsContext, req: PayloadRequest): Promise<boolean | Where | undefined> {
   const rule = options.access?.readRestricted
   if (!rule) return Promise.resolve(false)
   // Asked once per request, not once per response. The user is part of the key, because a request can be reused for someone else.
@@ -53,7 +54,7 @@ function askRestricted({ options }: FormsContext, req: PayloadRequest): Promise<
   const who = req.user ?? req
   const before = known.get(who)
   if (before) return before
-  const answer = Promise.resolve().then(() => rule({ req })).then((may) => (isRecord(may) ? byOwner(may as Where) : may === true), (error: unknown) => {
+  const answer = Promise.resolve().then(() => ask(rule, slugs.forms, { req })).then((may) => (isRecord(may) ? byOwner(may as Where) : may === true), (error: unknown) => {
     req.payload.logger.error({ msg: `[payload-forms] \`access.readRestricted\` failed, so nobody sees restricted answers: ${safeMessage(error)}` })
     return undefined
   })
@@ -147,9 +148,9 @@ export const noFilters = ({ doc, data }: { doc?: unknown; data?: unknown }): boo
 
 export const restrictedFields = (context: FormsContext): Field[] => [
   // Which questions were restricted when it was sent. Never says whether they were answered.
-  { name: 'restricted', type: 'json', access: { update: () => false }, admin: { hidden: true, disableListColumn: true, disableListFilter: true } },
+  { name: 'restricted', type: 'json', access: { update: () => false }, admin: { hidden: true, ...notIn('column', 'filter') } },
   // Not stored. Tells those who can't see an answer from those it was never given to.
-  { name: 'withheld', type: 'json', virtual: true, admin: { hidden: true, disableListColumn: true, disableListFilter: true }, hooks: { afterRead: [async (args) => { const ids = await hidden(context, args); return ids === 'all' ? undefined : ids }] } },
+  { name: 'withheld', type: 'json', virtual: true, admin: { hidden: true, ...notIn('column', 'filter') }, hooks: { afterRead: [async (args) => { const ids = await hidden(context, args); return ids === 'all' ? undefined : ids }] } },
 ]
 
 /** Files of restricted questions are as private as the answers. */

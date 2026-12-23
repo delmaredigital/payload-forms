@@ -1,4 +1,4 @@
-import { APIError, type Access, type CollectionAfterDeleteHook, type CollectionBeforeChangeHook, type CollectionBeforeDeleteHook, type CollectionConfig, type CollectionSlug, type Field, type Payload, type PayloadRequest, type Where } from 'payload'
+import { APIError, type Access, type CollectionAfterDeleteHook, type CollectionBeforeChangeHook, type CollectionBeforeDeleteHook, type CollectionConfig, type CollectionSlug, type Field, type Payload, type PayloadRequest, type Where, isolateObjectProperty } from 'payload'
 import { checkExtensions, checkStages, linksToPayment, outdated, readStages, validateDefinition, validateFollowUps, VERSIONS, type FormDefinition } from '../core/index.js'
 import { isRecord, stableStringify } from '../core/util.js'
 import { countsCollection, deleteCounts } from './counts.js'
@@ -21,6 +21,7 @@ import { safeMessage } from './log.js'
 import { ACCEPTED, lookAgain } from './responses.js'
 import { onlyChanges, serverOnly } from './updates.js'
 import type { BuilderSettings, FormsContext } from './options.js'
+import { ask, inEveryLanguage, notIn, withoutAuthors } from './payloads.js'
 import { saveAgain } from './again.js'
 
 const nobody: Access = () => false
@@ -127,11 +128,11 @@ export function createCollections(context: FormsContext): CollectionConfig[] {
       },
       { name: 'keepDays', label: label('Keep Days'), type: 'number', min: 1, max: 3650, admin: { position: 'sidebar', description: label('Delete responses after this many days. Leave empty to keep them.') } },
       // Marks versions the builder saved by itself, so that they can be thinned out.
-      { name: 'autosaved', type: 'checkbox', hidden: true, admin: { disableBulkEdit: true, disableListColumn: true, disableListFilter: true } },
+      { name: 'autosaved', type: 'checkbox', hidden: true, admin: notIn('bulkEdit', 'column', 'filter') },
     ],
     endpoints: createEndpoints(context),
     hooks: {
-      beforeOperation: [noteRestore],
+      beforeOperation: [noteRestore, inEveryLanguage],
       beforeChange: [
         keepInReach(context),
         keepRestricted(context),
@@ -160,7 +161,7 @@ export function createCollections(context: FormsContext): CollectionConfig[] {
           if (operation === 'create' && !overrideAccess) {
             const { access } = req.payload.collections[slugs.forms]!.config
             // Whoever may only create forms can. Any query there is counts.
-            const queries = [await manage({ req }), await access.create({ req, data: doc }), await access.update({ req, id: doc.id })].filter((allowed) => typeof allowed === 'object')
+            const queries = [await ask(manage, slugs.forms, { req }), await ask(access.create, slugs.forms, { req, data: doc }), await ask(access.update, slugs.forms, { req, id: doc.id })].filter((allowed) => typeof allowed === 'object')
             const mine = (!queries.length || await formMatches(context, req, doc.id, { and: queries }))
               && (req.query?.start !== 'true' || await req.payload.findByID({ collection: slugs.forms, id: doc.id, draft: true, depth: 0, disableErrors: true, req, overrideAccess: false }))
             if (!mine) {
@@ -213,6 +214,7 @@ export function createCollections(context: FormsContext): CollectionConfig[] {
     // Written only when a form is published, and never changed afterwards.
     access: { create: nobody, read, update: nobody, delete: nobody },
     versions: false,
+    ...withoutAuthors,
     fields: [
       // Not required, here and below, so that the database can delete the form first: see `remember`.
       { name: 'form', type: 'relationship', relationTo: slugs.forms, index: true },
@@ -247,6 +249,7 @@ export function createCollections(context: FormsContext): CollectionConfig[] {
     // Created only by the submit endpoint, which checks the answers first. The team can change the status and the note.
     access: { create: nobody, read: accepted(read), update: accepted(update), delete: accepted(remove) },
     versions: false,
+    ...withoutAuthors,
     fields: [
       idField,
       { name: 'form', label: label('Form'), type: 'relationship', relationTo: slugs.forms, required: true, index: true, ...sent, admin: { readOnly: true, position: 'sidebar' } },
@@ -254,7 +257,7 @@ export function createCollections(context: FormsContext): CollectionConfig[] {
       {
         name: 'answers', label: label('Answers'), type: 'json', required: true, access: { ...sent.access, read: noFilters },
         hooks: { beforeChange: encryption?.beforeChange, afterRead: [...(encryption?.afterRead ?? []), hideRestricted(context)] },
-        admin: { readOnly: true, disableListColumn: true, disableListFilter: true, ...(builder !== false && { components: { Field: '@delmaredigital/payload-forms/admin#AnswersField' } }) },
+        admin: { readOnly: true, ...notIn('column', 'filter'), ...(builder !== false && { components: { Field: '@delmaredigital/payload-forms/admin#AnswersField' } }) },
       },
       ...restrictedFields(context),
       status, stage,
@@ -264,7 +267,7 @@ export function createCollections(context: FormsContext): CollectionConfig[] {
       { name: 'locale', label: label('Locale'), type: 'text', ...sent, admin: { readOnly: true, position: 'sidebar', condition: (data) => Boolean(data?.locale) } },
       // The first answers and all of them as text, for lists and search. Left empty when answers are encrypted.
       { name: 'summary', label: label('Summary'), type: 'text', ...sent, admin: { hidden: true } },
-      { name: 'search', label: label('Answers'), type: 'textarea', ...sent, admin: { hidden: true, disableListColumn: true, disableListFilter: true } },
+      { name: 'search', label: label('Answers'), type: 'textarea', ...sent, admin: { hidden: true, ...notIn('column', 'filter') } },
       // Chosen by the browser for each attempt, so sending twice stores one response.
       { name: 'key', type: 'text', required: true, ...sent, admin: { hidden: true } },
       // Tells a repeated request from another one with the same key. See `digestOf`.
@@ -310,6 +313,7 @@ export function createCollections(context: FormsContext): CollectionConfig[] {
     // Written only by the plugin while it works through them.
     access: { create: nobody, read, update: nobody, delete: nobody },
     versions: false,
+    ...withoutAuthors,
     fields: [
       idField,
       { name: 'form', type: 'relationship', relationTo: slugs.forms, index: true },
@@ -407,7 +411,8 @@ async function saveVersion(context: FormsContext, req: PayloadRequest, id: numbe
   const same = (one: unknown, other: unknown) => stableStringify(one) === stableStringify(other)
   if (latest && same(withoutEmpty(latest.definition, 'versions'), withoutEmpty(form.definition, 'versions'))) {
     if (!same(settingsOf(latest), settings)) {
-      await req.payload.update({ collection: slugs.versions, id: latest.id, data: settings as never, depth: 0, req, overrideAccess: true })
+      // While Payload restores a form, it takes what isn't given here for empty, in this collection too. So this isn't part of that, and the rest of the request still is.
+      await req.payload.update({ collection: slugs.versions, id: latest.id, data: settings as never, depth: 0, req: isolateObjectProperty(req, 'context'), context: { isRestoringVersion: false }, overrideAccess: true })
     }
     return
   }

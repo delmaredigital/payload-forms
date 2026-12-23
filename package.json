@@ -54,6 +54,7 @@
     "dev": "node scripts/dev.mjs",
     "dev:importmap": "PAYLOAD_CONFIG_PATH=dev/payload.config.ts payload generate:importmap",
     "typecheck": "tsc --noEmit",
+    "typecheck:payload-4": "tsc --noEmit -p tsconfig.payload-4.json",
     "test": "vitest run",
     "test:watch": "vitest",
     "test:postgres": "scripts/test-postgres.sh",
@@ -61,9 +62,9 @@
     "test:payload-4": "PAYLOAD_MAJOR=4 PAYLOAD_DISABLE_DEPENDENCY_CHECKER=true vitest run"
   },
   "peerDependencies": {
-    "@payloadcms/ui": "^3.97.0",
+    "@payloadcms/ui": "^3.97.0 || >=4.0.0-beta.15 <5.0.0",
     "next": ">=15.2.9 <17",
-    "payload": "^3.97.0",
+    "payload": "^3.97.0 || >=4.0.0-beta.15 <5.0.0",
     "react": "^19.0.0",
     "stripe": "^23.0.0"
   },

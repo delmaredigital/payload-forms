@@ -18,6 +18,7 @@ import { withVisitorExtensions } from '../react/extensions.js'
 import type { SendResult } from '../react/PayloadForm.js'
 import { fontStacks } from '../react/look.js'
 import { createRequest, type Request } from './request.js'
+import { useTitle } from './useTitle.js'
 import type { BuilderSettings } from '../server/options.js'
 import { templates as builtInTemplates, type Template } from '../templates/index.js'
 import { ART_PREFIX, artNames } from '../templates/templates.js'
@@ -91,7 +92,8 @@ function BuilderTab(props: FormBuilderProps) {
   const t = useT()
   const { extensions, additions, templates } = useAdditions(props)
   const { config, getEntityConfig } = useConfig()
-  const { id, data, collectionSlug, hasSavePermission, hasDeletePermission, hasPublishedDoc, isTrashed, setDocumentTitle } = useDocumentInfo()
+  const { id, data, collectionSlug, hasSavePermission, hasDeletePermission, hasPublishedDoc, isTrashed } = useDocumentInfo()
+  const { setDocumentTitle } = useTitle()
   const drawer = useDocumentDrawerContext()
   const router = useRouter()
   const slug = collectionSlug!
@@ -111,7 +113,7 @@ function BuilderTab(props: FormBuilderProps) {
   const open = useCallback((form: FormDoc) => router.push(formatAdminURL({ adminRoute: routes.admin, path: `/collections/${slug}/${form.id}` })), [router, routes.admin, slug])
 
   // Without it, an editor would look for settings that aren't there, and never know why.
-  const incomplete = missing ? <p role="alert" style={{ padding: '0 24px 12px', color: 'var(--theme-error-600)' }}>{t('Some settings are missing here, because a part of this site didn’t load: {names}. Ask your developer to run “payload generate:importmap” and to check that both parts have the same name.', { names: missing })}</p> : null
+  const incomplete = missing ? <p role="alert" style={{ padding: '0 24px 12px', color: 'var(--theme-error-600, var(--color-text-danger))' }}>{t('Some settings are missing here, because a part of this site didn’t load: {names}. Ask your developer to run “payload generate:importmap” and to check that both parts have the same name.', { names: missing })}</p> : null
 
   if (!doc) {
     return (
@@ -248,13 +250,13 @@ function Edit({ doc, request, settings, extensions, additions, artBase, readOnly
   return (
     <>
       <SetStepNav nav={[{ label: t('Forms'), url: `/collections/${slug}` }, { label: doc.title || t('Untitled form') }]} />
-      {problem && <p role="alert" style={{ padding: '0 24px 12px', color: 'var(--theme-error-600)' }}>{problem}</p>}
-      {unreadable && <p role="alert" style={{ padding: '0 24px 12px', color: 'var(--theme-error-600)' }}>{t('This form can’t be changed right now, because this site can’t read what a part of it stored: {names}. Visitors may not be able to send it either. Nothing is lost. Ask your developer to look at the server’s log.', { names: unreadable })}</p>}
+      {problem && <p role="alert" style={{ padding: '0 24px 12px', color: 'var(--theme-error-600, var(--color-text-danger))' }}>{problem}</p>}
+      {unreadable && <p role="alert" style={{ padding: '0 24px 12px', color: 'var(--theme-error-600, var(--color-text-danger))' }}>{t('This form can’t be changed right now, because this site can’t read what a part of it stored: {names}. Visitors may not be able to send it either. Nothing is lost. Ask your developer to look at the server’s log.', { names: unreadable })}</p>}
       <Builder
         {...additions} extensions={extensions} initial={initial} published={hasPublished} changed={doc._status !== 'published'} readOnly={readOnly || Boolean(unreadable)} test={test} save={save} publish={publish} unpublish={unpublish}
         onDuplicate={() => void duplicate()} onDelete={canDelete ? () => void remove() : undefined} onTitle={onTitle}
-        liveURL={settings.formURL?.replace(':id', String(id))} locales={locales} defaultLocale={localization ? localization.defaultLocale : undefined} origin={serverURL || undefined}
-        actions={actions} uploads={settings.uploads} canRestrict={settings.restricted} canPay={settings.payments} checkPayments={checkPayments} me={user?.email}
+        liveURL={settings.formURL?.replace(':id', String(id))} locales={locales} defaultLocale={(localization && localization.defaultLocale) || undefined} origin={serverURL || undefined}
+        actions={actions} uploads={settings.uploads} canRestrict={settings.restricted} canPay={settings.payments} checkPayments={checkPayments} me={user?.email ?? undefined}
         openLibrary={collections.length ? openLibrary : undefined} art={art}
       />
       {collections.length > 0 && <ListDrawer onSelect={onSelect} />}

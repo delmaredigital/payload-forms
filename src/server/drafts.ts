@@ -7,6 +7,7 @@ import { themes } from '../templates/themes.js'
 import { readJson, reply } from './http.js'
 import { safeMessage } from './log.js'
 import type { FormsContext } from './options.js'
+import { ask } from './payloads.js'
 import { createMemoryStore } from './rateLimit.js'
 
 export interface DraftArgs {
@@ -251,7 +252,7 @@ export function createDraftEndpoint({ options, slugs }: FormsContext): Endpoint 
       const prompt = isRecord(body) && typeof body.description === 'string' ? body.description.trim() : ''
       if (!prompt) return refuse('invalidRequest', 400)
       if (prompt.length > MAX_DESCRIPTION) return refuse('tooLong', 400)
-      if (!(await payload.collections[slugs.forms]!.config.access.create({ req, data: {} }))) return refuse('notAllowed', 403)
+      if (!(await ask(payload.collections[slugs.forms]!.config.access.create, slugs.forms, { req, data: {} }))) return refuse('notAllowed', 403)
       if ((await store.hit(`draft:${user.collection}:${user.id}`, PER_EDITOR.windowMs)) > PER_EDITOR.max) return refuse('tooMany', 429)
       const signal = AbortSignal.any([...(req.signal ? [req.signal] : []), AbortSignal.timeout(PATIENCE)])
       try {

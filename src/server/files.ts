@@ -3,6 +3,7 @@ import type { CollectionConfig, Field, Payload, PayloadRequest } from 'payload'
 import { fileEndings, fileType, type AnswerError, type Answers, type FileAnswer, type FileSettings, type FormDefinition } from '../core/index.js'
 import { idField } from './ids.js'
 import type { FormsContext } from './options.js'
+import { withoutAuthors } from './payloads.js'
 import { updateIf } from './updateIf.js'
 import { onlyChanges } from './updates.js'
 
@@ -40,6 +41,7 @@ export function fileCollection({ slugs, options }: FormsContext, access: Collect
     admin: { hidden: true },
     access,
     versions: false,
+    ...withoutAuthors,
     upload: {
       ...(staticDir && { staticDir }), crop: false, focalPoint: false, pasteURL: false,
       // Strangers sent these. A browser should save them and never open them on the site's own address.

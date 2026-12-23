@@ -57,7 +57,7 @@ export default buildConfig({
     ] },
   })],
   onInit: async (payload) => {
-    if ((await payload.count({ collection: 'users' })).totalDocs) return
-    await payload.create({ collection: 'users', data: { email: 'dev@example.com', password: 'dev-password' } as never })
+    if ((await payload.count({ collection: 'users', overrideAccess: true })).totalDocs) return
+    await payload.create({ collection: 'users', data: { email: 'dev@example.com', password: 'dev-password' } as never, overrideAccess: true })
   },
 })
