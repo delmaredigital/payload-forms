@@ -7,8 +7,9 @@ import type { Request } from './request.js'
 export interface Paying {
   payment?: PaymentState | null; paymentAmount?: number | null; paymentCurrency?: string | null; paymentRefunded?: number | null; paymentTest?: boolean | null
   paymentReference?: string | null; paymentLink?: string | null; paidAt?: string | null
-  paymentProblem?: { kind: 'twice' | 'deleted'; reference?: string; link?: string; amount?: number } | null
+  paymentProblem?: { kind?: 'twice' | 'deleted'; reference?: string; link?: string; amount?: number; refund?: FailedRefund; secondRefund?: FailedRefund } | null
 }
+interface FailedRefund { amount: number; past?: true }
 type WithPlace = Paying & { booking?: 'confirmed' | 'waiting' | 'canceled' | null }
 
 /** The same words as in the CSV file. */
@@ -18,8 +19,17 @@ export const PAYMENTS: Record<PaymentState, string> = {
 export const NO_PLACE = mark('Paid, but no place')
 /** Someone has to do something about these: give them a place, or the money back. */
 const lacksPlace = ({ payment, booking }: WithPlace) => isPaid(payment) && booking === 'canceled'
-const TROUBLE = { twice: mark('Paid twice'), deleted: mark('Paid, but deleted') }
-const troubleOf = ({ payment, paymentProblem }: Paying) => (isPaid(payment) && paymentProblem ? paymentProblem.kind : undefined)
+const TROUBLE = { twice: mark('Paid twice'), deleted: mark('Paid, but deleted'), refund: mark('Refund failed') }
+/** A refund that failed. While their bank decides about all of it, or has decided, that is what counts. */
+const failedRefund = ({ payment, paymentProblem }: Paying) => {
+  if (payment !== 'paid' && payment !== 'partlyRefunded' && payment !== 'refunded') return
+  const { refund, secondRefund } = paymentProblem ?? {}
+  return [refund, secondRefund].find((one) => one && !one.past) ?? refund ?? secondRefund
+}
+const troubleOf = (response: Paying) => {
+  const failed = failedRefund(response)
+  return isPaid(response.payment) && response.paymentProblem?.kind || (failed && !failed.past ? 'refund' as const : undefined)
+}
 /** What someone has to look into, or how it stands. */
 function PaymentWords({ response }: { response: WithPlace }) {
   const t = useT()
@@ -83,6 +93,7 @@ export function PaymentDetails({ response, request, path, onChanged }: { respons
     return { text: t('The link is copied.') }
   })
   const advice = advise(response, t)
+  const failedOne = failedRefund(response)
   const second = troubleOf(response) === 'twice' ? response.paymentProblem?.link : undefined
   return (
     <div className="pfb-money" role="group" aria-label={t('Payment')}>
@@ -93,6 +104,7 @@ export function PaymentDetails({ response, request, path, onChanged }: { respons
       </div>
       {paymentRefunded ? <p>{t('{amount} given back.', { amount: money(paymentRefunded, response, t) })}</p> : null}
       {paidAt && <p>{t('Paid on {date}.', { date: new Date(paidAt).toLocaleString(t.locale, { dateStyle: 'medium', timeStyle: 'short' }) })}</p>}
+      {failedOne && <p>{t(failedOne.past ? 'A refund of {amount} failed. You’ve made another one since.' : 'A refund of {amount} failed, so you still have that money. Look in Stripe for the reason. Then refund it again, or pay them back another way.', { amount: money(failedOne.amount, response, t) })}</p>}
       {advice && <p>{advice}</p>}
       <div className="pfb-money__links">
         {paymentLink && <a href={paymentLink} target="_blank" rel="noopener noreferrer">{t('Open in Stripe')}</a>}

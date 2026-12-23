@@ -40,7 +40,9 @@ export type PaymentLook =
   /** The service doesn't know it with these keys. */
   | { state: 'unknown' }
   | { state: 'processing' | 'failed'; reference?: string; link?: string }
-  | { state: 'paid'; reference?: string; link?: string; units: number; currency: string; /** In the smallest unit. Undefined when the key may not read it. */ refunded: number | undefined; /** `unknown` when there can be one, and the key may not read it. */ dispute?: 'open' | 'lost' | 'unknown'; at?: string }
+  | { state: 'paid'; reference?: string; link?: string; units: number; currency: string; /** In the smallest unit. Undefined when the key may not read it. */ refunded: number | undefined; /** Refunds that didn't get through, so that money is still here. The latest first. */ failedRefunds?: readonly FailedRefund[]; /** `unknown` when there can be one, and the key may not read it. */ dispute?: 'open' | 'lost' | 'unknown'; at?: string }
+
+export interface FailedRefund { id: string; /** In the smallest unit. */ units: number; reason?: string; /** Someone gave as much back after making this one. */ again: boolean }
 
 /**
  * Why no page was made. The same request would get the same answer for a day,

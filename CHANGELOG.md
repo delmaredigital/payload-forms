@@ -10,7 +10,7 @@
   - Only test keys work until you set `live: true`.
   - The server works out the amount, and only what Stripe says counts as paid. Hidden questions and numbers below zero can't lower it, and each number that counts toward a calculated price needs a lowest number and says whether it takes decimals. A place is kept while someone pays, and comes free when they don't.
   - Follow-ups of a form with a payment run once it's paid, unless the editor chooses otherwise.
-  - Responses show, filter and export payments, refunds and disputes.
+  - Responses show, filter and export payments, refunds and disputes. They also say when a refund failed later on, which leaves the money with you.
   - An unpaid response can only be deleted once its payment page is closed. If someone pays for a response that is gone, or pays twice, the inbox shows it.
   - A key that Stripe refuses closes the forms that need it, and a key without a permission is named in the builder and the log. While Stripe just can't be reached, forms stay open.
   - Someone who comes back from paying sees how that went, also when the form has closed or was unpublished meanwhile. Pass the `searchParams` of your page to `getLiveForm` for that, as in the README. `FormLoader` does it by itself.

@@ -101,6 +101,28 @@ describe('payments in the inbox', () => {
     expect(money().getByText(/^This payment came in after the response had been deleted/)).toBeTruthy()
   })
 
+  it('says that a refund failed, and what to do', async () => {
+    const failed = { amount: 25, known: ['re_1'], given: 0 }
+    Object.assign(docs[1], { paymentProblem: { refund: failed } })
+    Object.assign(docs[2], { paymentProblem: { refund: { ...failed, amount: 5 } } })
+    Object.assign(docs[3], { paymentProblem: { refund: { ...failed, past: true } } })
+    docs.push(about({ id: 6, booking: 'confirmed', payment: 'disputed', paymentProblem: { refund: failed }, answers: { name: 'Edith' } }))
+    docs.push(about({ id: 7, booking: 'confirmed', payment: 'paid', paymentProblem: { kind: 'twice', refund: { ...failed, past: true }, secondRefund: { ...failed, amount: 7 } }, answers: { name: 'Hedy' } }))
+    const container = await open('Grace')
+    expect(screen.getAllByRole('row').slice(2).map((row) => within(row).getAllByRole('cell')[3]!.textContent)).toEqual(['Refund failed · €25.00 Test', 'Refund failed · €25.00 Test', 'Partly refunded · €25.00 Test', '', 'Disputed · €25.00 Test', 'Paid twice · €25.00 Test'])
+    expect(money().getByText(/^A refund of €25\.00 failed, so you still have that money\. Look in Stripe/)).toBeTruthy()
+    expect((await axe.run(container, { rules: { 'color-contrast': { enabled: false } } })).violations.map(({ id }) => id)).toEqual([])
+    await user.click(screen.getByRole('cell', { name: 'Joan' }))
+    expect(money().getByText(/^A refund of €5\.00 failed/)).toBeTruthy()
+    expect(money().getByText(/^They paid, but have no place/)).toBeTruthy()
+    await user.click(screen.getByRole('cell', { name: 'Mary' }))
+    expect(money().getByText('A refund of €25.00 failed. You’ve made another one since.')).toBeTruthy()
+    await user.click(screen.getByRole('cell', { name: 'Edith' }))
+    expect(money().queryByText(/failed/)).toBeNull()
+    await user.click(screen.getByRole('cell', { name: 'Hedy' }))
+    expect(money().getByText(/^A refund of €7\.00 failed, so/)).toBeTruthy()
+  })
+
   it('passes on where to pay, and can ask Stripe again', async () => {
     await open('Ada')
     expect(money().getByText('We haven’t heard of a payment yet. Check with Stripe if they say that they paid.')).toBeTruthy()

@@ -3,7 +3,7 @@ import type { Payload } from 'payload'
 import { localesFor } from '../core/util.js'
 import { PlainError } from '../server/log.js'
 import type { FormInfo } from '../server/options.js'
-import type { AccountProblem, PaymentAccount, PaymentLook, PaymentPage, PaymentProvider, Refusal } from '../server/paymentProvider.js'
+import type { AccountProblem, FailedRefund, PaymentAccount, PaymentLook, PaymentPage, PaymentProvider, Refusal } from '../server/paymentProvider.js'
 
 /*
  * Payments with Stripe's own payment page. This is the only file that loads
@@ -120,9 +120,15 @@ function connect(secretKey: string, webhookSecret: string, test: boolean, apiURL
     const charge = typeof intent?.latest_charge === 'object' ? intent.latest_charge : undefined
     /** One by one, because a refund can still fail later. */
     const sumRefunds = async () => {
-      let sum = 0
-      for await (const { status, amount } of stripe.refunds.list({ payment_intent: reference!, limit: 100 })) if (status !== 'failed' && status !== 'canceled') sum += amount
-      return sum
+      let refunded = 0
+      let most = 0
+      const failedRefunds: FailedRefund[] = []
+      // The latest comes first. A canceled one was their own choice.
+      for await (const { id, status, amount, failure_reason: reason } of stripe.refunds.list({ payment_intent: reference!, limit: 100 })) {
+        if (status === 'failed') failedRefunds.push({ id, units: amount, ...(reason && { reason }), again: most >= amount })
+        else if (status !== 'canceled') { refunded += amount; most = Math.max(most, amount) }
+      }
+      return { refunded, failedRefunds }
     }
     const findDispute = async () => {
       let found: 'open' | 'lost' | undefined
@@ -134,10 +140,10 @@ function connect(secretKey: string, webhookSecret: string, test: boolean, apiURL
     }
     /** It is paid, whatever else the key may not read. */
     const orElse = <Other>(other: Other) => (error: unknown): Other => { if (denied(error)) return other; throw error }
-    const refunded = reference ? await sumRefunds().catch(orElse(undefined)) : 0
+    const refunds = reference ? await sumRefunds().catch(orElse({ refunded: undefined })) : { refunded: 0 }
     const dispute = reference && (!charge || charge.disputed) ? await findDispute().catch(orElse('unknown' as const)) : undefined
     return {
-      state: 'paid', ...about, units: session.amount_total ?? 0, currency: (session.currency ?? '').toUpperCase(), refunded, ...(dispute && { dispute }),
+      state: 'paid', ...about, units: session.amount_total ?? 0, currency: (session.currency ?? '').toUpperCase(), ...refunds, ...(dispute && { dispute }),
       ...(charge && { at: new Date(charge.created * 1000).toISOString() }),
     }
   }

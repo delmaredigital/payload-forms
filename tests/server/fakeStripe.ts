@@ -14,7 +14,7 @@ import { Stripe } from 'stripe'
 type Params = Record<string, unknown>
 interface Charge { id: string; object: 'charge'; created: number; disputed: boolean }
 interface Intent { id: string; object: 'payment_intent'; status: string; metadata: Record<string, string>; latest_charge: Charge | null }
-interface Refund { id: string; object: 'refund'; amount: number; status: string; payment_intent: string }
+interface Refund { id: string; object: 'refund'; amount: number; status: string; failure_reason?: string; payment_intent: string }
 interface Dispute { id: string; object: 'dispute'; status: string; payment_intent: string }
 export interface Session {
   id: string; object: 'checkout.session'; status: 'open' | 'complete' | 'expired'; payment_status: 'paid' | 'unpaid'; url: string | null; expires_at: number
@@ -167,7 +167,7 @@ export async function fakeStripe({ port = 0 }: { port?: number } = {}) {
       return refund
     },
     /** Can happen minutes after it had succeeded. */
-    async refundFails(refund: Refund) { const account = [...accounts.values()].find(({ refunds }) => refunds.includes(refund))!; refund.status = 'failed'; await emit(account, 'refund.failed', refund) },
+    async refundFails(refund: Refund) { const account = [...accounts.values()].find(({ refunds }) => refunds.includes(refund))!; refund.status = 'failed'; refund.failure_reason = 'expired_or_canceled_card'; await emit(account, 'refund.failed', refund) },
     async dispute(sessionId: string, status = 'needs_response') {
       const [account, session] = sessionOf(sessionId)
       const known = account.disputes.find(({ payment_intent }) => payment_intent === session.payment_intent)
@@ -188,7 +188,8 @@ export async function fakeStripe({ port = 0 }: { port?: number } = {}) {
     const list = <Item>(all: Item[], about = (item: Item) => (item as { payment_intent?: string | null }).payment_intent) =>
       ({ object: 'list', url: path, has_more: false, data: all.filter((item) => params.payment_intent === undefined || about(item) === params.payment_intent).slice(0, Number(params.limit ?? 10)) })
     if (kind === 'refunds' || kind === 'disputes' || kind === 'payment_intents') need(kind)
-    if (kind === 'refunds') return list(account.refunds)
+    // The latest first, as they document it.
+    if (kind === 'refunds') return list([...account.refunds].reverse())
     if (kind === 'disputes') return list(account.disputes)
     if (kind === 'payment_intents' && !one) return list([...account.intents.values()], ({ id }) => id)
     if (kind === 'payment_intents') return account.intents.get(one!) ?? (() => { throw missing('payment_intent') })()
@@ -218,6 +219,7 @@ export async function fakeStripe({ port = 0 }: { port?: number } = {}) {
       if (way === 'later') { await fake.pay(sessionId, { later: true }); return go(success) }
       if (way === 'arrive' || way === 'refuse') { await fake.arrive(sessionId, way === 'arrive'); return go(success) }
       if (way === 'refund') { await fake.refund(sessionId, Math.round(session.amount_total / 2)); return go(`/pay/${sessionId}`) }
+      if (way === 'refundFails') { await fake.refundFails(await fake.refund(sessionId)); return go(`/pay/${sessionId}`) }
       if (way === 'dispute') { await fake.dispute(sessionId); return go(`/pay/${sessionId}`) }
       if (way === 'expire') { await fake.expire(sessionId); return go(cancel) }
     }
@@ -227,7 +229,7 @@ export async function fakeStripe({ port = 0 }: { port?: number } = {}) {
     const safe = (text: unknown) => String(text).replace(/[&<>"]/g, (char) => `&#${char.charCodeAt(0)};`)
     const button = (action: string, label: string) => `<form method="post" action="/pay/${sessionId}/${action}"><button>${label}</button></form>`
     response.writeHead(200, { 'content-type': 'text/html; charset=utf-8' }).end(`<!doctype html><meta name="viewport" content="width=device-width"><title>Stand-in for Stripe</title><style>body{font:16px system-ui;max-width:26rem;margin:3rem auto;padding:0 1rem}button{font:inherit;padding:.6rem 1rem;margin:.3rem 0;width:100%}</style>
-<h1>Stand-in for Stripe</h1><p>${safe(name)}</p><p><strong>${safe(amount)}</strong></p><p>${safe(session.params.customer_email ?? '')}</p><p>${session.status}</p>${session.status === 'open' ? button('pay', 'Pay') + button('later', 'Pay by bank, arrives later') + button('expire', 'Let the page expire') : session.status !== 'complete' ? '' : session.payment_status === 'unpaid' ? button('arrive', 'The money arrives') + button('refuse', 'The bank refuses') : button('refund', 'Give half of it back') + button('dispute', 'Ask the bank for it back')}<p><a href="${safe(cancel)}">Back</a></p>`)
+<h1>Stand-in for Stripe</h1><p>${safe(name)}</p><p><strong>${safe(amount)}</strong></p><p>${safe(session.params.customer_email ?? '')}</p><p>${session.status}</p>${session.status === 'open' ? button('pay', 'Pay') + button('later', 'Pay by bank, arrives later') + button('expire', 'Let the page expire') : session.status !== 'complete' ? '' : session.payment_status === 'unpaid' ? button('arrive', 'The money arrives') + button('refuse', 'The bank refuses') : button('refund', 'Give half of it back') + button('refundFails', 'Give it back, which fails later') + button('dispute', 'Ask the bank for it back')}<p><a href="${safe(cancel)}">Back</a></p>`)
   }
 
   const server = createServer((request, response) => {

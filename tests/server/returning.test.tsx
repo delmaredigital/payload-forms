@@ -19,6 +19,7 @@ let stripe: FakeStripe
 let site: Site
 /** Stripe's events are still on their way. */
 let late = false
+const inEarnest = setTimeout
 beforeAll(async () => {
   // jsdom brings its own, which isn't what Node's crypto gives.
   globalThis.Uint8Array = Object.getPrototypeOf(Buffer) as typeof Uint8Array
@@ -88,6 +89,12 @@ for (const [name, show] of [['the page from the documentation', page], ['FormLoa
 
 describe.each(['open', ...Object.keys(WAYS)])('while Stripe’s event is late, a form that is %s', (way) => {
   const wait = (seconds: number) => act(() => vi.advanceTimersByTimeAsync(seconds * 1000))
+  /** Lets time fly until the page says so. The database needs real time in between. */
+  const waitFor = async (name: string) => {
+    for (let i = 0; i < 400 && !screen.queryByRole('heading', { name }); i++) { await wait(1); await act(() => new Promise<void>((next) => { inEarnest(next, 5) })) }
+    vi.useRealTimers()
+    expect(await screen.findByRole('heading', { name })).toBeTruthy()
+  }
   const requests = () => stripe.requests.filter(({ method, path }) => method === 'GET' && path.startsWith('/v1/checkout/sessions/')).length
   it('still waits after a reload, and finds out from Stripe', async () => {
     late = true
@@ -103,9 +110,7 @@ describe.each(['open', ...Object.keys(WAYS)])('while Stripe’s event is late, a
     }
     expect(requests()).toBe(before)
     render(await page(id))
-    await wait(35)
-    vi.useRealTimers()
-    expect(await screen.findByRole('heading', { name: 'See you soon' })).toBeTruthy()
+    await waitFor('See you soon')
     const [{ payment }] = (await site.payload.find({ collection: 'form-responses', where: { form: { equals: id } }, overrideAccess: true })).docs as never as [{ payment: string }]
     expect(payment).toBe('paid')
   }, 30_000)
@@ -116,9 +121,7 @@ describe.each(['open', ...Object.keys(WAYS)])('while Stripe’s event is late, a
     vi.useFakeTimers({ shouldAdvanceTime: true, toFake: ['setTimeout', 'clearTimeout'] })
     render(await page(id))
     expect(await screen.findByRole('heading', { name: 'Checking your payment…' })).toBeTruthy()
-    await wait(35)
-    vi.useRealTimers()
-    expect(await screen.findByRole('heading', { name: 'You haven’t paid yet' })).toBeTruthy()
+    await waitFor('You haven’t paid yet')
     expect(screen.getByRole('button', { name: 'Pay €25.00' })).toBeTruthy()
   }, 30_000)
 })

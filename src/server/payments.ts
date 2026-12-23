@@ -2,7 +2,7 @@ import { createHmac, hkdfSync, timingSafeEqual } from 'node:crypto'
 import { APIError, type CollectionAfterChangeHook, type CollectionBeforeDeleteHook, type Field, type Payload, type PayloadRequest, type Where } from 'payload'
 import { formatMoney, givenIn, isOwed, isPaid, isRecord, PAYMENT_STATES, placeLimits, resolveText, type Answers, type Due, type FormDefinition, type PaymentState } from '../core/index.js'
 import { fromUnits, HOLD, toUnits } from '../core/payment.js'
-import { own } from '../core/util.js'
+import { own, stableStringify } from '../core/util.js'
 import type { ResponsePayment } from './actions.js'
 import { changeBooking } from './bookings.js'
 import { isEncrypted } from './encrypt.js'
@@ -59,7 +59,13 @@ export interface PaymentDoc extends StartedResponse {
 }
 
 /** Money that someone has to decide about. `twice` names the other payment for the same response, `deleted` this one. */
-export interface PaymentTrouble { kind: 'twice' | 'deleted'; session?: string; reference?: string; link?: string; amount?: number; currency?: string }
+export interface PaymentTrouble {
+  kind?: 'twice' | 'deleted'; session?: string; reference?: string; link?: string; amount?: number; currency?: string
+  /** A refund that didn't get through. `secondRefund` is about the other payment of `twice`. */
+  refund?: RefundTrouble; secondRefund?: RefundTrouble
+}
+/** Stripe says no more than that a refund failed, not when. So this remembers which ones we know, and how much was given back at that moment. */
+export interface RefundTrouble { amount: number; /** They have given money back since. */ past?: true; known: string[]; given: number }
 
 const MINUTE = 60_000
 const DAY = 1440 * MINUTE
@@ -291,6 +297,30 @@ async function look(context: FormsContext, payload: Payload, doc: PaymentDoc): P
   return found
 }
 
+type PaidLook = Extract<PaymentLook, { state: 'paid' }>
+/** What to say about refunds that failed. `stored` is what we thought was given back. */
+function troubleWith({ refunded, failedRefunds, units, currency }: PaidLook, before: RefundTrouble | undefined, stored = 0): RefundTrouble | undefined {
+  // The key may not read them.
+  if (!failedRefunds || refunded === undefined) return before
+  const known = failedRefunds.map(({ id }) => id)
+  const news = failedRefunds.filter(({ id }) => !before?.known.includes(id))
+  // Another refund can have made up for it before we heard of either. If less is given back than we thought, it hasn't.
+  const open = refunded < units ? news.find(({ again }) => refunded < stored || !again) : undefined
+  if (open) return { amount: fromUnits(open.units, currency), known, given: refunded }
+  if (before && !before.past) return refunded > before.given ? { ...before, known, past: true } : { ...before, known }
+  return news.length ? { amount: fromUnits(news[0]!.units, currency), known, given: refunded, past: true } : before
+}
+function sayRefund(payload: Payload, id: Id, { failedRefunds = [], currency, link, dispute }: PaidLook, now: RefundTrouble | undefined, before: RefundTrouble | undefined) {
+  if (!now || now.past || same(now.known, before?.known)) return
+  const reason = failedRefunds.find((one) => !before?.known.includes(one.id))?.reason
+  payload.logger.error({ msg: `[payload-forms] a refund of ${formatMoney(now.amount, currency)} for response ${id} failed${reason ? ` (${reason})` : ''}, so that money hasn’t reached them. ${dispute ? 'They have also asked their bank for it, so answer that in Stripe first' : 'Look at the payment in Stripe, then refund it again or pay them back another way'}${link ? `: ${link}` : '.'}` })
+}
+/** Without what is empty, and null when nothing is left. */
+function troubleOf(trouble: PaymentTrouble): PaymentTrouble | null {
+  const left = Object.entries(trouble).filter(([, value]) => value !== undefined)
+  return left.length ? Object.fromEntries(left) : null
+}
+
 /** What to store because of how the payment stands. */
 function decide(doc: PaymentDoc, found: PaymentLook | undefined): { data: Partial<PaymentDoc>; checkAt: number | null } {
   const attempt = doc.paymentAttempt!
@@ -309,14 +339,14 @@ function decide(doc: PaymentDoc, found: PaymentLook | undefined): { data: Partia
   const refunded = found.refunded ?? toUnits(doc.paymentRefunded ?? 0, currency)
   const dispute = found.dispute === 'unknown' ? { disputed: 'open', disputeLost: 'lost' }[doc.payment as string] : found.dispute
   const payment: PaymentState = dispute === 'lost' ? 'disputeLost' : dispute ? 'disputed' : refunded >= units && units > 0 ? 'refunded' : refunded ? 'partlyRefunded' : 'paid'
+  const paymentProblem = troubleOf({ ...doc.paymentProblem, refund: troubleWith(found, doc.paymentProblem?.refund, toUnits(doc.paymentRefunded ?? 0, currency)) })
   return {
-    data: { payment, paymentAttempt: over, ...about, paymentAmount: fromUnits(units, currency), paymentCurrency: currency, paymentRefunded: refunded ? fromUnits(refunded, currency) : null, paidAt: doc.paidAt ?? at ?? inTime(Date.now()) },
+    data: { payment, paymentProblem, paymentAttempt: over, ...about, paymentAmount: fromUnits(units, currency), paymentCurrency: currency, paymentRefunded: refunded ? fromUnits(refunded, currency) : null, paidAt: doc.paidAt ?? at ?? inTime(Date.now()) },
     checkAt: null,
   }
 }
 /** Databases give the keys of JSON back in their own order. */
-const sorted = (problem: PaymentTrouble | null | undefined) => problem && Object.entries(problem).sort(([one], [other]) => (one < other ? -1 : 1))
-const same = (one: unknown, other: unknown) => JSON.stringify(one ?? null) === JSON.stringify(other ?? null)
+const same = (one: unknown, other: unknown) => stableStringify(one ?? null) === stableStringify(other ?? null)
 const differs = (doc: PaymentDoc, data: Partial<PaymentDoc>) => Object.entries(data).some(([key, value]) => {
   const before = doc[key as keyof PaymentDoc]
   return key === 'paidAt' ? Date.parse(String(before)) !== Date.parse(String(value)) : key === 'paymentAttempt' ? Boolean((before as Attempt).over) !== Boolean((value as Attempt).over) : !same(before, value)
@@ -387,11 +417,15 @@ async function adopt(context: FormsContext, payload: Payload, doc: PaymentDoc, {
   const other = attempt.session && (isPaid(doc.payment) || !attempt.over) ? await connection.close(attempt.session) : undefined
   if (other?.state === 'paid' || other?.state === 'processing') {
     // Once one of them is given back in full, it's settled.
-    const paymentProblem: PaymentTrouble | null = found.state !== 'paid' || (found.refunded ?? 0) < found.units
-      ? { kind: 'twice', session, ...(found.reference && { reference: found.reference }), ...(found.link && { link: found.link }), ...(found.state === 'paid' && { amount: fromUnits(found.units, found.currency), currency: found.currency }) } : null
-    if (same(sorted(doc.paymentProblem), sorted(paymentProblem))) return false
-    if (paymentProblem) payload.logger.error({ msg: `[payload-forms] response ${doc.id} was paid twice. Refund one of the two payments in Stripe: ${doc.paymentReference ?? attempt.session} or ${found.reference ?? session}.` })
-    return change(context, payload, doc, { paymentProblem })
+    const { refund, secondRefund } = doc.paymentProblem ?? {}
+    const twice: PaymentTrouble | undefined = found.state !== 'paid' || (found.refunded ?? 0) < found.units
+      ? { kind: 'twice', session, ...(found.reference && { reference: found.reference }), ...(found.link && { link: found.link }), ...(found.state === 'paid' && { amount: fromUnits(found.units, found.currency), currency: found.currency }), ...(found.state === 'paid' && { secondRefund: troubleWith(found, secondRefund) }) } : undefined
+    const paymentProblem = troubleOf({ ...twice, refund })
+    if (same(doc.paymentProblem, paymentProblem)) return false
+    if (!(await change(context, payload, doc, { paymentProblem }))) return false
+    if (found.state === 'paid') sayRefund(payload, doc.id, found, twice?.secondRefund, secondRefund)
+    if (twice && !same({ ...doc.paymentProblem, refund: undefined, secondRefund: undefined }, { ...twice, secondRefund: undefined })) payload.logger.error({ msg: `[payload-forms] response ${doc.id} was paid twice. Refund one of the two payments in Stripe: ${doc.paymentReference ?? attempt.session} or ${found.reference ?? session}.` })
+    return true
   }
   return change(context, payload, doc, { paymentAttempt: mine, paymentProblem: null })
 }
@@ -433,6 +467,7 @@ export async function settlePayment(context: FormsContext, payload: Payload, id:
       if (differs(doc, data)) {
         // Until everything that follows is done, someone else has to look again.
         if (!(await change(context, payload, doc, { ...data, paymentCheckAt: inTime(Date.now() + GRACE) }))) { await pause(tries); continue }
+        if (found?.state === 'paid') sayRefund(payload, id, found, data.paymentProblem?.refund, doc.paymentProblem?.refund)
         news ||= found !== undefined && found !== GONE && found.state !== 'expired'
         checkAt = next
         seen = about({ ...doc, ...data })
@@ -704,13 +739,13 @@ export async function keepOrphan(context: FormsContext, payload: Payload, connec
     return
   }
   const attempt: Attempt = { number: page.number ?? 1, page: formPage(context, payload, form.id) ?? '', units: found.units, until: 0, session: page.session }
-  const paymentProblem: PaymentTrouble = { kind: 'deleted' }
+  const { data } = decide({ paymentAttempt: attempt } as PaymentDoc, found)
   try {
     await payload.create({
       collection: slugs.responses, depth: 0, overrideAccess: true, ...alone(payload),
       data: {
         id: page.response, form: form.id, version: latest.id, answers: {}, key: `payment-${page.session}`, digest: '', status: 'new', restricted: [],
-        ...decide({ paymentAttempt: attempt } as PaymentDoc, found).data, paymentTest: connection.test, paymentAccount: account, paymentRevision: 0, paymentProblem,
+        ...data, paymentProblem: { ...data.paymentProblem, kind: 'deleted' }, paymentTest: connection.test, paymentAccount: account, paymentRevision: 0,
         // Whoever has the place now keeps it.
         ...(placeLimits(latest.definition).size > 0 && { booking: 'canceled' }),
       } as never,
@@ -722,6 +757,7 @@ export async function keepOrphan(context: FormsContext, payload: Payload, connec
     throw error
   }
   payload.logger.error({ msg: `[payload-forms] ${what}` })
+  sayRefund(payload, page.response, found, data.paymentProblem?.refund, undefined)
 }
 
 const refusedKey = (account: string) => `webhook:${account}`
