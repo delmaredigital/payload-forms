@@ -133,6 +133,11 @@ export interface FormsPluginOptions {
      * either all of it is stored or nothing. If it throws, the visitor is asked
      * to try again. Needs a database with transactions. For everything that may
      * come a moment later, use an action, which is also tried again by itself.
+     *
+     * It can run more than once for one response: on MongoDB, all of it begins
+     * again when two people write the same thing at the same moment. Only what
+     * the last run stores with `req` stays, so don't do anything here that a
+     * transaction can't undo, such as sending an email.
      */
     save?: (args: SaveArgs) => SaveResult | Promise<SaveResult>
     /** Per form and visitor. Default: 30 in 10 minutes. `false` turns it off. */

@@ -2,16 +2,18 @@ import type { Payload, Plugin, PayloadRequest, Where } from 'payload'
 import { createQuestionTypes } from '../core/index.js'
 import { addedFields } from './access.js'
 import { createCollections, deleteLeftovers } from './collections.js'
-import { savesTogether } from './together.js'
 import { deleteOldCounts } from './counts.js'
+import { exactly } from './exactly.js'
 import { applyExtensions } from './extensions.js'
 import { deleteAbandonedFiles } from './files.js'
 import { deleteExpired, deliverDue } from './followUps.js'
 import { labelsOf } from './labels.js'
 import { findLive, forVisitors } from './live.js'
 import { release } from './locks.js'
+import { alone } from './mongo.js'
 import { placesNow, tidyRegisters } from './places.js'
 import { settleStarted } from './responses.js'
+import { savesTogether } from './together.js'
 import type { FormsContext, FormsPluginOptions, LiveForm } from './options.js'
 
 /** Without `uploads` there is no place for files, so no question can ask for them. */
@@ -76,7 +78,7 @@ export async function runFormTasks(payload: Payload, { limit = 50 }: { limit?: n
   return { ...(await deliverDue(context, payload, limit)), deleted: await deleteExpired(context, payload) }
 }
 
-function contextOf(payload: Payload): FormsContext {
+export function contextOf(payload: Payload): FormsContext {
   const context = contexts.get((payload.config.custom?.[MARK] as object | undefined) ?? {})
   if (!context) throw new Error('[payload-forms] Add formsPlugin() to your Payload config first.')
   return context
@@ -105,26 +107,30 @@ export async function getLiveForm(payload: Payload, id: number | string, { req, 
 export async function deleteForms(payload: Payload, { where, req }: { where: Where; req?: PayloadRequest }): Promise<{ forms: number; responses: number }> {
   const { slugs } = contextOf(payload)
   const full = { depth: 0, trash: true, req, overrideAccess: true } as const
-  const { docs } = await payload.find({ collection: slugs.forms, where, pagination: false, select: {}, ...full })
+  const { docs } = await payload.find({ collection: slugs.forms, where: await exactly(req ?? { payload }, slugs.forms, where), pagination: false, select: {}, ...full })
   const count = { forms: 0, responses: 0 }
   // One form after the other, so that a problem with one says which it was.
   for (const { id } of docs as { id: number | string }[]) {
-    const responses = await payload.delete({ collection: slugs.responses, where: { form: { equals: id } }, ...full })
-    const [problem] = responses.errors
-    if (problem) throw new Error(`[payload-forms] could not delete the responses to form ${id}: ${problem.message}`)
+    for (;;) {
+      // A few at a time: MongoDB ends a transaction that takes longer than a minute.
+      const { docs: next } = await payload.find({ collection: slugs.responses, where: { form: { equals: id } }, limit: 50, pagination: false, select: {}, ...full })
+      if (!next.length) break
+      const responses = await payload.delete({ collection: slugs.responses, where: { id: { in: next.map((doc) => (doc as { id: string }).id) } }, ...full, ...alone(payload) })
+      const [problem] = responses.errors
+      if (problem) throw new Error(`[payload-forms] could not delete the responses to form ${id}: ${problem.message}`)
+      count.responses += responses.docs.length
+    }
     await payload.delete({ collection: slugs.forms, id, ...full })
-    count.responses += responses.docs.length
     count.forms++
   }
   return count
 }
 
-
 /** Without them, half of it could stay behind, and nobody would know. Better to say so before the first visitor comes. */
 async function needTransactions({ db }: Payload) {
   const transaction = await db.beginTransaction?.()
   if (transaction) return db.rollbackTransaction(transaction)
-  throw new Error('[payload-forms] `save` needs a database with transactions. For SQLite, set `transactionOptions: {}` on the adapter. If your database has none, use an action of `followUps` instead.')
+  throw new Error('[payload-forms] `save` needs a database with transactions. For SQLite, set `transactionOptions: {}` on the adapter. For MongoDB, connect to a replica set and name it in the URL: `replicaSet=…`. If your database has none, use an action of `followUps` instead.')
 }
 
 /** Responses are written without a signed-in user, so nobody could fill in such a field, and forms could not be published. */

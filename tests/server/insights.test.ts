@@ -5,7 +5,7 @@ import { withoutWithheld } from '../../src/server/insights.js'
 import { createSummary, describe as describeNumbers } from '../../src/server/summary.js'
 import { createQuestionTypes } from '../../src/core/index.js'
 import { revealing } from '../../src/server/restricted.js'
-import { createSite, type Site } from './fixture.js'
+import { canHaveTransactions, createSite, type Site } from './fixture.js'
 
 type Id = number | string
 const choices = (...ids: string[]) => ({ choices: ids.map((id) => ({ id, label: id.toUpperCase() })) })
@@ -147,7 +147,7 @@ describe('counting visits', () => {
 })
 
 describe('counting on SQLite with transactions', () => {
-  it('never costs a response', async () => {
+  it.skipIf(!canHaveTransactions)('never costs a response', async () => {
     const save = async ({ req }: { req: any }) => { await req.payload.count({ collection: 'users', req, overrideAccess: true }) }
     const site = await createSite({ submissions: { rateLimit: false, save } }, { transactions: true })
     const { tell, see } = tools(site)

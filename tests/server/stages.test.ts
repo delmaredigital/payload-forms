@@ -46,7 +46,8 @@ it.each([[[{ id: 'a', name: '' }]], [[{ id: 'a', name: 'A' }, { id: 'a', name: '
 it('lets no visitor say anything about it', async () => {
   const { id } = await site.createForm({ stages })
   await site.submit(id, { answers: { email: 'a@example.com' }, status: 'done', stage: 'hired', assignee: 1 })
-  expect((await responses(id))[0]).toMatchObject({ status: 'new', stage: null, assignee: null })
+  const [{ status, stage, assignee }] = await responses(id)
+  expect([status, stage ?? null, assignee ?? null]).toEqual(['new', null, null])
   expect(JSON.stringify((await site.request('GET', `/forms/${id}/live`)).body)).not.toContain('Interview')
 })
 

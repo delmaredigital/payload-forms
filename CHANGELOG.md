@@ -20,7 +20,19 @@
 - The builder, the responses and the insights in German, Spanish and French. Each person sees the language they chose in Payload, once it's among the `i18n.supportedLanguages` of your Payload config.
   - `i18n.translations.<language>.payloadForms` in that config changes a text or adds a language, by the English text.
   - Extensions translate their panels with `translations` in `createAdminExtension` and the hook `useT`. `FormBuilder` takes `translations` too.
-- `submissions.save`, also for extensions, stores your own records together with a response: either all of it or nothing. It needs a database with transactions.
+- `submissions.save`, also for extensions, stores your own records together with a response: either all of it or nothing. It needs a database with transactions. On MongoDB that is a replica set, and `save` can run more than once for one response.
+- `fromFormBuilder` turns upload fields into file questions when you give it `payload` and `uploads` is on.
+- Preparations for MongoDB, with and without a replica set. It has not run on a MongoDB server yet.
+  - Payload's adapter leaves out some conditions, such as `{ 'tenant.name': { exists: false } }`. In your rules, the plugin looks these up itself.
+
+### Security
+
+- Payload leaves out a condition it can't read, so a rule such as `{ tenant: { in: user.tenants } }` showed everything to someone whose `tenants` is missing. The same went for an operator that doesn't exist, also inside a condition as a value (`{ contains: { … } }`), and an id that can't be one could match forms without any. On SQL databases it also went for what comes after some operators in one condition, such as `{ not_equals: 'a', equals: 'b' }`. In the rules of the plugin's collections, and in the `where` of `getLiveForm`, `getFormsInPage` and `deleteForms`, nothing meets what can't be read now, and every operator counts. The log names what can't be read.
+- In the same places, `{ or: [] }` now matches nothing. This differs from Payload on purpose, which reads it as no condition: `{ or: user.teams.map(…) }` showed everything to someone without teams. `{ and: [] }` is still no condition.
+
+### Fixed
+
+- On a database without transactions, deleting a response no longer reports a failure when the response is gone and only its place could not be given back yet.
 
 ## [0.0.1] - 2026-12-23
 

@@ -1,5 +1,6 @@
 import type { CollectionConfig, Payload, PayloadRequest } from 'payload'
 import { idField } from './ids.js'
+import { alone } from './mongo.js'
 import type { FormsContext, LiveForm } from './options.js'
 import { inTurn } from './turns.js'
 import { updateIf } from './updateIf.js'
@@ -37,7 +38,7 @@ export const addCounts = (context: FormsContext, payload: Payload, form: Id, ver
     if (await add()) continue
     try {
       // The first today. Nobody may use this collection directly.
-      await payload.create({ collection, data: { id, form: String(form), version, day, what, total: 1 } as never, depth: 0, overrideAccess: true })
+      await payload.create({ collection, data: { id, form: String(form), version, day, what, total: 1 } as never, depth: 0, overrideAccess: true, ...alone(payload) })
     } catch (error) {
       // Someone else was the first a moment ago.
       if (!(await add())) throw error

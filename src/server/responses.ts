@@ -4,6 +4,7 @@ import { stableStringify } from '../core/util.js'
 import { attachFiles } from './files.js'
 import { writeFollowUps, type PlannedFollowUp } from './followUps.js'
 import { safeMessage } from './log.js'
+import { alone } from './mongo.js'
 import type { FormsContext } from './options.js'
 import { newId } from './ids.js'
 import { givePlacesBack, placeFrom, takePlaces, type Booking, type Full } from './places.js'
@@ -154,7 +155,7 @@ export async function cancel(context: FormsContext, payload: Payload, id: Id): P
     // Someone else may be removing this response too, and a new one may have the file by now.
     await updateIf(payload, slugs.files, { and: [{ id: { equals: file.id } }, { response: { equals: id } }] }, { response: null })
   }
-  await payload.delete({ collection: slugs.responses, where: { id: { equals: id } }, depth: 0, overrideAccess: true })
+  await payload.delete({ collection: slugs.responses, where: { id: { equals: id } }, depth: 0, overrideAccess: true, ...alone(payload) })
   return true
 }
 

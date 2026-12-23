@@ -1,4 +1,5 @@
 import { randomInt } from 'node:crypto'
+import { deflateRawSync, inflateRawSync } from 'node:zlib'
 import type { CollectionConfig, Payload, PayloadRequest } from 'payload'
 import { countPlaces, LIMITS, placeLimits, placesFor, placesLeft, tooFullFor, type Answers, type PlacesTaken } from '../core/index.js'
 import { isRecord, stableStringify } from '../core/util.js'
@@ -6,6 +7,7 @@ import { decrypt, encrypt, isEncrypted } from './encrypt.js'
 import { idField } from './ids.js'
 import { latestVersion, toId, type VersionDoc } from './live.js'
 import { safeMessage } from './log.js'
+import { alone, isMongo } from './mongo.js'
 import type { FormsContext } from './options.js'
 import { settleStarted } from './responses.js'
 import { updateIf } from './updateIf.js'
@@ -50,7 +52,9 @@ const MINUTE = 60_000
 /** Longer than any request takes. Younger entries may belong to a response that isn't stored for others to see yet. */
 const SETTLED = 10 * MINUTE
 /** How long someone who wants a place tries, while others want one at the same moment. */
-const PATIENCE = 20_000
+export const PATIENCE = 20_000
+/** Of different length each time, so that the same two don't meet again. */
+export const pause = (attempt: number) => new Promise((done) => setTimeout(done, randomInt(5, 15 + Math.min(attempt, 40) * 5)))
 
 const empty = (): Ledger => ({ version: '', counted: 0, taken: {}, waiting: {} })
 /** Nobody but the plugin itself gets to see or change a register. */
@@ -59,15 +63,23 @@ const secretOf = ({ options }: FormsContext, payload: Payload): string | undefin
   const own = options.responses?.encrypt
   return own ? (own === true ? payload.secret : own) : undefined
 }
+/** MongoDB refuses documents over 16 MB. A form with very many responses can get there, so a long register is compressed. */
+const LONG = 4_000_000
+const shrink = (payload: Payload, ledger: Ledger): unknown => {
+  const text = isMongo(payload) ? JSON.stringify(ledger) : ''
+  return text.length > LONG ? { zipped: deflateRawSync(text).toString('base64') } : ledger
+}
 /** Picks say what someone answered, so they are as private as the answers. */
 const pack = (context: FormsContext, payload: Payload, ledger: Ledger): unknown => {
   const secret = secretOf(context, payload)
-  return secret ? encrypt(ledger, secret) : ledger
+  const small = shrink(payload, ledger)
+  return secret ? encrypt(small, secret) : small
 }
 function unpack(context: FormsContext, payload: Payload, stored: unknown): Ledger {
   // Without the key, nobody can know how many places are left. Better to say so than to give too many.
-  if (isEncrypted(stored)) return decrypt(stored, secretOf(context, payload) ?? payload.secret) as Ledger
-  return { ...empty(), ...(isRecord(stored) ? structuredClone(stored) : {}) }
+  const small = isEncrypted(stored) ? decrypt(stored, secretOf(context, payload) ?? payload.secret) : stored
+  const ledger = isRecord(small) && typeof small.zipped === 'string' ? JSON.parse(inflateRawSync(Buffer.from(small.zipped, 'base64')).toString('utf8')) : small
+  return { ...empty(), ...(isRecord(ledger) ? structuredClone(ledger) : {}) }
 }
 
 async function read(context: FormsContext, payload: Payload, form: Id, req?: PayloadRequest): Promise<Register | undefined> {
@@ -82,7 +94,7 @@ async function read(context: FormsContext, payload: Payload, form: Id, req?: Pay
 export async function openRegister(context: FormsContext, payload: Payload, form: Id): Promise<void> {
   if (await read(context, payload, form)) return
   try {
-    await payload.create({ collection: context.slugs.places, data: { id: String(form), revision: 0, ledger: pack(context, payload, empty()) } as never, ...full })
+    await payload.create({ collection: context.slugs.places, data: { id: String(form), revision: 0, ledger: pack(context, payload, empty()) } as never, ...full, ...alone(payload) })
   } catch (error) {
     if (!(await read(context, payload, form))) throw error
   }
@@ -104,8 +116,8 @@ async function decideOnce<Result>(context: FormsContext, payload: Payload, form:
     if (!ledger) return result
     const { revision } = register
     if (await updateIf(payload, context.slugs.places, { and: [{ id: { equals: String(form) } }, { revision: { equals: revision } }] }, { revision: revision + 1, ledger: pack(context, payload, ledger) }, req) || once) return result
-    // Someone was faster. A short pause of different length each time keeps the same two from meeting again.
-    await new Promise((done) => setTimeout(done, randomInt(5, 15 + Math.min(attempt, 40) * 5)))
+    // Someone was faster.
+    await pause(attempt)
   }
   throw new Error('Too many people want a place in this form at the same moment.')
 }

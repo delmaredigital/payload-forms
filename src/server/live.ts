@@ -4,6 +4,7 @@ import { checksOf, misfits, missingTypes, outdated, type FormDefinition } from '
 import { isCounted } from './counts.js'
 import { maxFileBytes } from './files.js'
 import { formMatches } from './access.js'
+import { isMongo } from './mongo.js'
 import type { FormInfo, FormsContext, LiveForm } from './options.js'
 
 export interface VersionDoc {
@@ -77,5 +78,9 @@ export function toIdOf(collection: CollectionSlug, payload: Payload, raw: unknow
     const id = typeof raw === 'number' ? raw : typeof raw === 'string' && /^[1-9]\d{0,9}$/.test(raw) ? Number(raw) : NaN
     return Number.isSafeInteger(id) && id > 0 && id <= 2_147_483_647 ? id : undefined
   }
-  return typeof raw === 'string' && /^[\w-]{1,64}$/.test(raw) ? raw : undefined
+  if (typeof raw !== 'string' || !/^[\w-]{1,64}$/.test(raw)) return
+  if (payload.collections[collection]?.customIDType) return raw
+  // These take an id in capitals too, and one form would count as several.
+  if (isMongo(payload)) return /^[\da-f]{24}$/i.test(raw) ? raw.toLowerCase() : undefined
+  return payload.db.name === 'postgres' ? raw.toLowerCase() : raw
 }

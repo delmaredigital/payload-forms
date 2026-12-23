@@ -2,9 +2,8 @@ import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 import type { FormDefinition, FollowUp } from '../../src/index.js'
 import { getLiveForm, runFormTasks } from '../../src/index.js'
 import { newId } from '../../src/server/ids.js'
-import { createSite, key, type Site } from './fixture.js'
+import { createSite, databaseName, key, transactions, type Site } from './fixture.js'
 
-const transactions = Boolean(process.env.POSTGRES_URL)
 const course = (places?: FormDefinition['places'], monday?: number): FormDefinition => ({
   ...(places && { places }),
   pages: [{ id: 'p', questions: [
@@ -104,6 +103,17 @@ describe('places', () => {
     expect((await site.request('DELETE', `/form-responses/${first.id}`, undefined, { as: site.tokens.editor })).status).toBe(200)
     expect((await send(id)).status).toBe(200)
     expect((await send(id)).status).toBe(409)
+  })
+
+  // Payload 3 leaves the promise of a transaction on the request, also when there is none.
+  it.runIf(databaseName === 'sqlite')('says that a response is deleted when only its place could not be given back yet', async () => {
+    const { id } = await site.createForm({ definition: course({ max: 1 }) })
+    await send(id)
+    const [first] = await responses(id)
+    const real = site.payload.db.updateOne
+    vi.spyOn(site.payload.db, 'updateOne').mockImplementation(((args: any) => (args.collection === 'form-places' ? Promise.reject(new Error('No connection')) : real.call(site.payload.db, args))) as never)
+    expect((await site.request('DELETE', `/form-responses/${first.id}`, undefined, { as: site.tokens.editor })).status).toBe(200)
+    expect(await responses(id)).toEqual([])
   })
 
   it('counts those who came before there was a limit', async () => {

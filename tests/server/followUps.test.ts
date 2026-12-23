@@ -3,7 +3,7 @@ import { createHmac } from 'node:crypto'
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 import { createRecord, runFormTasks, webhook, type FollowUp, type FormAction } from '../../src/index.js'
 import { newId } from '../../src/server/ids.js'
-import { createSite, definition, key, type Site } from './fixture.js'
+import { createSite, definition, key, transactions, type Site } from './fixture.js'
 
 const seenByHook: { headers: Record<string, any>; body: string }[] = []
 let answerWith = 200
@@ -192,7 +192,7 @@ describe('several servers', () => {
     expect(await deliveries(id)).toMatchObject([{ status: 'sent', attempts: 2, record: { id: 2 } }])
   }, 15_000)
 
-  it.runIf(process.env.POSTGRES_URL)('wait for the end of a transaction before they take over', async () => {
+  it.runIf(transactions)('wait for the end of a transaction before they take over', async () => {
     let resume = () => {}
     run = vi.fn(async () => { await new Promise<void>((done) => { resume = done }); return { record: { collection: 'customers', id: 1 } } })
     const { id } = await site.createForm({ followUps: [action('inside')] })
@@ -207,7 +207,7 @@ describe('several servers', () => {
     expect(await deliveries(id)).toMatchObject([{ status: 'sent', attempts: 1 }])
   }, 15_000)
 
-  it.runIf(process.env.POSTGRES_URL)('are not run again when only the end of the transaction got lost', async () => {
+  it.runIf(transactions)('are not run again when only the end of the transaction got lost', async () => {
     const real = site.payload.db.commitTransaction
     let lost = false
     run = vi.fn(async () => {
@@ -252,8 +252,6 @@ describe('when the database fails halfway', () => {
   })
 
   const stored = async (id: unknown) => (await site.payload.count({ collection: 'form-responses', where: { form: { equals: id } }, overrideAccess: true } as never)).totalDocs
-  const transactions = Boolean(process.env.POSTGRES_URL)
-
   it('completes an accepted response later when its follow-ups could not be written down', async () => {
     const real = site.payload.create
     let failed = false
@@ -408,7 +406,7 @@ describe('when the database fails halfway', () => {
     expect(await customers()).toBe(before + 2)
   })
 
-  it.runIf(process.env.POSTGRES_URL)('needs only one connection', async () => {
+  it.runIf(transactions)('needs only one connection', async () => {
     const small = await createSite({ submissions: { rateLimit: false }, followUps: { actions: [createRecord({ name: 'customer', label: 'x', collection: 'customers', fields: [{ name: 'email', label: 'Email' }], data: (inputs) => ({ ...inputs, password: 'made-up-password' }) })] } }, { connections: 1 })
     const { id } = await small.createForm({ followUps: [action('customer', { inputs: { email: 'email' } } as never)] })
     expect((await small.submit(id, { answers: { email: 'new@example.com' } })).body).toEqual({ ok: true })

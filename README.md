@@ -49,5 +49,7 @@ Read the documentation at [plugins.delmaredigital.com/docs/forms](https://plugin
 pnpm build && pnpm dev # A test site on port 3210; rebuild to see changes
 pnpm test             # SQLite
 pnpm test:postgres    # A throwaway Postgres; needs initdb and pg_ctl
+MONGODB_URL=mongodb://127.0.0.1:27017 pnpm test   # Your own MongoDB. Add /?replicaSet=rs0 to test with transactions.
+MONGODB_URL=fake pnpm test                        # No MongoDB: Payload's adapter on a stand-in. Or fake-replica.
 pnpm test:payload-4   # Payload 4 beta; first run pnpm install --ignore-workspace in compat/payload-4
 ```

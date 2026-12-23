@@ -1,7 +1,9 @@
 import type { CollectionConfig } from 'payload'
-import { beforeEach, expect, it, vi } from 'vitest'
+import { beforeEach, expect, test, vi } from 'vitest'
 import type { FormsPluginOptions } from '../../src/index.js'
-import { createSite, key, type Site } from './fixture.js'
+import { canHaveTransactions, createSite, databaseName, key, type Site } from './fixture.js'
+
+const it = test.skipIf(!canHaveTransactions)
 
 const leads: CollectionConfig = { slug: 'leads', fields: [{ name: 'email', type: 'email', unique: true, required: true }, { name: 'response', type: 'text' }] }
 type Save = NonNullable<NonNullable<FormsPluginOptions['submissions']>['save']>
@@ -70,10 +72,10 @@ it.each(quiet)('stores both or neither, whatever `save` leaves unnoticed: %s', a
   save.mockImplementation(wrong)
   const { status } = await send(site, id, 'a@example.com')
   // SQLite goes on after an error of its own, so there the response is stored.
-  const goesOn = !process.env.POSTGRES_URL && (name === 'the database itself' || name.startsWith('a change to several'))
+  const goesOn = databaseName === 'sqlite' && (name === 'the database itself' || name.startsWith('a change to several'))
   expect(status).toBe(goesOn ? 200 : 503)
   expect(await all(site, 'form-responses')).toHaveLength(goesOn ? 1 : 0)
-  expect((await all(site, 'leads')).map(({ email, response }) => [email, response]).sort()).toEqual([['other@example.com', null], ['taken@example.com', null]])
+  expect((await all(site, 'leads')).map(({ email, response }) => [email, response ?? null]).sort()).toEqual([['other@example.com', null], ['taken@example.com', null]])
   save.mockImplementation(store)
   expect(await send(site, id, 'b@example.com')).toMatchObject({ status: 200 })
 })
@@ -127,6 +129,6 @@ it('names an extension’s own errors like its other ones', async () => {
   expect(save).not.toHaveBeenCalled()
 })
 
-it.skipIf(process.env.POSTGRES_URL)('says at the start when the database can’t do it', async () => {
-  await expect(createSite({ submissions: { save } })).rejects.toThrow(/transactionOptions/)
+test.skipIf(databaseName === 'postgres' || (databaseName === 'mongoose' && canHaveTransactions))('says at the start when the database can’t do it', async () => {
+  await expect(createSite({ submissions: { save } })).rejects.toThrow(/transactionOptions: {}`.* MongoDB, .*`replicaSet=/)
 })

@@ -1,3 +1,4 @@
+import { randomInt } from 'node:crypto'
 import { commitTransaction, initTransaction, killTransaction, type Payload, type PayloadRequest } from 'payload'
 import { answersIn, extensionOf, hideAnswers, isRecord, misfits, missingTypes, outdated, readAnswers, ruleHolds, writeEmail, type AnsweredQuestion, type Answers, type Evaluation, type FileAnswer, type FollowUp, type FormDefinition } from '../core/index.js'
 import { own } from '../core/util.js'
@@ -6,6 +7,7 @@ import { isEncrypted } from './encrypt.js'
 import { newId } from './ids.js'
 import { followUpsOf, latestVersion, type VersionDoc } from './live.js'
 import { PlainError, withoutAnswers } from './log.js'
+import { alone, canStartOver } from './mongo.js'
 import type { FormInfo, FormsContext } from './options.js'
 import { restrictedIn } from './restricted.js'
 import { updateIf } from './updateIf.js'
@@ -32,6 +34,8 @@ export interface DeliveryDoc {
 const WAIT = [1, 5, 30, 120, 720]
 /** While a delivery is being worked on, no other server picks it up. */
 const CLAIM_MINUTES = 10
+/** How often a transaction is started for one try. */
+const STARTS = 5
 const inMinutes = (minutes: number) => new Date(Date.now() + minutes * 60_000).toISOString()
 
 export interface PlannedFollowUp { id: string; followUp: FollowUp; settings?: unknown }
@@ -52,7 +56,7 @@ export function planFollowUps(version: Pick<VersionDoc, 'followUps' | 'automatic
 /** Writes the plan down, and may be repeated. Returns the ids of the deliveries. */
 export async function writeFollowUps({ slugs }: FormsContext, payload: Payload, { form, response, planned, wait = 2 }: { form: Id; response: Id; planned: PlannedFollowUp[]; /** When others may pick them up, in minutes. */ wait?: number }, req?: PayloadRequest): Promise<Id[]> {
   // Nobody may write deliveries directly.
-  const full = { collection: slugs.deliveries, depth: 0, overrideAccess: true, req } as const
+  const full = { collection: slugs.deliveries, depth: 0, overrideAccess: true, req, ...alone(payload) } as const
   for (const { id, followUp, settings = null } of planned) {
     const exists = async () => (await payload.count({ collection: slugs.deliveries, where: { id: { equals: id } }, overrideAccess: true, req })).totalDocs > 0
     if (await exists()) continue
@@ -101,20 +105,24 @@ export async function deliver(context: FormsContext, payload: Payload, id: Id, {
     const action = followUp.type === 'action' ? context.options.followUps?.actions?.find(({ name }) => name === followUp.action) : undefined
     // Payload fills in the rest. Its own function for this has another name in version 4.
     const req = { payload, context: {}, headers: new Headers(), query: {}, user: null } as unknown as PayloadRequest
-    const transaction = Boolean(action?.transaction) && await initTransaction(req)
-    try {
-      // Also reserves the delivery: whoever wants to take over has to wait for the end of this transaction, and then sees that it's done.
-      if (transaction && !(await write({ nextAttemptAt: inMinutes(CLAIM_MINUTES) }, req))) {
-        await killTransaction(req)
-        return
+    for (let start = 1; ; start++) {
+      const transaction = Boolean(action?.transaction) && await initTransaction(req)
+      try {
+        // Also reserves the delivery: whoever wants to take over has to wait for the end of this transaction, and then sees that it's done.
+        if (transaction && !(await write({ nextAttemptAt: inMinutes(CLAIM_MINUTES) }, req))) {
+          await killTransaction(req)
+          return
+        }
+        const result = await run(context, payload, delivery, { attempt: turn, typed, action, req })
+        const mine = await write({ status: 'sent', error: null, nextAttemptAt: null, finishedAt: new Date().toISOString(), record: result?.record ?? null }, transaction ? req : undefined)
+        if (transaction) await commitTransaction(req)
+        return mine ? 'sent' : undefined
+      } catch (error) {
+        if (transaction) await killTransaction(req)
+        // MongoDB undid all of it, because someone else wrote the same thing in that moment.
+        if (!transaction || start === STARTS || !canStartOver(error)) throw error
+        await new Promise((done) => setTimeout(done, randomInt(5, 50 * start)))
       }
-      const result = await run(context, payload, delivery, { attempt: turn, typed, action, req })
-      const mine = await write({ status: 'sent', error: null, nextAttemptAt: null, finishedAt: new Date().toISOString(), record: result?.record ?? null }, transaction ? req : undefined)
-      if (transaction) await commitTransaction(req)
-      return mine ? 'sent' : undefined
-    } catch (error) {
-      if (transaction) await killTransaction(req)
-      throw error
     }
   } catch (error) {
     if (turn === undefined) return
@@ -133,10 +141,9 @@ async function run(context: FormsContext, payload: Payload, { id, form: formId, 
   // In the transaction, if there is one: another connection may not be free.
   const full = { depth: 0, overrideAccess: true, req } as const
   const response = (await payload.findByID({ collection: slugs.responses, id: responseId, ...full })) as unknown as { id: Id; createdAt: string; version: Id; answers: Answers; locale?: string | null; restricted?: string[] | null }
-  const [version, form] = await Promise.all([
-    payload.findByID({ collection: slugs.versions, id: response.version, ...full }) as unknown as Promise<{ definition: FormDefinition }>,
-    payload.findByID({ collection: slugs.forms, id: formId, draft: false, ...full }) as unknown as Promise<{ id: Id; title: string }>,
-  ])
+  // One after the other: MongoDB doesn't support more at once in a transaction.
+  const version = await payload.findByID({ collection: slugs.versions, id: response.version, ...full }) as unknown as { definition: FormDefinition }
+  const form = await payload.findByID({ collection: slugs.forms, id: formId, draft: false, ...full }) as unknown as { id: Id; title: string }
   const info: FormInfo = { id: form.id, title: form.title, doc: form }
   const locale = response.locale ?? undefined
   if (isEncrypted(response.answers)) throw new PlainError('The answers can’t be read with the current key.')
@@ -234,7 +241,7 @@ export async function deleteExpired(context: FormsContext, payload: Payload, onl
       if (!old.docs.length) break
       // Asked again right before each batch: someone may just have published that responses are kept.
       if (await days() !== keep) continue
-      const result = await payload.delete({ collection: slugs.responses, depth: 0, overrideAccess: true, where: { id: { in: old.docs.map((doc) => (doc as { id: Id }).id) } } })
+      const result = await payload.delete({ collection: slugs.responses, depth: 0, overrideAccess: true, ...alone(payload), where: { id: { in: old.docs.map((doc) => (doc as { id: Id }).id) } } })
       deleted += result.docs.length
       // What can't be deleted now would come back forever.
       if (result.errors.length) break

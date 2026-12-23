@@ -1,6 +1,7 @@
 import { APIError, type CollectionBeforeChangeHook, type CollectionBeforeOperationHook, type CollectionSlug, type FlattenedField, type PayloadRequest, type Where } from 'payload'
 import { isRecord, stableStringify } from '../core/util.js'
-import { addedFields, byOwner, fieldsIn, formMatches, isAdminUser, isLocalized, locate, mayDeleteResponses, pathOf, pathsOf, valueAt } from './access.js'
+import { addedFields, byOwner, fieldsIn, formMatches, isAdminUser, isLocalized, locate, mayDeleteResponses, pathOf, pathsOf, rewrite, valueAt } from './access.js'
+import { exactly } from './exactly.js'
 import { latestVersion } from './live.js'
 import type { FormsContext } from './options.js'
 
@@ -133,9 +134,10 @@ async function meets(change: Change, where: Where): Promise<boolean | undefined>
   const results: (boolean | undefined)[] = []
   for (const [key, condition] of Object.entries(where)) {
     if (/^(and|or)$/i.test(key) && Array.isArray(condition)) {
-      const parts = await Promise.all(condition.map((part) => meets(change, part)))
-      const either = key.toLowerCase() === 'or' && parts.length > 0
-      results.push(either ? parts.includes(true) || (parts.includes(undefined) ? undefined : false) : every(parts))
+      const parts: (boolean | undefined)[] = []
+      // One after the other: MongoDB doesn't support more at once in a transaction.
+      for (const part of condition) parts.push(await meets(change, part))
+      results.push(key.toLowerCase() === 'or' ? parts.includes(true) || (parts.includes(undefined) ? undefined : false) : every(parts))
     } else results.push(await fits(change, key, condition as Record<string, unknown>))
   }
   return every(results)
@@ -151,7 +153,8 @@ async function fits({ context, req, id, data, before, stored, fields }: Change, 
   const same = (doc: unknown) => stableStringify(value ?? null) === stableStringify(valueAt(doc, path, fields) ?? null)
   if (path === 'id' || same(stored)) return formMatches(context, req, id, { [key]: condition } as Where)
   if (same(before)) {
-    const { totalDocs } = await req.payload.countVersions({ collection: context.slugs.forms, where: { and: [{ parent: { equals: id } }, { latest: { equals: true } }, { [`version.${key}`]: condition }] } as Where, req, overrideAccess: true })
+    const wanted = await exactly(req, context.slugs.forms, { [key]: condition } as Where)
+    const { totalDocs } = await req.payload.countVersions({ collection: context.slugs.forms, where: { and: [{ parent: { equals: id } }, { latest: { equals: true } }, rewrite(wanted, (name) => (name === 'id' ? name : `version.${name}`))] }, req, overrideAccess: true })
     return totalDocs > 0
   }
   const values = field && await asStored(req, field, value)
@@ -159,7 +162,7 @@ async function fits({ context, req, id, data, before, stored, fields }: Change, 
   if (!rest || rest === 'id') return compare(values, condition)
   // A field of what it points to, which is stored already.
   if (!('relationTo' in field) || typeof field.relationTo !== 'string' || !values.length) return undefined
-  const { totalDocs } = await req.payload.count({ collection: field.relationTo as CollectionSlug, where: { and: [{ id: { in: values } }, { [rest]: condition }] } as Where, req, overrideAccess: true })
+  const { totalDocs } = await req.payload.count({ collection: field.relationTo as CollectionSlug, where: { and: [{ id: { in: values } }, await exactly(req, field.relationTo as CollectionSlug, { [rest]: condition } as Where)] }, req, overrideAccess: true })
   return totalDocs > 0
 }
 

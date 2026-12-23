@@ -82,7 +82,8 @@ export interface CreateRecordOptions {
   /**
    * A text field of the collection that keeps the id of the follow-up, best with
    * `unique: true`. On a database without transactions, such as SQLite by
-   * default, it stops a retry from creating the same record again.
+   * default or MongoDB without a replica set, it stops a retry from creating
+   * the same record again.
    */
   deliveryField?: string
   /** Changes or adds to what is stored, such as a status or a relationship to the response. */

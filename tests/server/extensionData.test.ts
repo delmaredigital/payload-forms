@@ -17,7 +17,8 @@ const crm: ServerExtension<{ lists: string[] }> = {
   actions: [{ name: 'note', label: 'Note', run: async ({ settings }) => { ran(settings) } }],
 }
 const seats = (settings: Record<string, unknown>, extensions?: Record<string, unknown>, versions?: Record<string, number>): FormDefinition =>
-  ({ pages: [{ id: 'p', questions: [{ id: 'r', type: 'crm/row', label: 'Row', settings, extensions }, { id: 'email', type: 'email', label: 'Email', extensions: { crm: 'none' } }] }], versions })
+  // As JSON, because MongoDB would store something undefined as null.
+  JSON.parse(JSON.stringify({ pages: [{ id: 'p', questions: [{ id: 'r', type: 'crm/row', label: 'Row', settings, extensions }, { id: 'email', type: 'email', label: 'Email', extensions: { crm: 'none' } }] }], versions }))
 const old = seats({ count: 5 }, { crm: 'seat' }, { crm: 1 })
 const fresh = { rows: 5 }
 const followUps = [{ id: 'f', type: 'action', action: 'crm/note' }]

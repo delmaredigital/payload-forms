@@ -1,6 +1,6 @@
 import { afterEach, beforeAll, expect, it, vi } from 'vitest'
 import { getLiveForm, runFormTasks, type FormDefinition, type FormsPluginOptions } from '../../src/index.js'
-import { createSite, key, type Site } from './fixture.js'
+import { createSite, databaseName, key, type Site } from './fixture.js'
 
 const course = (places: FormDefinition['places']): FormDefinition => ({ places, pages: [{ id: 'p', questions: [{ id: 'email', type: 'email', label: 'Email', required: true }] }] })
 let site: Site
@@ -73,7 +73,7 @@ it('deleting gives the place back whatever the caller wants to see', async () =>
   expect((await send(id)).body).toMatchObject({ booking: 'confirmed' })
 })
 
-it.skipIf(process.env.POSTGRES_URL)('a copy is told the truth when the first request was luckier', async () => {
+it.skipIf(databaseName === 'postgres')('a copy is told the truth when the first request was luckier', async () => {
   const { id } = await site.createForm({ definition: course({ max: 1 }) })
   await send(id)
   const [first] = await responses(id)
@@ -99,7 +99,7 @@ it.skipIf(process.env.POSTGRES_URL)('a copy is told the truth when the first req
   expect(await responses(id)).toHaveLength(1)
 })
 
-it.skipIf(process.env.POSTGRES_URL)('someone whose place came too late still waits', async () => {
+it.skipIf(databaseName === 'postgres')('someone whose place came too late still waits', async () => {
   const { id } = await site.createForm({ definition: course({ max: 1, waitingList: true }) })
   await send(id); await send(id)
   const [first, second] = await responses(id)

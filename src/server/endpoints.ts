@@ -14,11 +14,13 @@ import { contentFits, deleteAbandonedFiles, findFiles, maxFileBytes, storeFile, 
 import { createInsightsEndpoints } from './insights.js'
 import { safeMessage } from './log.js'
 import { newId } from './ids.js'
+import { finishDeletions } from './deletions.js'
+import { alone, startSteps } from './mongo.js'
 import { openRegister, placesNow, type Booking, type Full } from './places.js'
 import { cancel, complete, digestOf, findStarted, lookAgain, settleStarted, type Completed, type StartedResponse, type Todo } from './responses.js'
 import { createMemoryStore } from './rateLimit.js'
 import { inTurn } from './turns.js'
-import { assertTogether, forSaving, savesTogether } from './together.js'
+import { assertTogether, forSaving, savesTogether, Starts } from './together.js'
 import { restrictedIn, withResults } from './restricted.js'
 import { planAutomatic } from './extensions.js'
 import { upgradeDefinition, upgradeSettings } from './versions.js'
@@ -165,11 +167,12 @@ export function createEndpoints(context: FormsContext): Endpoint[] {
       const todo: Todo = { files, ...(hidden && { restricted: hidden }), followUps: planFollowUps(version, seen) }
       const created: StartedResponse = { id: newId(), form: form.id, todo, state: files.length || todo.followUps.length || limited ? 'open' : null }
       // The response and what has to happen next are stored together, where the database has transactions.
-      const result = await inTurn(payload, async (): Promise<Response | { done: Exclude<Completed, { refused: unknown }>; day: string }> => {
+      const starts = new Starts(payload)
+      const store = async (): Promise<Response | { done: Exclude<Completed, { refused: unknown }>; day: string }> => {
         if (limited) await openRegister(context, payload, form.id)
         let own = false
         try {
-          own = await initTransaction(req)
+          own = savesTogether(options) ? await initTransaction(req) : await startSteps(req)
           if (!own && savesTogether(options)) throw new Error('`save` needs a transaction, and the database started none.')
           const texts = options.responses?.encrypt ? [] : readAnswers(version.definition, answers, types, locale).filter(({ id, answer }) => !restricted.includes(id) && typeof answer !== 'boolean').map(({ text }) => text)
           const stored = await payload.create({
@@ -179,7 +182,7 @@ export function createEndpoints(context: FormsContext): Endpoint[] {
               ...(texts.length > 0 && { summary: texts.slice(0, 2).join(', ').replace(/\s+/g, ' ').slice(0, 120), search: texts.join('\n').slice(0, 20_000) }),
             } as never,
             // Nobody may create responses directly. This is the checked way in.
-            overrideAccess: true, req,
+            overrideAccess: true, req, ...alone(payload),
           })
           const done = await complete(context, payload, created, own ? { req } : {})
           if ('refused' in done) {
@@ -190,7 +193,7 @@ export function createEndpoints(context: FormsContext): Endpoint[] {
             if (done.refused === 'full') return refuseFull(req, latest.definition, done)
             return refuse(req, 'invalidAnswers', Object.fromEntries(Object.keys(answers).filter((id) => fileQuestions.has(id)).map((id) => [id, { code: 'fileMissing' }])))
           }
-          const wrong = await save({ req, form, response: { id: created.id, answers, ...(locale && { locale }), ...((done.booking === 'confirmed' || done.booking === 'waiting') && { booking: done.booking }) } }, latest.extensions, own)
+          const wrong = await save({ req, form, response: { id: created.id, answers: structuredClone(answers), ...(locale && { locale }), ...((done.booking === 'confirmed' || done.booking === 'waiting') && { booking: done.booking }) } }, latest.extensions, own, starts)
           if (wrong) {
             // Only with a transaction, so nothing of it stays.
             await killTransaction(req)
@@ -200,6 +203,10 @@ export function createEndpoints(context: FormsContext): Endpoint[] {
           return { done, day: String(stored.createdAt).slice(0, 10) }
         } catch (error) {
           if (own) await killTransaction(req)
+          if (own && await starts.again(error)) {
+            // It may have been another copy of this request that was faster.
+            return await repeated().catch(() => undefined) ?? store()
+          }
           payload.logger.error({ msg: `[payload-forms] could not save a response to form ${form.id}: ${safeMessage(error)}` })
           try {
             if (!own) await cancel(context, payload, created.id)
@@ -209,7 +216,8 @@ export function createEndpoints(context: FormsContext): Endpoint[] {
             return refuse(req, 'unavailable')
           }
         }
-      })
+      }
+      const result = await inTurn(payload, store)
       if (result instanceof Response) return result
       const { done, day } = result
       // The visitor doesn't wait long for a number.
@@ -236,6 +244,7 @@ export function createEndpoints(context: FormsContext): Endpoint[] {
       await settleStarted(context, payload)
       await deliverDue(context, payload, 5)
       if (keepDays) await deleteExpired(context, payload, form.id)
+      await finishDeletions(payload, slugs.locks)
       await deleteAbandonedFiles(context, payload)
     }
     const quietly = () => work().catch((error: unknown) => payload.logger.error({ msg: `[payload-forms] follow-ups stopped: ${safeMessage(error)}` }))
@@ -260,15 +269,17 @@ export function createEndpoints(context: FormsContext): Endpoint[] {
   }
 
   /** Lets the extensions and the site store something of their own in the same transaction. Resolves to what is wrong with the answers, if anything. */
-  async function save(args: SaveArgs, data: unknown, transaction: boolean): Promise<Record<string, AnswerError> | undefined> {
+  async function save(args: SaveArgs, data: unknown, transaction: boolean, starts: Starts): Promise<Record<string, AnswerError> | undefined> {
     const all = [...(options.extensions ?? []).flatMap((extension) => (extension.save ? [() => extension.save!({ ...args, req: forSaving(args.req), settings: extensionData(data, extension.name) })] : [])), ...(options.submissions?.save ? [() => options.submissions!.save!({ ...args, req: forSaving(args.req) })] : [])]
     if (!all.length) return
     if (!transaction) throw new Error('`save` needs a transaction, and the database started none.')
     const { payload, transactionID } = args.req
     for (const run of all) {
       const wrong = await run()
-      if (wrong && Object.keys(wrong).length) return wrong
-      await assertTogether(payload, args.req, transactionID, async () => Boolean(await lookAgain(context, payload, args.response.id, args.req)))
+      const refused = wrong && Object.keys(wrong).length > 0
+      // It may have caught an error because someone else wrote at the same moment, and says now that something is wrong.
+      if (!refused || starts.mayBeHidden) await assertTogether(payload, args.req, transactionID, async () => Boolean(await lookAgain(context, payload, args.response.id, args.req)))
+      if (refused) return wrong
     }
   }
 
