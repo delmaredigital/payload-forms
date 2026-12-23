@@ -1,6 +1,6 @@
 import { APIError, type CollectionBeforeChangeHook, type CollectionBeforeOperationHook, type CollectionSlug, type FlattenedField, type PayloadRequest, type Where } from 'payload'
 import { stableStringify } from '../core/util.js'
-import { byOwner, fieldsIn, formMatches, isAdminUser, isLocalized, locate, mayDeleteResponses, pathOf, valueAt } from './access.js'
+import { addedFields, byOwner, fieldsIn, formMatches, isAdminUser, isLocalized, locate, mayDeleteResponses, pathOf, pathsOf, valueAt } from './access.js'
 import { latestVersion } from './live.js'
 import type { FormsContext } from './options.js'
 
@@ -65,11 +65,15 @@ export const keepInReach = (context: FormsContext): CollectionBeforeChangeHook =
   if (!allowed) throw new APIError('You can’t make this change to the form.', 403, null, true)
   // `access.manage` decides who gets the responses, also when a site lets more people edit its forms.
   const queries = [manage, allowed].filter((query) => typeof query === 'object')
-  if (!queries.length) return data
+  // Someone who builds forms and never sees what is sent gets no query that says which fields decide. It could be any that the site added.
+  const added = manage ? [] : addedFields({ flattenedFields }, context.fields.get(context.slugs.forms))
+  const others = pathsOf(flattenedFields.filter(({ name }) => added.includes(name)))
+  if (!queries.length && !others.length) return data
   const where: Where = { and: queries }
   // Whether it is a draft isn't about where it belongs.
-  const paths = fieldsIn(where).filter((path) => path !== '_status')
-  refuseLocalized(req, paths, flattenedFields)
+  const deciding = fieldsIn(where).filter((path) => path !== '_status')
+  refuseLocalized(req, deciding, flattenedFields)
+  const paths = [...new Set([...deciding, ...others])]
   const stored = await storedForm(context, req, id)
   // Also what the latest draft says already: publishing is what makes it count.
   const changed = [...new Set([originalDoc, stored].flatMap((before) => changedIn(paths, data, before, flattenedFields)))]
@@ -79,9 +83,9 @@ export const keepInReach = (context: FormsContext): CollectionBeforeChangeHook =
   if (!changedIn(paths, data, stored, flattenedFields).length || !(await hasResponses(context, req, id))) {
     if (await meets(change, where)) return data
   } else {
-    // Those who move responses have to be allowed to see them, here and there. `manage` can also
-    // be a plain no, for people who build forms and never see what is sent.
-    if (!manage || !(await meets({ ...change, data: stored, before: stored }, byOwner(where)))) {
+    // Those who move responses have to be allowed to see them, here and there. `others`
+    // are only there for someone who isn't.
+    if (changedIn(others, data, stored, flattenedFields).length || !(await meets({ ...change, data: stored, before: stored }, byOwner(where)))) {
       throw new APIError('This form has responses, so only someone who has access to them now can move it.', 403, null, true)
     }
     if (await meets(change, byOwner(where))) return data

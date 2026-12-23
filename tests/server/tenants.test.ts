@@ -612,11 +612,11 @@ it('asks again when a request is used for someone else', async () => {
   expect(await read()).not.toContain('Secret')
 })
 
-it('lets nobody who may not see responses hand them to another team', async () => {
+it.each([['a query', { tenant: { in: [1, 2] } }], ['a query about something else', { title: { not_equals: 'Locked' } }], ['a plain yes', true]])('lets nobody who may not see responses hand them to another team, with %s', async (_, update) => {
   // The site lets this person build forms of both teams, but the responses are for others.
   const site = await createSite({
     access: { manage: () => false },
-    overrides: { forms: (collection) => ({ ...collection, access: { ...collection.access, read: ({ req }) => Boolean(req.user), update: ({ req }) => (req.user ? { tenant: { in: [1, 2] } } : false) }, fields: [...collection.fields, tenantField as never] }) },
+    overrides: { forms: (collection) => ({ ...collection, access: { ...collection.access, read: ({ req }) => Boolean(req.user), update: ({ req }) => (req.user ? update as never : false) }, fields: [...collection.fields, tenantField as never] }) },
   }, { collections: [{ slug: 'tenants', fields: [{ name: 'name', type: 'text' }] }] })
   for (const name of ['One', 'Two']) await site.payload.create({ collection: 'tenants' as never, data: { name } as never, overrideAccess: true })
   const { id } = await site.createForm({ tenant: 1 })
