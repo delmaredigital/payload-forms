@@ -7,6 +7,7 @@ import { art } from './art.js'
 import { changeBooking } from './bookings.js'
 import { columns, heading, responseRow, row } from './csv.js'
 import { deleteExpired, deliver, deliverDue, planFollowUps } from './followUps.js'
+import { readBytes, readJson, reply } from './http.js'
 import { contentFits, deleteAbandonedFiles, findFiles, maxFileBytes, storeFile, tooManyWaiting } from './files.js'
 import { safeMessage } from './log.js'
 import { newId } from './ids.js'
@@ -404,8 +405,6 @@ const bookingFilter = (booking: unknown): Where[] =>
   booking === 'waiting' || booking === 'canceled' ? [{ booking: { equals: booking } }] : booking === 'confirmed' ? [{ or: [{ booking: { exists: false } }, { booking: { equals: 'confirmed' } }] }] : []
 /** Responses read at once for an export. */
 const BATCH = 200
-const reply = (req: PayloadRequest, body: object, status: number) =>
-  Response.json(body, { status, headers: headersWithCors({ headers: new Headers({ 'Cache-Control': 'no-store' }), req }) })
 
 export function createResponseEndpoints(context: FormsContext): Endpoint[] {
   const { slugs } = context
@@ -475,31 +474,3 @@ function visitorAddress(proxies: number) {
 
 const toLocale = (value: unknown) =>
   typeof value === 'string' && /^[A-Za-z]{2,3}([-_][A-Za-z0-9]{2,8}){0,3}$/.test(value) ? value : undefined
-
-/** Reads the body up to a limit, whatever its Content-Length says. */
-async function readBytes(req: PayloadRequest, maxBytes: number): Promise<Buffer | 'tooLarge'> {
-  const reader = req.body?.getReader()
-  if (!reader) return Buffer.alloc(0)
-  const chunks: Uint8Array[] = []
-  let size = 0
-  for (;;) {
-    const { done, value } = await reader.read()
-    if (done) break
-    size += value.byteLength
-    if (size > maxBytes) {
-      await reader.cancel()
-      return 'tooLarge'
-    }
-    chunks.push(value)
-  }
-  return Buffer.concat(chunks)
-}
-async function readJson(req: PayloadRequest, maxBytes: number): Promise<unknown> {
-  const bytes = await readBytes(req, maxBytes)
-  if (bytes === 'tooLarge') return bytes
-  try {
-    return JSON.parse(bytes.toString('utf8'))
-  } catch {
-    return undefined
-  }
-}
