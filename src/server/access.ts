@@ -20,7 +20,9 @@ const DIRECT = new Set(['equals', 'in', 'like', 'contains', 'greater_than', 'gre
 /** Whether a condition means the same through a relationship. */
 const isDirect = (where: Where): boolean => Object.entries(where).every(([key, value]) => (/^(and|or)$/i.test(key) && Array.isArray(value)
   ? value.every(isDirect)
-  : isRecord(value) && Object.entries(value).every(([operator, one]) => DIRECT.has(operator) && one !== null && one !== 'null' && (Array.isArray(one) || !isRecord(one)))))
+  : isRecord(value) && Object.entries(value).every(([operator, one]) => DIRECT.has(operator) && (Array.isArray(one) ? one : [one]).every(isPlain))))
+/** What has no value also has none when the form itself is gone. */
+const isPlain = (one: unknown) => one !== undefined && one !== null && one !== 'null' && typeof one !== 'object'
 /**
  * Turns a condition on forms into one on what belongs to them. `link` is what
  * points to the form there. In Payload's own history of a form, that is
