@@ -1,6 +1,6 @@
 'use client'
 
-import { useCallback, useContext, useEffect, useMemo, useRef, useState, type ComponentType, type CSSProperties, type FormEvent } from 'react'
+import { useCallback, useContext, useEffect, useMemo, useReducer, useRef, useState, type ComponentType, type CSSProperties, type FormEvent } from 'react'
 import {
   answersFrom, checkAnswers, computedIn, createQuestionTypes, evaluateForm, fileEnding, FORM_POOL, getSteps, givenIn, missingTypes, placesFor, resolveText, withoutHidden,
   type AnswerCheck, type AnswerError, type Answers, type Evaluation, type FormDefinition, type Given, type QuestionType,
@@ -181,7 +181,22 @@ function LiveForm(props: Omit<PayloadFormProps, 'extensions' | 'languages'>) {
   /** What the page knows is there from the start, also on the server. The link follows in the browser. */
   const [values, setValues] = useState<Answers>(() => answersFrom(definition, types, fill ?? {}))
   const given = useRef<(form: FormDefinition) => Given>(() => ({}))
-  given.current = (form) => ({ ...(!isTest && givenIn(form, location.search)), ...fill })
+  /** The last link that said something about this form. Pages often take the rest off the address afterwards. */
+  const linked = useRef('')
+  given.current = (form) => {
+    if (isTest) return { ...fill }
+    if (Object.keys(givenIn(form, location.search)).length) linked.current = location.search
+    return { ...givenIn(form, linked.current), ...fill }
+  }
+  // Many sites go to another link without loading the page again, and not all of them render this form anew.
+  const [, look] = useReducer((count: number) => count + 1, 0)
+  useEffect(() => {
+    const { navigation } = window as { navigation?: EventTarget }
+    navigation?.addEventListener('currententrychange', look)
+    addEventListener('popstate', look)
+    return () => { navigation?.removeEventListener('currententrychange', look); removeEventListener('popstate', look) }
+  }, [])
+  const link = typeof location === 'undefined' ? '' : location.search
   /** Newer than `values` while several changes arrive before the next render. */
   const newest = useRef<Answers>(values)
   const change = (next: Answers) => { newest.current = next; setValues(next) }
@@ -234,7 +249,7 @@ function LiveForm(props: Omit<PayloadFormProps, 'extensions' | 'languages'>) {
       change(saved.said === said.current ? saved.values : { ...withoutHidden(definition, saved.values), ...answers })
     } else if (before !== said.current) change({ ...withoutHidden(definition, newest.current), ...answers })
   // Not for a form that was published meanwhile: that would take back what the visitor changed.
-  }, [remember, storageKey, filled])
+  }, [remember, storageKey, filled, link])
 
   // Only for new answers or a new form: a parent that keeps the result in its state would otherwise render forever.
   const latest = useRef({ onChange, seen })

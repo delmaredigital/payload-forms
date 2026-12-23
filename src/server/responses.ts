@@ -58,7 +58,7 @@ export async function findStarted({ slugs }: FormsContext, payload: Payload, for
 
 export const lookAgain = async ({ slugs }: FormsContext, payload: Payload, id: Id, req?: PayloadRequest): Promise<StartedResponse | null> =>
   // Only for the plugin's own bookkeeping.
-  await payload.findByID({ collection: slugs.responses, id, depth: 0, disableErrors: true, showHiddenFields: true, select: { form: true, state: true, todo: true, booking: true, turn: true, later: true } as never, overrideAccess: true, req }) as unknown as StartedResponse | null
+  await payload.findByID({ collection: slugs.responses, id, depth: 0, disableErrors: true, trash: true, showHiddenFields: true, select: { form: true, state: true, todo: true, booking: true, turn: true, later: true } as never, overrideAccess: true, req }) as unknown as StartedResponse | null
 
 /** What happens now, and what only once someone who waits gets a place. */
 function splitFollowUps(planned: readonly PlannedFollowUp[], booking: Booking | null) {

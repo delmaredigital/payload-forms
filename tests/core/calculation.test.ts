@@ -32,6 +32,22 @@ describe('calculating', () => {
     expect(evaluateForm(form, { course: 'bread', people: 3 }, types).questions.has('why')).toBe(true)
     expect(evaluateForm(form, { course: 'bread', people: 1 }, types).questions.has('why')).toBe(false)
   })
+  it('gets every ordinary price times a half right', () => {
+    for (let cents = 1; cents < 10_000; cents += 7) for (const by of [0.5, 1.5, 2.5, 7.5]) {
+      // Worked out in whole numbers: half a cent goes up.
+      const exact = Math.round((cents * by * 10) / 10 + 1e-9) / 100
+      expect([cents, by, calculate({ parts: [{ question: 'n', each: cents / 100 }] }, { n: by })]).toEqual([cents, by, exact])
+    }
+    expect(calculate({ decimals: 0, parts: [{ question: 'n', each: 0.35 }] }, { n: 90 })).toBe(32)
+    expect(calculate({ parts: [{ question: 'n', each: 19.99 }], start: -10 }, { n: 2.5 })).toBe(39.98)
+  })
+  it('asks for no less than nothing, unless an editor wants it', () => {
+    const bare: FormDefinition = { pages: [{ id: 'p', questions: [{ ...people, settings: {} }, { ...people, id: 'less', settings: { max: -1 } }, { id: 'sum', type: 'calculation', label: 'Sum' }] }] }
+    const once = ops.setCalculation(bare, 'sum', { parts: [{ question: 'people', times: 'less' }] })
+    expect(once.pages[0]!.questions.map(({ settings }) => settings?.min)).toEqual([0, undefined, undefined])
+    const allowed = ops.updateSettings(once, 'people', { min: undefined })
+    expect(ops.setCalculation(allowed, 'sum', { start: 5 }).pages[0]!.questions[0]!.settings?.min).toBeUndefined()
+  })
   it('rounds like a cashier and refuses numbers without end', () => {
     const one = (each: number, decimals?: number) => calculate({ parts: [{ question: 'n', each }], decimals }, { n: 1 })
     expect([one(1.005), one(-1.005), one(0.1 + 0.2), one(2.5, 0), one(1e-9), one(123456789.125)]).toEqual([1.01, -1.01, 0.3, 3, 0, 123456789.13])

@@ -159,9 +159,14 @@ async function dropGone(context: FormsContext, payload: Payload, form: Id, befor
     const response = there.get(id)
     return !old(entry) || (response && (response.state || (response.booking ?? 'confirmed') === as))
   }))
-  const [taken, waiting] = [keep(before.taken, 'confirmed'), keep(before.waiting, 'waiting')]
-  const count = (ledger: Pick<Ledger, 'taken' | 'waiting'>) => Object.keys(ledger.taken).length + Object.keys(ledger.waiting).length
-  return count({ taken, waiting }) < count(before) ? { ...before, taken, waiting } : undefined
+  // A server that stopped while it gave someone a place leaves them with one, though their response still says that they wait.
+  const back = Object.fromEntries(Object.entries(before.taken).flatMap(([id, entry]) => {
+    const response = there.get(id)
+    return old(entry) && entry.waited && response && !response.state && response.booking === 'waiting' ? [[id, entry.waited] as const] : []
+  }))
+  const [taken, waiting] = [keep(before.taken, 'confirmed'), { ...back, ...keep(before.waiting, 'waiting') }]
+  const gone = (from: object, to: object) => Object.keys(from).length !== Object.keys(to).length
+  return gone(before.taken, taken) || gone(before.waiting, waiting) ? { ...before, taken, waiting } : undefined
 }
 
 /** What someone who comes now can't have: what is full, and what others already wait for. */
@@ -283,7 +288,8 @@ const TIDY = 50
  */
 export async function tidyRegisters(context: FormsContext, payload: Payload): Promise<void> {
   const { totalDocs } = await payload.count({ collection: context.slugs.places, overrideAccess: true })
-  const page = 1 + Math.floor(Date.now() / MINUTE) % Math.max(1, Math.ceil(totalDocs / TIDY))
+  // Not by the clock: a task that runs every hour would always see the same ones.
+  const page = 1 + Math.floor(Math.random() * Math.ceil(totalDocs / TIDY))
   const { docs } = await payload.find({ collection: context.slugs.places, limit: TIDY, page, sort: 'id', select: {}, ...full })
   for (const { id } of docs as { id: string }[]) {
     try {

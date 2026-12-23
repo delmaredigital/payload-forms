@@ -64,7 +64,9 @@ function worth({ question, each = 1, values = {} }: CalculationPart, answers: An
 export function calculate(settings: CalculationSettings, answers: Answers): number | undefined {
   // What someone hasn't said, or wasn't asked, multiplies by one: they come alone.
   const times = ({ times }: CalculationPart) => { const by = times === undefined ? 1 : own(answers, times); return typeof by === 'number' ? by : 1 }
-  const total = partsOf(settings).reduce((sum, part) => sum + worth(part, answers) * times(part), settings.start ?? 0)
+  // Computers add up 19.99 × 2.5 to a hair less than it is. Fifteen digits are as many as they get right.
+  const exact = (value: number) => Number(value.toPrecision(15))
+  const total = partsOf(settings).reduce((sum, part) => exact(sum + exact(worth(part, answers) * times(part))), settings.start ?? 0)
   return Number.isFinite(total) && Math.abs(total) <= MAX ? round(total, digits(settings)) : undefined
 }
 

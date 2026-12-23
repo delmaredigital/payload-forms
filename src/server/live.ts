@@ -1,4 +1,4 @@
-import type { Payload, PayloadRequest, Where } from 'payload'
+import type { CollectionSlug, Payload, PayloadRequest, Where } from 'payload'
 import type { PlacesNow } from './places.js'
 import { checksOf, misfits, missingTypes, outdated, type FormDefinition } from '../core/index.js'
 import { isCounted } from './counts.js'
@@ -70,8 +70,9 @@ export function forVisitors(context: FormsContext, { form, latest }: NonNullable
 }
 
 /** An id from a URL, in the one form the database uses, or undefined when it can't be an id. */
-export function toId({ slugs }: FormsContext, payload: Payload, raw: unknown): number | string | undefined {
-  const type = payload.collections[slugs.forms]?.customIDType ?? payload.db.defaultIDType
+export const toId = ({ slugs }: FormsContext, payload: Payload, raw: unknown): number | string | undefined => toIdOf(slugs.forms, payload, raw)
+export function toIdOf(collection: CollectionSlug, payload: Payload, raw: unknown): number | string | undefined {
+  const type = payload.collections[collection]?.customIDType ?? payload.db.defaultIDType
   if (type === 'number') {
     const id = typeof raw === 'number' ? raw : typeof raw === 'string' && /^[1-9]\d{0,9}$/.test(raw) ? Number(raw) : NaN
     return Number.isSafeInteger(id) && id > 0 && id <= 2_147_483_647 ? id : undefined

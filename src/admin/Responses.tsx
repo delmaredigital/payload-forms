@@ -162,9 +162,12 @@ export function Inbox({ form, settings: { slugs, actions, encrypted, users }, re
     if (!users) return
     void request<{ docs?: Record<string, unknown>[] }>(`/${users}?depth=0&limit=200&sort=${encodeURIComponent(nameField)}`).then((result) => {
       // Some sites let people see only themselves. Then they can still take a response.
-      if (result.ok && Array.isArray(result.data?.docs)) setPeople(result.data.docs.map((person) => ({ id: person.id as Id, name: String(person[nameField] || person.name || person.email || `Person ${String(person.id)}`) })))
+      if (!result.ok || !Array.isArray(result.data?.docs)) return
+      const found = result.data.docs.map((person) => ({ id: person.id as Id, name: String(person[nameField] || person.name || person.email || `Person ${String(person.id)}`) }))
+      // On a large team, whoever is looking may not be among the first.
+      setPeople(me === undefined || found.some(({ id }) => id === me) ? found : [{ id: me, name: 'Me' }, ...found])
     })
-  }, [request, users, nameField])
+  }, [request, users, nameField, me])
   const personOf = (id: Id) => (id === me ? 'Me' : people.find((person) => person.id === id)?.name ?? 'Someone else')
   // Oneself first: that's the one people look for.
   const team = [...people.filter(({ id }) => id === me).map(({ id }) => ({ value: String(id), label: 'Me' })), ...people.filter(({ id }) => id !== me).map(({ id, name }) => ({ value: String(id), label: name }))]

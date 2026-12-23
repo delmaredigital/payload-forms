@@ -1,3 +1,4 @@
+import { CALCULATION } from './calculation.js'
 import { extensionOf, ownError } from './extensions.js'
 import { defaultQuestionTypes } from './questionTypes.js'
 import type { AnswerError, AnswerKind, Answers, Condition, FormDefinition, Operator, Question, QuestionTypes, Rule } from './types.js'
@@ -85,6 +86,8 @@ export function evaluateForm(definition: FormDefinition, input: unknown, types: 
     if (type.compute) {
       const value = type.compute(question.settings ?? {}, answers)
       if (value !== undefined) answers[question.id] = value
+      // More than a computer adds up exactly. Better refused than sent without its total.
+      else if (question.type === CALCULATION) { errors[question.id] = { code: 'invalid' }; invalid.add(question.id) }
       return
     }
     let value = own(raw, question.id)
