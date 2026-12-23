@@ -588,6 +588,7 @@ describe('what a rule on forms means for what belongs to them', () => {
     ['another team', () => ({ tenant: { equals: own } }), () => ({ tenant: other }), false], ['no team', () => ({ tenant: { equals: own } }), () => ({ tenant: null }), false],
     ['one of their teams', () => ({ tenant: { in: [own, other] } }), () => ({ tenant: other }), true], ['a team by its name', () => ({ 'tenant.name': { in: ['One', 'Two'] } }), () => ({ tenant: other }), true],
     ['a team with another name', () => ({ 'tenant.name': { equals: 'One' } }), () => ({ tenant: other }), false], ['another team that a second part allows', (): Where => ({ or: [{ tenant: { equals: own } } as Where, { rank: { less_than: 5 } }] }), () => ({ tenant: other }), true],
+    ['another team that one of none allows', (): Where => ({ or: [{ tenant: { equals: own } } as Where, { or: [] }] }), () => ({ tenant: other }), false],
     ['another city', () => ({ 'place.city': { not_equals: 'Oslo' } }), () => ({ place: { city: 'Oslo' } }), false], ['a city that is allowed', () => ({ 'place.city': { not_equals: 'Oslo' } }), () => ({ place: { city: 'Bari' } }), true],
     ['something that only the database could tell', () => ({ 'place.city': { like: 'Rom' } }), () => ({ place: { city: 'Romance' } }), false], ['anything else', () => ({ 'place.city': { like: 'Rom' } }), () => ({ title: 'Form 0' }), true],
   ])('a form can move to %s, or not', async (_, make, data, fine) => {
@@ -601,6 +602,9 @@ describe('what a rule on forms means for what belongs to them', () => {
     rule = { tenant: { equals: own } }
     openToAll = true
     const make = (tenant?: Id) => site.request('POST', '/forms?depth=0', { title: 'Made', definition: relabeled('Email'), tenant, _status: 'published' }, { as: site.tokens.editor })
+    rule = { or: [] }
+    expect((await make(own)).status).toBe(400)
+    rule = { tenant: { equals: own } }
     const refused = await make()
     expect([refused.status, refused.body.errors[0].message]).toEqual([400, expect.stringContaining('wouldn’t be able to open')])
     const { status, body } = await make(own)
