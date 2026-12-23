@@ -44,8 +44,8 @@ export interface PaymentAccount {
   look(id: string): Promise<PaymentLook>
   /** Closes a page, if nobody has paid there yet, and says how it stands then. */
   close(id: string): Promise<PaymentLook>
-  /** Undefined when the signature is wrong, `other` when it is about something else. */
-  read(body: Buffer, headers: Headers): Promise<{ response?: string; /** The payment, when the event doesn't say which response it is for. */ reference?: string } | 'other' | undefined>
+  /** Undefined when the signature is wrong, `other` when it is about something else, `thin` when the endpoint was set up with a format that can't be read. */
+  read(body: Buffer, headers: Headers): Promise<{ response?: string; /** The payment, when the event doesn't say which response it is for. */ reference?: string } | 'other' | 'thin' | undefined>
   /** Which response a payment is for. */
   responseOf(reference: string): Promise<string | undefined>
 }

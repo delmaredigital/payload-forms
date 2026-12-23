@@ -751,7 +751,7 @@ export const fr: Dictionary = {
     'Paid, but no place': 'Payé, mais sans place',
     'Paid or not': 'Payé ou non',
     'Kept until they pay': 'Réservée jusqu’au paiement',
-    'Their payment came in after their place was given up, and none was left. Give them a place, or refund them in Stripe.': 'Le paiement est arrivé après la libération de la place, et il n’en restait plus. Attribuez une place ou remboursez dans Stripe.',
+    'They paid, but have no place: it was canceled, or their payment came in too late. Give them a place, or refund them in Stripe.': 'Le paiement est arrivé, mais il n’y a pas de place : elle a été annulée ou le paiement est arrivé trop tard. Attribuez une place ou remboursez dans Stripe.',
     'They pay once you give them a place.': 'Le paiement se fait une fois que vous avez attribué une place.',
     'They didn’t pay, and their place is free for others. Nothing was charged.': 'Le paiement n’a pas eu lieu et la place est libre pour d’autres. Rien n’a été débité.',
     'They haven’t finished paying. Nothing was charged.': 'Le paiement n’a pas été terminé. Rien n’a été débité.',

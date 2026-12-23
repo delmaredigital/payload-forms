@@ -1,3 +1,4 @@
+import { Stripe } from 'stripe'
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 import { getLiveForm, runFormTasks, type FollowUp, type FormDefinition, type FormsPluginOptions, type Payment } from '../../src/index.js'
 import { stripePayments, type StripePaymentsOptions } from '../../src/stripe/index.js'
@@ -250,6 +251,15 @@ describe('the webhook', () => {
     expect((await one(id)).payment).toBe('unpaid')
     expect((await hook(event)).status).toBe(200)
     expect((await one(id)).payment).toBe('paid')
+  })
+
+  it('says what is wrong when Stripe sends the short format', async () => {
+    const body = JSON.stringify({ id: 'evt_1', object: 'v2.core.event', type: 'v1.checkout.session.completed', livemode: false, related_object: { id: 'cs_test_1', type: 'checkout.session', url: '/v1/checkout/sessions/cs_test_1' } })
+    const thin = (secret: string) => ({ body, signature: Stripe.webhooks.generateTestHeaderString({ payload: body, secret }) }) as FakeEvent
+    expect(await hook(thin('whsec_other'))).toMatchObject({ status: 400 })
+    expect(errors.join()).not.toMatch(/Snapshot/)
+    expect(await hook(thin(stripe.accountOf(KEY).webhookSecret))).toMatchObject({ status: 400, body: { ok: false } })
+    expect(errors.at(-1)).toMatch(/“Thin”.*“Snapshot”/)
   })
 
   it('believes what Stripe says now, not what an event says', async () => {

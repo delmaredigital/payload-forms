@@ -78,7 +78,7 @@ describe('payments in the inbox', () => {
 
   it('leads to Stripe, and says what to do about someone who paid too late', async () => {
     const container = await open('Joan')
-    expect(money().getByText(/none was left\. Give them a place, or refund them in Stripe\./)).toBeTruthy()
+    expect(money().getByText(/their payment came in too late\. Give them a place, or refund them in Stripe\./)).toBeTruthy()
     expect(money().getByRole('link', { name: 'Open in Stripe' }).getAttribute('href')).toBe(stripe)
     expect(money().getByText('Test payment')).toBeTruthy()
     expect(money().queryByRole('button', { name: 'Copy the link to pay' })).toBeNull()

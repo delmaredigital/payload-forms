@@ -24,7 +24,7 @@ const money = (amount: number | null | undefined, { paymentCurrency }: Paying, t
 export function PaymentCell({ response }: { response: WithPlace }) {
   const t = useT()
   if (!response.payment) return ''
-  return <><span className={lacksPlace(response) ? 'pfb-bad' : undefined}>{sayPayment(response, t)}</span> · {money(response.paymentAmount, response, t)}{response.paymentTest && <> <span className="pfb-tag">{t('Test')}</span></>}</>
+  return <><span className={lacksPlace(response) ? 'pfb-bad' : undefined}>{sayPayment(response, t)}</span> · {money(response.paymentAmount, response, t)}{response.paymentTest && <> <span className="pfb-testing">{t('Test')}</span></>}</>
 }
 
 /** Where a filter looks. */
@@ -38,7 +38,7 @@ export function paymentWhere(where: URLSearchParams, payment: string): void {
 /** What there is to know and to do about it, in words. */
 function advise(response: WithPlace, t: Translate): string {
   const { payment, booking } = response
-  if (lacksPlace(response)) return t('Their payment came in after their place was given up, and none was left. Give them a place, or refund them in Stripe.')
+  if (lacksPlace(response)) return t('They paid, but have no place: it was canceled, or their payment came in too late. Give them a place, or refund them in Stripe.')
   if (payment === 'unpaid') return booking === 'waiting' ? t('They pay once you give them a place.') : booking === 'canceled' ? t('They didn’t pay, and their place is free for others. Nothing was charged.') : t('They haven’t finished paying. Nothing was charged.')
   if (payment === 'processing') return t('Their bank is still working on it. That can take a few days, and Stripe tells us how it ends.')
   if (payment === 'failed') return t('The payment didn’t go through, and nothing was charged. They can try again.')
@@ -77,7 +77,7 @@ export function PaymentDetails({ response, request, path, onChanged }: { respons
       <div className="pfb-money__top">
         <strong>{money(response.paymentAmount, response, t)}</strong>
         <span className={lacksPlace(response) ? 'pfb-bad' : undefined}>{sayPayment(response, t)}</span>
-        {paymentTest && <span className="pfb-tag">{t('Test payment')}</span>}
+        {paymentTest && <span className="pfb-testing">{t('Test payment')}</span>}
       </div>
       {paymentRefunded ? <p>{t('{amount} given back.', { amount: money(paymentRefunded, response, t) })}</p> : null}
       {paidAt && <p>{t('Paid on {date}.', { date: new Date(paidAt).toLocaleString(t.locale, { dateStyle: 'medium', timeStyle: 'short' }) })}</p>}

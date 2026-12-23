@@ -142,7 +142,10 @@ function connect(secretKey: string, webhookSecret: string, test: boolean, apiURL
       let event: Stripe.Event
       try {
         event = await stripe.webhooks.constructEventAsync(body, headers.get('stripe-signature') ?? '', webhookSecret)
-      } catch { return undefined }
+      } catch (error) {
+        // With a good signature, only the short format is refused, which says too little for every version of Stripe's package.
+        return error instanceof Stripe.errors.StripeSignatureVerificationError ? undefined : 'thin'
+      }
       if (!event.id || event.livemode === test) return 'other'
       // Only ids are read here: how the rest looks depends on the version that was chosen for the endpoint.
       const about = event.data.object as { object?: string; metadata?: Record<string, string> | null; payment_intent?: string | { id: string } | null }

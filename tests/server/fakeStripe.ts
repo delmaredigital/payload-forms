@@ -187,6 +187,9 @@ export async function fakeStripe({ port = 0 }: { port?: number } = {}) {
     if (request.method === 'POST') {
       if (way === 'pay') { await fake.pay(sessionId); return go(success) }
       if (way === 'later') { await fake.pay(sessionId, { later: true }); return go(success) }
+      if (way === 'arrive' || way === 'refuse') { await fake.arrive(sessionId, way === 'arrive'); return go(success) }
+      if (way === 'refund') { await fake.refund(sessionId, Math.round(session.amount_total / 2)); return go(`/pay/${sessionId}`) }
+      if (way === 'dispute') { await fake.dispute(sessionId); return go(`/pay/${sessionId}`) }
       if (way === 'expire') { await fake.expire(sessionId); return go(cancel) }
     }
     const digits = ZERO.has(session.currency) ? 0 : 2
@@ -195,7 +198,7 @@ export async function fakeStripe({ port = 0 }: { port?: number } = {}) {
     const safe = (text: unknown) => String(text).replace(/[&<>"]/g, (char) => `&#${char.charCodeAt(0)};`)
     const button = (action: string, label: string) => `<form method="post" action="/pay/${sessionId}/${action}"><button>${label}</button></form>`
     response.writeHead(200, { 'content-type': 'text/html; charset=utf-8' }).end(`<!doctype html><meta name="viewport" content="width=device-width"><title>Stand-in for Stripe</title><style>body{font:16px system-ui;max-width:26rem;margin:3rem auto;padding:0 1rem}button{font:inherit;padding:.6rem 1rem;margin:.3rem 0;width:100%}</style>
-<h1>Stand-in for Stripe</h1><p>${safe(name)}</p><p><strong>${safe(amount)}</strong></p><p>${safe(session.params.customer_email ?? '')}</p><p>${session.status}</p>${session.status === 'open' ? button('pay', 'Pay') + button('later', 'Pay by bank, arrives later') + button('expire', 'Let the page expire') : ''}<p><a href="${safe(cancel)}">Back</a></p>`)
+<h1>Stand-in for Stripe</h1><p>${safe(name)}</p><p><strong>${safe(amount)}</strong></p><p>${safe(session.params.customer_email ?? '')}</p><p>${session.status}</p>${session.status === 'open' ? button('pay', 'Pay') + button('later', 'Pay by bank, arrives later') + button('expire', 'Let the page expire') : session.status !== 'complete' ? '' : session.payment_status === 'unpaid' ? button('arrive', 'The money arrives') + button('refuse', 'The bank refuses') : button('refund', 'Give half of it back') + button('dispute', 'Ask the bank for it back')}<p><a href="${safe(cancel)}">Back</a></p>`)
   }
 
   const server = createServer((request, response) => {

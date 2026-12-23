@@ -290,7 +290,7 @@ export function Builder(props: BuilderProps) {
       <div ref={root} className={`pfb${full ? ' pfb--full' : ''}`}>
         <div className="pfb-bar">
           <input className="pfb-bar__title" aria-label={t('Name of the form')} title={t('Only your team sees this name')} placeholder={t('Name this form')} value={draft.title} readOnly={props.readOnly} onChange={(event) => change({ title: event.target.value }, 'title')} />
-          {pays && connection?.ready && connection.test && <span className="pfb-tag" title={t('No real money moves.')}>{t('Test payments')}</span>}
+          {pays && connection?.ready && connection.test && <span className="pfb-testing" title={t('No real money moves.')}>{t('Test payments')}</span>}
           <span role="status" className={`pfb-status${autosave.state === 'failed' ? ' pfb-status--bad' : ''}`}>
             {props.readOnly ? t('You can look, but not change this form.') : saveTexts[autosave.state]}
             {autosave.state === 'failed' && <> {t.message(failure.current)} <button type="button" className="pfb-link" onClick={() => void flush()}>{t('Try again')}</button></>}

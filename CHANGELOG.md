@@ -4,6 +4,14 @@
 
 ### Added
 
+- Payments with Stripe: a form can ask for a set price, a calculated one, or an amount people enter, such as a donation. Visitors pay on Stripe's own page, so no card number reaches your site. `payments: stripePayments({ … })`, from `@delmaredigital/payload-forms/stripe`.
+  - It needs the package `stripe`, version 23, which is an optional peer dependency. Sites without payments need neither the package nor a migration.
+  - With `payments`, responses get new columns, so Postgres needs a migration. Set `serverURL` in your Payload config too, and `formURL` to send links to the payment page.
+  - Only test keys work until you set `live: true`.
+  - The server works out the amount, and only what Stripe says counts as paid. A place is kept while someone pays, and comes free when they don't.
+  - Follow-ups of a form with a payment run once it's paid, unless the editor chooses otherwise.
+  - Responses show, filter and export payments, refunds and disputes.
+  - On a site for several tenants, `account` and `keys` give each its own Stripe account.
 - Insights, next to Responses: how many people opened, started and sent a form, on which page they stop, and a summary of each question. It counts without cookies and stores only plain numbers per day. `insights: false` turns it off.
   - This adds the collection `form-counts`, so Postgres needs a migration, and a new tab, so run `payload generate:importmap`.
   - Only those who may read a form's responses see its insights, and numbers that would give away a restricted answer are left out.

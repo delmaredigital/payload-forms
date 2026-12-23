@@ -290,7 +290,7 @@ export function Inbox({ form, settings: { slugs, actions, encrypted, users, paym
                       <td>{sayPlace(stages, doc, t)}</td>
                       {assigned && <td>{doc.assignee === undefined || doc.assignee === null ? '' : personOf(doc.assignee)}</td>}
                       {limited && <td>{t(sayBooking(doc))}</td>}
-                      {paid && <td><PaymentCell response={doc} /></td>}
+                      {paid && <td className="pfb-paid"><PaymentCell response={doc} /></td>}
                       {columns.map(({ question }) => <td key={question.id}>{doc.withheld?.includes(question.id) ? <span style={{ color: 'var(--mut)' }}>{t('Restricted')}</span> : question.id in answers ? sayAnswer(asked.get(question.id) ?? question, answers[question.id], ops.typesFor(definition ?? versions[0]!.definition, types), t) : ''}</td>)}
                     </tr>
                   )

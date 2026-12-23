@@ -518,6 +518,10 @@ export function createEndpoints(context: FormsContext): Endpoint[] {
           payload.logger.warn({ msg: `[payload-forms] refused a payment webhook for the account “${account}”, because its signature is wrong. If it came from Stripe, check the webhook secret.` })
           return refused()
         }
+        if (about === 'thin') {
+          payload.logger.error({ msg: `[payload-forms] can’t read the payment webhooks for the account “${account}”, because Stripe sends them in the format “Thin”. Create the event destination in Stripe again with the format “Snapshot”.` })
+          return refused()
+        }
         // Other things can happen on the same account.
         if (about === 'other') return ok()
         const id = about.response ?? (about.reference && (await findByReference(context, payload, account, about.reference) ?? await connection.responseOf(about.reference)))
