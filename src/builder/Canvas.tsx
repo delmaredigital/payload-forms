@@ -5,7 +5,7 @@ import { useEditor } from './editor.js'
 import { iconFor, labelFor, nameOf, sayRule, startChoices, startLabels, typeInfo } from './meta.js'
 import * as ops from './ops.js'
 import { useT } from './translate.js'
-import { Icon } from './ui.js'
+import { Icon, isNarrow } from './ui.js'
 
 const withSettings = (question: Question, settings?: Record<string, unknown>): Question => (settings ? { ...question, settings: { ...question.settings, ...structuredClone(settings) } } : question)
 
@@ -33,7 +33,8 @@ export function Canvas() {
   const page = place?.page ?? ops.findPage(definition, selected) ?? definition.pages[0]!
   const stacks = Object.fromEntries(Object.entries(fonts).map(([name, { stack }]) => [name, stack]))
   const root = useRef<HTMLDivElement>(null)
-  useEffect(() => { root.current?.querySelector('.pfb-q[data-on=true]')?.scrollIntoView({ block: 'nearest' }) }, [selected])
+  // On a phone this would scroll the whole page, away from the top as soon as it opens.
+  useEffect(() => { if (!isNarrow()) root.current?.querySelector('.pfb-q[data-on=true]')?.scrollIntoView({ block: 'nearest' }) }, [selected])
 
   if (selected === 'welcome' || selected === 'confirmation') {
     const screen: Confirmation = definition[selected] ?? {}

@@ -2,6 +2,9 @@ import { useEffect, useId, useRef, useState, type InputHTMLAttributes, type Keyb
 import { icons, type IconName } from './icons.js'
 import { useT } from './translate.js'
 
+/** Whether everything is one long page, as on a phone, instead of columns that scroll by themselves. */
+export const isNarrow = () => typeof matchMedia === 'function' && matchMedia('(max-width: 960px)').matches
+
 export const Icon = ({ name, size = 16 }: { name: IconName; size?: number }) => (
   <svg aria-hidden="true" className="pfb-icon" width={size} height={size} viewBox="0 0 16 16"><path d={icons[name]} /></svg>
 )
