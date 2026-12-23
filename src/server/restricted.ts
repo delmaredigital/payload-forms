@@ -158,6 +158,6 @@ export const readFiles = (context: FormsContext, read: Access): Access => async 
   const sees = allowed && await seesRestricted(context, args.req)
   if (!allowed || sees === true) return allowed
   const others: Where = { restricted: { not_equals: true } }
-  const open: Where = sees ? { or: [others, await ofForm(context, args.req, sees)] } : others
+  const open: Where = sees ? { or: [others, await ofForm(context, args.req, [sees])] } : others
   return typeof allowed === 'object' ? { and: [allowed, open] } : open
 }

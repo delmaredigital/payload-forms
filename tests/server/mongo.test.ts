@@ -105,6 +105,80 @@ it('finishes a deletion that stopped halfway, though MongoDB does not show what 
   expect(await all(site, 'form-locks', { key: { like: 'gone:' } })).toEqual([])
 })
 
+describe('notes about a deletion', () => {
+  const mail = { followUps: [{ id: 'mail', type: 'email', to: { addresses: ['team@example.com'] }, subject: 'New', message: 'Hi' }] }
+  it('do nothing when it was refused after all', async () => {
+    const site = await createSite({}, { mongo: 'fake', plugins: [(config) => ({ ...config, collections: config.collections!.map((collection) => (collection.slug === 'form-responses' ? { ...collection, hooks: { ...collection.hooks, beforeDelete: [...collection.hooks!.beforeDelete!, () => { throw new Error('Not today') }] } } : collection)) })] })
+    site.payload.sendEmail = vi.fn() as never
+    const { id } = await site.createForm(mail)
+    await site.submit(id, { answers })
+    const [response] = await all(site, 'form-responses')
+    await expect(site.payload.delete({ collection: 'form-responses', id: response.id, overrideAccess: true } as never)).rejects.toThrow('Not today')
+    expect(await all(site, 'form-locks', { key: { like: 'gone:' } })).toHaveLength(1)
+    later(11)
+    await runFormTasks(site.payload)
+    expect((await all(site, 'form-deliveries')).map(({ response }) => response)).toEqual([response.id])
+    expect(await all(site, 'form-locks', { key: { like: 'gone:' } })).toEqual([])
+  })
+
+  it('stay until it is finished, however long that takes', async () => {
+    const site = await createSite({}, { mongo: 'fake' })
+    site.payload.sendEmail = vi.fn() as never
+    const { id } = await site.createForm(mail)
+    await site.submit(id, { answers })
+    const [response] = await all(site, 'form-responses')
+    const real = site.payload.delete
+    const broken = vi.spyOn(site.payload, 'delete').mockImplementation(((args: any) => (args.collection === 'form-deliveries' && args.where.response?.exists === undefined ? Promise.reject(new Error('No connection')) : real.call(site.payload, args))) as never)
+    await expect(site.payload.delete({ collection: 'form-responses', id: response.id, overrideAccess: true } as never)).rejects.toThrow()
+    later(25 * 60)
+    await runFormTasks(site.payload)
+    expect(await all(site, 'form-locks', { key: { like: 'gone:' } })).toHaveLength(1)
+    broken.mockRestore()
+    await runFormTasks(site.payload)
+    expect(await all(site, 'form-deliveries')).toEqual([])
+    expect(await all(site, 'form-locks')).toEqual([])
+  })
+})
+
+describe('deleting a response', () => {
+  it('says that it is gone when only its place could not be given back yet', async () => {
+    const site = await createSite({}, { mongo: 'fake' })
+    const { id } = await site.createForm({ definition: limited(1) })
+    await site.submit(id, { answers })
+    const [response] = await all(site, 'form-responses')
+    const real = site.payload.db.updateOne
+    vi.spyOn(site.payload.db, 'updateOne').mockImplementation(((args: any) => (args.collection === 'form-places' ? Promise.reject(new Error('No connection')) : real.call(site.payload.db, args))) as never)
+    expect((await site.request('DELETE', `/form-responses/${response.id}`, undefined, { as: site.tokens.editor })).status).toBe(200)
+    expect(await all(site, 'form-responses')).toEqual([])
+  })
+
+  it('says so when someone else is getting a place at that moment, and leaves it there', async () => {
+    const site = await createSite({}, { mongo: 'fake-replica' })
+    const { payload } = site
+    const { id } = await site.createForm({ definition: limited(2) })
+    await site.submit(id, { answers })
+    const [response] = await all(site, 'form-responses')
+    const [register] = await all(site, 'form-places')
+    const transactionID = await payload.db.beginTransaction()
+    await payload.db.updateOne({ collection: 'form-places' as never, id: register.id, data: { revision: register.revision + 1 }, req: { transactionID, payload } as never })
+    const remove = () => site.request('DELETE', `/form-responses/${response.id}`, undefined, { as: site.tokens.editor })
+    expect(await remove()).toMatchObject({ status: 409, body: { errors: [{ message: expect.stringContaining('getting a place') }] } })
+    expect(await all(site, 'form-responses')).toHaveLength(1)
+    await payload.db.rollbackTransaction(transactionID!)
+    expect((await remove()).status).toBe(200)
+  })
+})
+
+it('stores one response for three copies of a request, on a server that is further away', async () => {
+  const site = await createSite({ submissions: { rateLimit: false } }, { mongo: 'fake-replica' })
+  const { id } = await site.createForm()
+  const real = site.payload.db.commitTransaction
+  vi.spyOn(site.payload.db, 'commitTransaction').mockImplementation(async (id) => { await new Promise((done) => setTimeout(done, 50)); return real.call(site.payload.db, id) })
+  const same = key()
+  expect((await Promise.all([1, 2, 3].map(() => site.submit(id, { answers, key: same })))).map(({ status }) => status)).toEqual([200, 200, 200])
+  expect(await all(site, 'form-responses')).toHaveLength(1)
+})
+
 // On this machine's own database too, as far as it answers alike.
 describe.each(['fake', 'fake-replica', ...(process.env.MONGODB_URL?.startsWith('fake') ? [] : [databaseName]), ...(databaseName === 'mongoose' ? [] : [`${databaseName} with uuids`])])('a rule that asks about more than the form (%s)', (name) => {
   const mongo = name.startsWith('fake') ? name : undefined
@@ -120,7 +194,7 @@ describe.each(['fake', 'fake-replica', ...(process.env.MONGODB_URL?.startsWith('
     const link = (name: string, relationTo: string, more: object = {}) => ({ name, type: 'relationship' as const, relationTo: relationTo as never, ...more })
     site = await createSite({
       submissions: { rateLimit: false }, access: { manage: at('manage', true), readRestricted: at('restricted', false) },
-      overrides: { forms: (collection) => ({ ...collection, access: { ...collection.access, read: at('overrides', true), update: at('overrides', true) }, fields: [...collection.fields, link('team', 'teams'), link('others', 'teams', { hasMany: true }), { name: 'until', type: 'date' }, { name: 'size', type: 'number' }] }) },
+      overrides: { forms: (collection) => ({ ...collection, access: { ...collection.access, read: at('overrides', true), update: at('overrides', true) }, fields: [...collection.fields, link('team', 'teams'), link('others', 'teams', { hasMany: true }), { name: 'until', type: 'date' }, { name: 'size', type: 'number' }, { name: 'flag', type: 'checkbox' }, { name: 'meta', type: 'json' }, { name: 'place', type: 'group', fields: [{ name: 'city', type: 'text' }] }, { name: 'ref', type: 'relationship', relationTo: ['teams', 'cities'] as never }, { name: 'parts', type: 'blocks', blocks: [{ slug: 'hero', fields: [{ name: 'head', type: 'text' }] }] }] }) },
     }, { mongo, uuid: name.endsWith('uuids'), collections: [{ slug: 'cities', fields: [{ name: 'name', type: 'text' }] }, { slug: 'teams', fields: [{ name: 'name', type: 'text' }, link('city', 'cities')] }] })
     site.payload.logger.error = log as never
     const make = async (collection: string, data: object) => (await site.payload.create({ collection, data, overrideAccess: true } as never) as { id: Id }).id
@@ -128,7 +202,7 @@ describe.each(['fake', 'fake-replica', ...(process.env.MONGODB_URL?.startsWith('
     const teams = { A: await make('teams', { name: 'A', city: rome }), B: await make('teams', { name: 'B' }), C: await make('teams', {}), D: await make('teams', { name: 'D', city: nameless }) }
     const questions = [...definition.pages[0]!.questions, { id: 'health', type: 'shortText', label: 'Health', restricted: true }]
     for (const [name, team] of [...Object.entries(teams), ['none', undefined] as const]) {
-      forms[name] = (await site.createForm({ title: name, team, others: team && [team], definition: { pages: [{ id: 'p', questions }] } })).id
+      forms[name] = (await site.createForm({ title: name, team, others: team && [team], ...(name === 'A' && { flag: true, parts: [{ blockType: 'hero', head: 'Hi' }], meta: { team: 'A' }, ref: { relationTo: 'teams', value: team } }), ...(name === 'B' && { meta: { team: 'B' }, ref: { relationTo: 'cities', value: rome } }), definition: { pages: [{ id: 'p', questions }] } })).id
       await site.submit(forms[name], { answers: { ...answers, health: 'Secret' } })
     }
   }, 60_000)
@@ -151,7 +225,8 @@ describe.each(['fake', 'fake-replica', ...(process.env.MONGODB_URL?.startsWith('
     ['or', { or: [{ 'team.name': { exists: false } }, { 'team.city.name': { exists: false } }] }, ['C', 'D']],
     ['and in or in and', { AND: [{ or: [{ and: [{ 'team.name': { exists: true } }, { 'team.city.name': { exists: false } }] }, { title: { equals: 'none' } }] }, { title: { not_equals: 'A' } }] }, ['D', 'none']],
     ['next to a field of the form', { 'team.name': { exists: false }, title: { equals: 'none' } }, []],
-    ['a field that is not there', { 'team.nothing': { exists: false } }, [], true],
+    ['part of a date that can’t be one', { until: { like: 'soon' } }, [], true],
+    ['a value for a group', { or: [{ place: { equals: 'Rome' } }, { title: { equals: 'B' } }] }, ['B'], true],
   ]
   const cases: Case[] = [
     ...(onMongo ? onlyMongo : []),
@@ -193,11 +268,28 @@ describe.each(['fake', 'fake-replica', ...(process.env.MONGODB_URL?.startsWith('
     ['all of none', { and: [] }, ['A', 'B', 'C', 'D', 'none']],
     ['all of none, in and', { and: [{ and: [] }, { title: { equals: 'A' } }] }, ['A']],
     ['nothing to look for', { others: { contains: [] } } as never, [], true],
+    ['a field that is not there', { 'team.nothing': { exists: false } }, [], true],
+    ['no field', { '': { exists: false } }, [], true],
+    ['a part that is missing', { and: [undefined, { title: { equals: 'A' } }] } as never, [], true],
+    ['a part that is missing, in or', { or: [undefined, { title: { equals: 'A' } }] } as never, ['A'], true],
+    ['what is near', { meta: { near: '1, 2, 3' } } as never, [], true],
+    ['less than nothing', { size: { less_than_equal: null } }, [], true],
+    ['a list of relationships with nothing in it', { team: { in: [null] } }, [], true],
+    ['a list for yes', { flag: { equals: [true] } }, [], true],
+    ['an object for a text', { title: { equals: { a: 1 } } }, [], true],
+    ['yes as text, inside JSON', { 'meta.team': { exists: 'true' } }, ['A', 'B']],
+    ['which collection it points to', { 'ref.relationTo': { equals: 'teams' } }, ['A']],
+    ['any but one collection', { 'ref.relationTo': { not_equals: 'teams' } }, [], true],
+    ['none of these collections', { 'ref.relationTo': { not_in: ['teams'] } }, [], true],
+    ['a collection that is not one', { 'ref.relationTo': { equals: 'x' } }, [], true],
+    ['any but one block', { 'parts.blockType': { not_equals: 'hero' } }, [], true],
+    ['which block it is', { 'parts.blockType': { equals: 'hero' } }, ['A']],
+    ['a collection for an id', { 'ref.value': { equals: 'teams' } }, [], true],
+    ['an id of another collection', { ref: { equals: { relationTo: 'users', value: 1 } } } as never, [], true],
     ['another operator after the first', { title: { not_equals: 'none', like: 'A', equals: 'B' } }, []],
     ['another operator after the first, through a relationship', { 'team.name': { not_equals: 'A', in: ['A', 'B'] } }, ['B']],
   ]
-  // The SQL databases can't be asked for a condition as a value from what belongs to a form.
-  it.each(cases.filter(([name]) => onMongo || name !== 'a condition as a value').flatMap(([name, where, wanted, logs]) => (['manage', 'overrides'] as const).map((from) => [from, name, where, wanted, logs] as const)))('from %s: %s', async (from, _, where, wanted, logs) => {
+  it.each(cases.flatMap(([name, where, wanted, logs]) => (['manage', 'overrides'] as const).map((from) => [from, name, where, wanted, logs] as const)))('from %s: %s', async (from, _, where, wanted, logs) => {
     [by, rule] = [from, where]
     // The responses, what was published, Payload's own history, and the forms themselves.
     for (const [path, link] of [['/form-responses', 'form'], ['/form-versions', 'form'], ['/forms/versions', 'parent'], ['/forms', 'id']] as const) expect([path, await see(path, link)]).toEqual([path, wanted])
@@ -225,8 +317,11 @@ describe.each(['fake', 'fake-replica', ...(process.env.MONGODB_URL?.startsWith('
     const teamOf = async (name: string) => ((await site.payload.findByID({ collection: 'forms', id: forms[name], depth: 0, overrideAccess: true } as never)) as any).team as Id
     const [a, c] = [await teamOf('A'), await teamOf('C')]
     for (const from of ['manage', 'overrides'] as const) {
-      [by, rule] = [from, { 'team.name': { exists: false } }]
       const change = async (name: string, data: object) => (await site.request('PATCH', `/forms/${forms[name]}?depth=0`, { ...data, _status: 'published' }, as)).status
+      by = from
+      rule = { 'team.city.name': { exists: true } }
+      expect(await change('A', { team: await teamOf('B') })).toBe(403)
+      rule = { 'team.name': { exists: false } }
       expect(await change('A', { title: 'Mine' })).toBe(403)
       expect(await change('C', { title: 'C' })).toBe(200)
       expect(await change('C', { team: a })).toBe(403)
@@ -260,6 +355,134 @@ it.each(['fake', 'fake-replica', undefined] as const)('who can be given a respon
   const assign = async (where: object) => { rule = where; return (await site.request('PATCH', `/form-responses/${response.id}?depth=0`, { assignee: other.id }, { as: site.tokens.editor })).status }
   for (const where of [{ 'team.name': { exists: false } }, { 'team.name': { not_exists: true } }, { team: { in: undefined } }]) expect([where, await assign(where)]).toEqual([where, 400])
   expect(await assign({ 'team.name': { exists: true } })).toBe(200)
+})
+
+describe.each(['fake', 'fake-replica', undefined] as const)('a rule about something with a value for each language (%s)', (mongo) => {
+  let rule: Where = {}
+  let site: Site
+  const forms: Record<string, Id> = {}
+  const log = vi.fn()
+  beforeAll(async () => {
+    const localized = true
+    const teams = { slug: 'teams', fields: [{ name: 'label', type: 'text' as const, localized }, { name: 'owner', type: 'relationship' as const, relationTo: ['users', 'customers'] as never, localized }] }
+    site = await createSite({
+      submissions: { rateLimit: false }, access: { manage: ({ req }) => (req.user?.collection === 'users' ? rule : false) },
+      overrides: { forms: (collection) => ({ ...collection, access: { ...collection.access, read: () => rule }, fields: [...collection.fields,
+        { name: 'region', type: 'text', localized }, { name: 'team', type: 'relationship', relationTo: 'teams' as never }, { name: 'own', type: 'relationship', relationTo: 'teams' as never, localized },
+        { name: 'place', type: 'group', localized, fields: [{ name: 'city', type: 'text' }] }, { name: 'ref', type: 'relationship', relationTo: ['teams', 'users'] as never, localized }] }) },
+    }, { mongo, collections: [teams], plugins: [(config) => ({ ...config, localization: { locales: ['en', 'de'], defaultLocale: 'en', fallback: true } })] })
+    site.payload.logger.error = log as never
+    const [user] = (await site.payload.find({ collection: 'users', overrideAccess: true })).docs
+    for (const name of ['North', 'South']) {
+      const team = await site.payload.create({ collection: 'teams', data: { label: name, owner: { relationTo: 'users', value: user!.id } }, overrideAccess: true } as never) as { id: Id }
+      forms[name] = (await site.createForm({ title: name, region: name, team: team.id, own: team.id, place: { city: name }, ref: { relationTo: 'teams', value: team.id } })).id
+      await site.submit(forms[name], { answers })
+    }
+    // Only South has something of its own in German.
+    await site.payload.update({ collection: 'forms', id: forms.South, locale: 'de', data: { region: 'Süd', _status: 'published' }, overrideAccess: true } as never)
+  }, 60_000)
+
+  it.each<[string, () => Where, string[], boolean?]>([
+    ['is', () => ({ region: { equals: 'North' } }), ['North']],
+    ['is not', () => ({ region: { not_equals: 'North' } }), ['South']],
+    ['has none', () => ({ region: { exists: false } }), []],
+    ['in a group', () => ({ 'place.city': { not_equals: 'North' } }), ['South']],
+    ['in what it points to', () => ({ 'team.label': { equals: 'North' } }), ['North']],
+    ['not in what it points to', () => ({ 'team.label': { not_equals: 'North' } }), ['South']],
+    ['a relationship', () => ({ own: { exists: false } }), []],
+    ['another language, on purpose', () => ({ 'region.de': { equals: 'Süd' } }), ['South']],
+    ['one of several collections', () => ({ ref: { exists: true } }), [], true],
+    ['one of several collections, in what it points to', () => ({ 'team.owner.relationTo': { equals: 'users' } }), [], true],
+  ])('counts in the default language, whichever one is asked for: %s', async (_, where, wanted, logs) => {
+    rule = where()
+    log.mockClear()
+    for (const locale of ['', '&locale=de', '&locale=de&fallback-locale=none', '&locale=all']) for (const [path, link] of [['/forms', 'id'], ['/form-responses', 'form'], ['/forms/versions', 'parent']] as const) {
+      const { status, body } = await site.request('GET', `${path}?limit=100&depth=0${locale}`, undefined, { as: site.tokens.editor })
+      expect([locale, path, status, Object.keys(forms).filter((name) => body.docs.some((doc: any) => doc[link] === forms[name]))]).toEqual([locale, path, 200, wanted])
+    }
+    expect(log.mock.calls.some(([entry]) => /counts as not met/.test(entry.msg))).toBe(Boolean(logs))
+  })
+})
+
+describe.each(['fake', undefined] as const)('what a rule is given (%s)', (mongo) => {
+  const teams = { slug: 'teams', fields: [{ name: 'name', type: 'text' as const }] }
+  const team = { name: 'team', type: 'relationship' as const, relationTo: 'teams' as never }
+  const make = async (site: Site, name: string) => (await site.payload.create({ collection: 'teams', data: { name }, overrideAccess: true } as never) as { id: Id }).id
+
+  it('a document in place of its id', async () => {
+    let rule: Where = {}
+    const site = await createSite({ submissions: { rateLimit: false }, access: { manage: () => rule }, overrides: { forms: (collection) => ({ ...collection, fields: [...collection.fields, team] }) } }, { mongo, collections: [teams] })
+    const [a, b] = [await make(site, 'A'), await make(site, 'B')]
+    for (const own of [a, b]) await site.submit((await site.createForm({ team: own })).id, { answers })
+    const [form] = await all(site, 'forms', { team: { equals: a } })
+    const doc = { id: a, name: 'A' }
+    for (const where of [{ team: { equals: doc } }, { team: { in: [doc] } }, { 'team.id': { equals: doc } }]) {
+      rule = where as never
+      expect([where, (await site.request('GET', '/form-responses?depth=0', undefined, { as: site.tokens.editor })).body.docs.map((doc: any) => doc.form)]).toEqual([where, [form.id]])
+    }
+    // Moving it is judged the same way.
+    rule = { team: { in: [doc, { id: b }] } } as never
+    const move = async (to: Id) => (await site.request('PATCH', `/forms/${form.id}`, { team: to, _status: 'published' }, { as: site.tokens.editor })).status
+    expect(await move(b)).toBe(200)
+    expect(await move(a)).toBe(200)
+    expect(await move(await make(site, 'C'))).toBe(403)
+  })
+
+  it('two rules at once, which both count', async () => {
+    let [manage, read]: Where[] = [{}, {}]
+    const parts = { name: 'parts', type: 'blocks' as const, blocks: [{ slug: 'hero', fields: [{ name: 'head', type: 'text' as const }] }] }
+    const site = await createSite({ submissions: { rateLimit: false }, access: { manage: () => manage! }, overrides: { forms: (collection) => ({ ...collection, access: { ...collection.access, read: () => read! }, fields: [...collection.fields, parts] }) } }, { mongo })
+    const forms: Record<string, Id> = {}
+    for (const title of ['A', 'B', 'C']) await site.submit(forms[title] = (await site.createForm({ title, parts: [{ blockType: 'hero', head: title }] })).id, { answers })
+    // Payload can't ask twice about a block at once.
+    for (const path of ['title', 'parts.head']) {
+      [manage, read] = [{ [path]: { in: ['A', 'B'] } }, { [path]: { in: ['B', 'C'] } }]
+      for (const [route, link] of [['form-responses', 'form'], ['forms/versions', 'parent']] as const) expect([route, [...new Set((await site.request('GET', `/${route}?depth=0`, undefined, { as: site.tokens.editor })).body.docs.map((doc: any) => doc[link]))]]).toEqual([route, [forms.B]])
+      for (const [title, status] of [['A', 404], ['B', 200], ['C', 404]] as const) expect([title, (await site.request('GET', `/forms/${forms[title]}/insights`, undefined, { as: site.tokens.editor })).status]).toEqual([title, status])
+    }
+  })
+
+  it('can’t read part of what a form would be, when several things change at once', async () => {
+    let rule: Where = {}
+    const site = await createSite({ access: { manage: () => rule }, overrides: { forms: (collection) => ({ ...collection, access: { ...collection.access, read: () => true, update: () => true }, fields: [...collection.fields, team] }) } }, { mongo, collections: [teams] })
+    const [a, b] = [await make(site, 'A'), await make(site, 'B')]
+    const { id } = await site.createForm({ title: 'A', team: a })
+    const change = async (data: object) => (await site.request('PATCH', `/forms/${id}`, { ...data, _status: 'published' }, { as: site.tokens.editor })).status
+    rule = { or: [{ title: { equals: 'A' } }, { 'team.name': { in: undefined } }] }
+    expect(await change({ title: 'B', team: b })).toBe(403)
+    for (const missing of [undefined, { title: { not_equals: undefined } }]) {
+      rule = { or: [{ title: { equals: 'A' } }, missing] } as never
+      expect(await change({ title: 'B' })).toBe(403)
+    }
+    rule = { or: [{ title: { equals: 'A' } }, { 'team.name': { equals: 'B' } }] }
+    expect(await change({ title: 'B', team: b })).toBe(200)
+  })
+
+  it('no more than it says, about who may delete responses', async () => {
+    let rule: Where = {}
+    const later = (config: any) => ({ ...config, collections: config.collections.map((collection: any) => (collection.slug === 'form-responses' ? { ...collection, access: { ...collection.access, delete: () => rule } } : collection)) })
+    const site = await createSite({ access: { manage: () => true } }, { mongo, plugins: [later] })
+    const { id } = await site.createForm()
+    await site.submit(id, { answers })
+    // Keeping responses for a shorter time deletes them.
+    const keep = async (keepDays: number) => (await site.request('PATCH', `/forms/${id}`, { keepDays, _status: 'published' }, { as: site.tokens.editor })).status
+    rule = { status: { in: undefined } }
+    expect(await keep(30)).toBe(403)
+    rule = { status: { in: ['new'] } }
+    expect(await keep(30)).toBe(200)
+  })
+})
+
+it('sees what the same transaction has stored already', async () => {
+  const site = await createSite({ overrides: { forms: (collection) => ({ ...collection, fields: [...collection.fields, { name: 'team', type: 'relationship', relationTo: 'teams' as never }] }) } }, { mongo: 'fake-replica', collections: [{ slug: 'teams', fields: [{ name: 'name', type: 'text' }] }] })
+  const { payload } = site
+  const { id } = await site.createForm()
+  const req = { transactionID: await payload.db.beginTransaction(), payload, context: {}, headers: new Headers(), query: {} } as unknown as PayloadRequest
+  const team = await payload.create({ collection: 'teams', data: { name: 'New' }, req, overrideAccess: true } as never) as { id: Id }
+  await payload.db.updateOne({ collection: 'forms' as never, id, data: { team: team.id }, req })
+  const where = { 'team.name': { equals: 'New' } }
+  expect([await formMatches(contextOf(payload), req, id, where), await formMatches(contextOf(payload), site, id, where)]).toEqual([true, false])
+  await payload.db.rollbackTransaction(req.transactionID as string)
 })
 
 it('counts everyone who opens a form at the same moment, the first ones too', async () => {

@@ -1,9 +1,10 @@
 import { APIError, type CollectionBeforeChangeHook, type CollectionBeforeOperationHook, type CollectionSlug, type FlattenedField, type PayloadRequest, type Where } from 'payload'
 import { isRecord, stableStringify } from '../core/util.js'
-import { addedFields, byOwner, fieldsIn, formMatches, isAdminUser, isLocalized, locate, mayDeleteResponses, pathOf, pathsOf, valueAt } from './access.js'
-import { exactly } from './exactly.js'
+import { addedFields, byOwner, fieldsIn, formMatches, isAdminUser, locate, mayDeleteResponses, pathOf, pathsOf, valueAt } from './access.js'
+import { exactly, NOTHING } from './exactly.js'
 import { latestVersion } from './live.js'
 import type { FormsContext } from './options.js'
+import { isLocalized, plain } from './readable.js'
 
 /** Whether someone would notice where the form belongs: it has responses, or files on their way to one. */
 export async function hasResponses({ slugs, options }: FormsContext, req: PayloadRequest, id: number | string): Promise<boolean> {
@@ -140,7 +141,7 @@ async function meets(change: Change, where: Where): Promise<boolean | undefined>
     if (/^(and|or)$/i.test(key) && Array.isArray(condition)) {
       const parts: (boolean | undefined)[] = []
       // One after the other: MongoDB doesn't support more at once in a transaction.
-      for (const part of condition) parts.push(await meets(change, part))
+      for (const part of condition) parts.push(isRecord(part) && await meets(change, part as Where))
       results.push(key.toLowerCase() === 'or' ? parts.includes(true) || (parts.includes(undefined) ? undefined : false) : every(parts))
     } else results.push(await fits(change, key, condition as Record<string, unknown>))
   }
@@ -152,18 +153,19 @@ async function fits({ context, req, id, data, before, stored, fields }: Change, 
   const path = pathOf(key)
   // The one it will have, as with everything else.
   if (path === '_status') return compare([valueAt(data, path, fields) ?? valueAt(before, path, fields)], condition)
+  const wanted = await exactly(req, context.slugs.forms, { [key]: condition } as Where)
+  if (wanted === NOTHING) return false
   const sent = locate(data, path, fields)
   const { value, field, rest } = sent.value === undefined ? locate(before, path, fields) : sent
   const same = (doc: unknown) => stableStringify(value ?? null) === stableStringify(valueAt(doc, path, fields) ?? null)
   if (path === 'id' || same(stored)) return formMatches(context, req, id, { [key]: condition } as Where)
   if (same(before)) {
-    const wanted = await exactly(req, context.slugs.forms, { [key]: condition } as Where)
     const { totalDocs } = await req.payload.countVersions({ collection: context.slugs.forms, where: { and: [{ parent: { equals: id } }, { latest: { equals: true } }, rewrite(wanted, (name) => (name === 'id' ? name : `version.${name}`))] }, req, overrideAccess: true })
     return totalDocs > 0
   }
   const values = field && await asStored(req, field, value)
   if (!values) return undefined
-  if (!rest || rest === 'id') return compare(values, condition)
+  if (!rest || rest === 'id') return compare(values, Object.fromEntries(Object.entries(condition).map(([operator, one]) => [operator, plain(field, operator, one)])))
   // A field of what it points to, which is stored already.
   if (!('relationTo' in field) || typeof field.relationTo !== 'string' || !values.length) return undefined
   const { totalDocs } = await req.payload.count({ collection: field.relationTo as CollectionSlug, where: { and: [{ id: { in: values } }, await exactly(req, field.relationTo as CollectionSlug, { [rest]: condition } as Where)] }, req, overrideAccess: true })
@@ -209,7 +211,7 @@ const compare = (values: unknown[], condition: Record<string, unknown>): boolean
     case 'not_equals': return !equal()
     case 'in': return Array.isArray(wanted) ? among(wanted) : undefined
     case 'not_in': return Array.isArray(wanted) ? !among(wanted) : undefined
-    case 'exists': return values.length > 0 === (wanted === true || wanted === 'true')
+    case 'exists': return values.length > 0 === wanted
     case 'greater_than': return both ? value > wanted : undefined
     case 'greater_than_equal': return both ? value >= wanted : undefined
     case 'less_than': return both ? value < wanted : undefined

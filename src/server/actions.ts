@@ -28,7 +28,10 @@ export interface ActionArgs<Settings = any> {
 
 /** Something a site lets editors do with responses. Throw to have it tried again later. */
 export interface FormAction<Settings = any> extends ActionInfo {
-  /** For actions that only write to this site's database. Don't use it around slow requests to others. */
+  /**
+   * For actions that only write to this site's database. Don't use it around slow requests to others.
+   * On MongoDB, `run` can run more than once for one response: when someone else writes the same thing, it starts over.
+   */
   transaction?: boolean
   run: (args: ActionArgs<Settings>) => Promise<void | { /** Linked from the response. */ record: { collection: string; id: number | string } }>
 }
