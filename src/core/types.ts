@@ -1,4 +1,5 @@
 import type { Confirmation, FormDesign, FormScreen, PageLook } from './design.js'
+import type { Places } from './places.js'
 
 /**
  * The saved shape of a form. It is plain JSON, and all of it is sent to
@@ -12,6 +13,8 @@ export interface Choice {
   /** Stays the same when the label changes, so answers and rules keep working. */
   id: string
   label: LocalizedText
+  /** How many people can pick it. */
+  places?: { max: number }
 }
 
 export type Operator =
@@ -71,6 +74,8 @@ export interface FormDefinition {
   confirmation?: Confirmation
   /** Without it, the form takes plain colors and the site's own fonts. */
   design?: FormDesign
+  /** How many people can sign up, for forms that can be full. */
+  places?: Places
   /** Which version of its data each extension kept here. Written by the server. */
   versions?: Record<string, number>
 }

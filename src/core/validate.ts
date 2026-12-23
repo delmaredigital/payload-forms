@@ -1,7 +1,8 @@
 import { checkDesign, checkLook, isSafeUrl } from './design.js'
 import { OPERATORS } from './evaluate.js'
 import { extensionOf, isExtensionName } from './extensions.js'
-import { checkText, defaultQuestionTypes, LIMITS } from './questionTypes.js'
+import { checkText, defaultQuestionTypes, isPlaces, LIMITS } from './questionTypes.js'
+import { placeLimits } from './places.js'
 import type { Choice, FormDefinition, Question, QuestionType, QuestionTypes } from './types.js'
 import { isId, isRecord, RESERVED_IDS } from './util.js'
 
@@ -70,7 +71,7 @@ export function validateDefinition(input: unknown, types: QuestionTypes = defaul
     report(['pages'], 'The form has no pages.')
     return issues
   }
-  known(input, ['pages', 'submitLabel', 'welcome', 'confirmation', 'design', 'versions'], [])
+  known(input, ['pages', 'submitLabel', 'welcome', 'confirmation', 'design', 'places', 'versions'], [])
   if (input.versions !== undefined && (!isRecord(input.versions) || !Object.entries(input.versions).every(([name, version]) => isExtensionName(name) && Number.isInteger(version) && (version as number) > 0))) report(['versions'], 'What extensions keep on this form is not valid.')
   const checkAlt = (alt: unknown) => checkText(alt, LIMITS.label, { optional: true })
   const look = (value: Record<string, unknown>, path: Path, id?: unknown) => {
@@ -144,6 +145,21 @@ export function validateDefinition(input: unknown, types: QuestionTypes = defaul
   })
   if (count > LIMITS.questions) report(['pages'], `A form can have up to ${LIMITS.questions} questions.`)
   if (!answerable) report(['pages'], 'The form has no questions.')
+
+  const { places } = input
+  if (places === undefined) return issues
+  if (!isRecord(places)) return [...issues, { path: ['places'], message: 'The places are not valid.', id: 'places' }]
+  known(places, ['max', 'countBy', 'waitingList', 'showLeft'], ['places'], 'places')
+  if (places.max !== undefined && !isPlaces(places.max)) report(['places', 'max'], `The number of places must be a whole number from 1 to ${LIMITS.places}.`, 'places')
+  for (const key of ['waitingList', 'showLeft']) if (places[key] !== undefined && typeof places[key] !== 'boolean') report(['places', key], `${key} must be on or off.`, 'places')
+  if (places.countBy !== undefined) {
+    const source = earlier.get(places.countBy as string)
+    if (source?.type.kind !== 'number') report(['places', 'countBy'], 'The question that says how many places someone needs is gone. Choose another one.', 'places')
+    // Nobody can take half a place, or none.
+    else if (source.settings.integer !== true || typeof source.settings.min !== 'number' || source.settings.min < 1) report(['places', 'countBy'], 'The question that says how many places someone needs must ask for a whole number of 1 or more.', places.countBy)
+  }
+  // Settings that do nothing would let someone believe the form can be full.
+  if (!issues.length && !placeLimits(input as unknown as FormDefinition).size) report(['places'], 'Say how many places there are, for the form or for a choice.', 'places')
   return issues
 }
 
