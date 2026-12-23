@@ -36,6 +36,8 @@
 
 ### Fixed
 
+- Saving a response, for example a note, no longer undoes what the server or a colleague changed at the same moment, such as a place, a status, a stage or who it is assigned to. No update through Payload writes the plugin's own bookkeeping anymore, so a follow-up that was sent isn't sent again.
+  - The status of a follow-up in the log (`form-deliveries`) has a default value in the database now, so Postgres needs a migration.
 - On a database without transactions, deleting a response no longer reports a failure when the response is gone and only its place could not be given back yet.
 
 ## [0.0.1] - 2026-12-23

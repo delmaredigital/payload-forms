@@ -1,4 +1,4 @@
-import { APIError, type Access, type CollectionAfterDeleteHook, type CollectionBeforeChangeHook, type CollectionBeforeDeleteHook, type CollectionConfig, type CollectionSlug, type Payload, type PayloadRequest, type Where } from 'payload'
+import { APIError, type Access, type CollectionAfterDeleteHook, type CollectionBeforeChangeHook, type CollectionBeforeDeleteHook, type CollectionConfig, type CollectionSlug, type Field, type Payload, type PayloadRequest, type Where } from 'payload'
 import { checkExtensions, checkStages, outdated, readStages, validateDefinition, validateFollowUps, VERSIONS, type FormDefinition } from '../core/index.js'
 import { isRecord, stableStringify } from '../core/util.js'
 import { countsCollection, deleteCounts } from './counts.js'
@@ -18,6 +18,7 @@ import { inTransaction, isConflict } from './mongo.js'
 import { deleteRegister, givePlacesBack, placesCollection } from './places.js'
 import { safeMessage } from './log.js'
 import { ACCEPTED, lookAgain } from './responses.js'
+import { onlyChanges, serverOnly } from './updates.js'
 import type { BuilderSettings, FormsContext } from './options.js'
 
 const nobody: Access = () => false
@@ -220,6 +221,14 @@ export function createCollections(context: FormsContext): CollectionConfig[] {
 
   // What a visitor sent stays as it was sent.
   const sent = { access: { update: () => false } }
+  const [status, stage] = onlyChanges<Field>(
+    {
+      name: 'status', label: label('Status'), type: 'select', required: true, defaultValue: 'new', index: true, options: [{ value: 'new', label: label('New') }, { value: 'open', label: label('In progress') }, { value: 'done', label: label('Done') }],
+      admin: { position: 'sidebar' },
+    },
+    // One of the form's own stages. It decides the status: see `keepStage`.
+    { name: 'stage', type: 'text', index: true, admin: { hidden: true } },
+  ) as [Field, Field]
   const responses: CollectionConfig = {
     slug: slugs.responses,
     labels: { singular: label('Response'), plural: label('Responses') },
@@ -240,14 +249,10 @@ export function createCollections(context: FormsContext): CollectionConfig[] {
         admin: { readOnly: true, disableListColumn: true, disableListFilter: true, ...(builder !== false && { components: { Field: '@delmaredigital/payload-forms/admin#AnswersField' } }) },
       },
       ...restrictedFields(context),
-      {
-        name: 'status', label: label('Status'), type: 'select', required: true, defaultValue: 'new', index: true, options: [{ value: 'new', label: label('New') }, { value: 'open', label: label('In progress') }, { value: 'done', label: label('Done') }],
-        admin: { position: 'sidebar' },
-      },
-      // One of the form's own stages. It decides the status: see `keepStage`.
-      { name: 'stage', type: 'text', index: true, admin: { hidden: true } },
-      { name: 'assignee', label: label('Assigned to'), type: 'relationship', relationTo: context.users, index: true, admin: { position: 'sidebar' } },
-      { name: 'note', label: label('Note'), type: 'textarea', admin: { position: 'sidebar', description: label('For your team. The visitor never sees it.') } },
+      status, stage,
+      // Two people can change different things about a response at the same moment.
+      ...onlyChanges<Field>({ name: 'assignee', label: label('Assigned to'), type: 'relationship', relationTo: context.users, index: true, admin: { position: 'sidebar' } }),
+      ...onlyChanges<Field>({ name: 'note', label: label('Note'), type: 'textarea', admin: { position: 'sidebar', description: label('For your team. The visitor never sees it.') } }),
       { name: 'locale', label: label('Locale'), type: 'text', ...sent, admin: { readOnly: true, position: 'sidebar', condition: (data) => Boolean(data?.locale) } },
       // The first answers and all of them as text, for lists and search. Left empty when answers are encrypted.
       { name: 'summary', label: label('Summary'), type: 'text', ...sent, admin: { hidden: true } },
@@ -257,16 +262,16 @@ export function createCollections(context: FormsContext): CollectionConfig[] {
       // Tells a repeated request from another one with the same key. See `digestOf`.
       { name: 'digest', type: 'text', hidden: true, ...sent },
       // Where it is on its way to being complete, and what is left to do. Both empty once it is. See `StartedResponse`.
-      { name: 'state', type: 'text', hidden: true, index: true, ...sent },
-      { name: 'todo', type: 'json', hidden: true, ...sent },
-      { name: 'turn', type: 'text', hidden: true, ...sent },
+      serverOnly({ name: 'state', type: 'text', hidden: true, index: true, ...sent }),
+      serverOnly({ name: 'todo', type: 'json', hidden: true, ...sent }),
+      serverOnly({ name: 'turn', type: 'text', hidden: true, ...sent }),
       // For forms that can be full. Changed by its own route, which knows whether there is a place. See `places.ts`.
-      {
+      serverOnly({
         name: 'booking', label: label('Place'), type: 'select', index: true, ...sent, admin: { readOnly: true, position: 'sidebar', condition: (data) => Boolean(data?.booking) },
         options: [{ value: 'confirmed', label: label('Has a place') }, { value: 'waiting', label: label('On the waiting list') }, { value: 'canceled', label: label('Canceled') }],
-      },
+      }),
       // The follow-ups for someone who waits, for when they get a place.
-      { name: 'later', type: 'json', hidden: true, ...sent },
+      serverOnly({ name: 'later', type: 'json', hidden: true, ...sent }),
     ],
     indexes: [{ fields: ['form', 'key'], unique: true }, { fields: ['form', 'createdAt'] }],
     endpoints: createResponseEndpoints(context),
@@ -301,14 +306,17 @@ export function createCollections(context: FormsContext): CollectionConfig[] {
       { name: 'response', type: 'relationship', relationTo: slugs.responses, index: true },
       { name: 'followUp', type: 'json', required: true },
       { name: 'settings', type: 'json', hidden: true },
-      { name: 'status', type: 'select', required: true, options: ['waiting', 'sending', 'sent', 'failed'] },
-      { name: 'attempts', type: 'number', required: true, defaultValue: 0 },
-      // Counts every try, also after someone pressed "Try again". A server that lost its turn sees it here.
-      { name: 'tries', type: 'number', required: true, defaultValue: 0 },
-      { name: 'nextAttemptAt', type: 'date' },
-      { name: 'finishedAt', type: 'date' },
-      { name: 'error', type: 'text' },
-      { name: 'record', type: 'json' },
+      // Only the site's own code can update a delivery. It can still ask for another try, but never takes back what happened meanwhile.
+      ...([
+        { name: 'status', type: 'select', required: true, defaultValue: 'waiting', options: ['waiting', 'sending', 'sent', 'failed'] },
+        { name: 'attempts', type: 'number', required: true, defaultValue: 0 },
+        // Counts every try, also after someone pressed "Try again". A server that lost its turn sees it here.
+        { name: 'tries', type: 'number', required: true, defaultValue: 0 },
+        { name: 'nextAttemptAt', type: 'date' },
+        { name: 'finishedAt', type: 'date' },
+        { name: 'error', type: 'text' },
+        { name: 'record', type: 'json' },
+      ] satisfies Field[]).flatMap((field) => onlyChanges<Field>(field)),
     ],
     indexes: [{ fields: ['status', 'nextAttemptAt'] }],
   }
