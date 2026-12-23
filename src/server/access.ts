@@ -11,10 +11,7 @@ const rewrite = (where: Where, rename: (key: string) => string): Where => Object
 export const ofForm = (where: Where): Where => rewrite(where, (key) => `form.${key}`)
 
 /** Turns a condition on forms into one on Payload's own history of them. */
-export const onVersions = (manage: Access): Access => async (args) => {
-  const allowed = await manage(args)
-  return typeof allowed === 'object' ? rewrite(allowed, (key) => (key === 'id' ? 'parent' : `version.${key}`)) : allowed
-}
+const ofVersion = (where: Where): Where => rewrite(where, (key) => (key === 'id' ? 'parent' : `version.${key}`))
 
 /**
  * What belongs to a form is open to those who may do the same with the form.
@@ -24,16 +21,19 @@ export const onVersions = (manage: Access): Access => async (args) => {
  * `access.manage` always counts as well. A site can let everyone read its
  * forms, and that must never open the responses.
  */
-export const likeForm = ({ options, slugs }: FormsContext, operation: 'read' | 'update' | 'delete'): Access => async ({ req }) => {
+const like = ({ options, slugs }: FormsContext, operation: 'read' | 'update' | 'delete', turn: (where: Where) => Where): Access => async ({ req }) => {
   const wheres: Where[] = []
   // Without an id: it would be the one of the response, and not of the form.
   for (const rule of [options.access?.manage ?? isAdminUser, req.payload.collections[slugs.forms]!.config.access[operation]]) {
     const allowed = await rule({ req })
     if (!allowed) return false
-    if (typeof allowed === 'object') wheres.push(ofForm(allowed))
+    if (typeof allowed === 'object') wheres.push(turn(allowed))
   }
   return wheres.length > 1 ? { and: wheres } : wheres[0] ?? true
 }
+export const likeForm = (context: FormsContext, operation: 'read' | 'update' | 'delete'): Access => like(context, operation, ofForm)
+/** The history of a form, for those who may read the form. */
+export const readHistory = (context: FormsContext): Access => like(context, 'read', ofVersion)
 
 /** Whether a form meets a condition. The condition is the site's own, so it may use any field. */
 export async function formMatches({ slugs }: FormsContext, req: Pick<PayloadRequest, 'payload'> | PayloadRequest, id: number | string, where: Where): Promise<boolean> {

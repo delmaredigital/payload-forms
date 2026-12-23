@@ -3,7 +3,7 @@ import { checkExtensions, outdated, validateDefinition, validateFollowUps, VERSI
 import { isRecord, stableStringify } from '../core/util.js'
 import { encryptionHooks } from './encrypt.js'
 import { idField } from './ids.js'
-import { isAdminUser, likeForm, onVersions } from './access.js'
+import { isAdminUser, likeForm, readHistory } from './access.js'
 import { createEndpoints, createResponseEndpoints } from './endpoints.js'
 import { planAutomatic } from './extensions.js'
 import { fileCollection } from './files.js'
@@ -53,7 +53,7 @@ export function createCollections(context: FormsContext): CollectionConfig[] {
         custom,
       }),
     },
-    access: { create: manage, read: manage, readVersions: onVersions(manage), update: manage, delete: manage },
+    access: { create: manage, read: manage, readVersions: readHistory(context), update: manage, delete: manage },
     // No limit from Payload: it would remove what people saved themselves. `thinVersions` tidies up what the builder saved.
     versions: { drafts: true, maxPerDoc: 0 },
     fields: [

@@ -261,6 +261,12 @@ describe('what a rule on forms means for what belongs to them', () => {
     if (rule === true) expect(seen).toHaveLength(4)
   })
 
+  it('a stricter rule on the collection alone counts everywhere', async () => {
+    const strict = await createSite({ overrides: { forms: (collection) => ({ ...collection, access: { ...collection.access, read: () => ({ title: { equals: 'Open' } }) } }) } })
+    for (const title of ['Open', 'Closed']) await strict.submit((await strict.createForm({ title })).id, { answers: { email: 'a@example.com' } })
+    for (const path of ['/forms', '/forms/versions', '/form-versions', '/form-responses']) expect((await strict.request('GET', path, undefined, { as: strict.tokens.editor })).body.docs, path).toHaveLength(1)
+  })
+
   it('opening forms to everyone opens nothing else', async () => {
     rule = true
     for (const as of [undefined, site.tokens.customer]) {
