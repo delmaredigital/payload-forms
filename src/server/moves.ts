@@ -65,8 +65,9 @@ export const keepInReach = (context: FormsContext): CollectionBeforeChangeHook =
   if (!allowed) throw new APIError('You can’t make this change to the form.', 403, null, true)
   // `access.manage` decides who gets the responses, also when a site lets more people edit its forms.
   const queries = [manage, allowed].filter((query) => typeof query === 'object')
-  // Someone who builds forms and never sees what is sent gets no query that says which fields decide. It could be any that the site added.
-  const added = manage ? [] : addedFields({ flattenedFields }, context.fields.get(context.slugs.forms))
+  // Someone who builds forms and never sees what is sent gets no query that says which fields decide. It could be any that the site added,
+  // or who made the form. Payload never changes that by itself.
+  const added = manage ? [] : ['createdBy', ...addedFields({ flattenedFields }, context.fields.get(context.slugs.forms))]
   const others = pathsOf(flattenedFields.filter(({ name }) => added.includes(name)))
   if (!queries.length && !others.length) return data
   const where: Where = { and: queries }
