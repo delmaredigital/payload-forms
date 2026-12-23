@@ -102,8 +102,9 @@ export const keepResponses = (context: FormsContext): CollectionBeforeChangeHook
   return data
 }
 
+/** Always says whether it is a draft: a rule about drafts counts also when that stays the same. */
 const changesTo = (before: Record<string, unknown>, data: Record<string, unknown>) => Object.fromEntries(Object.entries(data).filter(([key, value]) =>
-  value !== undefined && !['id', 'createdAt', 'updatedAt'].includes(key) && stableStringify(value) !== stableStringify(before[key] ?? null)))
+  value !== undefined && !['id', 'createdAt', 'updatedAt'].includes(key) && (key === '_status' || stableStringify(value) !== stableStringify(before[key] ?? null))))
 
 /** Asked before the form is saved, and again where it starts to count: what is a draft can differ per language. */
 export async function refuseShorter(context: FormsContext, req: PayloadRequest, id: number | string, days: number | null | undefined, live: number | null | undefined) {

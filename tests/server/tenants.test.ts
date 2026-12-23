@@ -485,6 +485,16 @@ describe('what a rule on forms means for what belongs to them', () => {
     }
   })
 
+  it('a rule can let someone change drafts only, and not every field', async () => {
+    const site = await createSite({ overrides: { forms: (collection) => ({ ...collection, access: { ...collection.access, update: ({ data }) => data?._status === 'draft' && data.keepDays === undefined } }) } })
+    const { id } = await site.createForm({ keepDays: 30 })
+    const change = async (data: object) => (await site.request('PATCH', `/forms/${id}?depth=0&draft=true`, data, { as: site.tokens.editor })).status
+    // Again and again, as the builder does it.
+    for (const title of ['One', 'Two', 'Three']) expect(await change({ title, _status: 'draft' }), title).toBe(200)
+    expect(await change({ keepDays: 3, _status: 'draft' })).toBe(403)
+    expect((await site.request('PATCH', `/forms/${id}?depth=0`, { title: 'Four', _status: 'published' }, { as: site.tokens.editor })).status).toBe(403)
+  })
+
   it('nor without a user, where a site lets in requests with a key', async () => {
     const key = ({ req }: { req: { headers: Headers } }) => req.headers.get('x-key') === 'yes'
     const site = await createSite({ overrides: { forms: (collection) => ({ ...collection, access: { ...collection.access, update: key, delete: () => false } }) } })
