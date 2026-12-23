@@ -49,6 +49,7 @@ export interface FormsPluginOptions {
      * Responses, files and everything else that belongs to a form follow the
      * form, also when another plugin or `overrides.forms` limits who sees it.
      * Those can only limit it: opening forms to more people never opens responses.
+     * A condition on `_status` counts for the forms, and never opens what belongs to them.
      */
     manage?: Access
     /** Who may open and answer a published form. Default: everyone. */

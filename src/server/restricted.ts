@@ -1,7 +1,7 @@
 import { APIError, type Access, type CollectionBeforeChangeHook, type Field, type FieldHook, type PayloadRequest, type Where } from 'payload'
 import type { FormDefinition } from '../core/index.js'
 import { isRecord } from '../core/util.js'
-import { fieldsIn, formMatches, ofForm, pathsOf } from './access.js'
+import { byOwner, fieldsIn, formMatches, ofForm, pathsOf } from './access.js'
 import { changedIn, hasResponses, refuseLocalized, storedForm } from './moves.js'
 import { isEncrypted } from './encrypt.js'
 import { safeMessage } from './log.js'
@@ -20,7 +20,7 @@ function askRestricted({ options }: FormsContext, req: PayloadRequest): Promise<
   const known = (req.context.payloadFormsSees ??= new Map()) as Map<unknown, Promise<boolean | Where | undefined>>
   const before = known.get(req.user)
   if (before) return before
-  const answer = Promise.resolve().then(() => rule({ req })).then((may) => (isRecord(may) ? may as Where : may === true), (error: unknown) => {
+  const answer = Promise.resolve().then(() => rule({ req })).then((may) => (isRecord(may) ? byOwner(may as Where) : may === true), (error: unknown) => {
     req.payload.logger.error({ msg: `[payload-forms] \`access.readRestricted\` failed, so nobody sees restricted answers: ${safeMessage(error)}` })
     return undefined
   })

@@ -203,7 +203,7 @@ describe.each([['Payload’s multi-tenant plugin', official], ['a rule of the si
     // A move that isn't published yet doesn't give the other team the responses.
     await site.payload.update({ collection: 'forms' as never, id: formB, draft: true, data: { tenant: a, _status: 'draft' } as never, overrideAccess: true })
     const taken = await patch(ann, { _status: 'published' })
-    expect([taken.status, taken.body.errors[0].message]).toEqual([403, expect.stringContaining('has access to it now')])
+    expect([taken.status, taken.body.errors[0].message]).toEqual([403, expect.stringContaining('has access to them now')])
     expect(await stored()).toBe(b)
     expect(await list('form-responses', ann)).toHaveLength(1)
     await site.payload.update({ collection: 'forms' as never, id: formB, data: { tenant: b, _status: 'published' } as never, overrideAccess: true })
@@ -385,16 +385,23 @@ describe('what a rule on forms means for what belongs to them', () => {
     mine = { tenant: { in: [1, 2] } }
     expect(await change(id, { _status: 'published' })).toBe(200)
     expect(await change(id, { tenant: 1, _status: 'published' })).toBe(200)
-    // The rule is asked about the live form as it is, and about the draft as it is.
+    // Someone who may see every live form still doesn't get the responses of A.
     mine = { or: [{ _status: { equals: 'published' } }, { tenant: { equals: 2 } } as Where] }
     await prepare(2)
-    expect(await change(id, { _status: 'published' })).toBe(200)
+    expect(await change(id, { _status: 'published' })).toBe(403)
     await site.payload.update({ collection: 'forms' as never, id, data: { tenant: 1, _status: 'published' } as never, overrideAccess: true })
     // Everyone may open drafts. A live form that has one is still not theirs.
     mine = { or: [{ tenant: { equals: 2 } } as Where, { _status: { equals: 'draft' } }] }
     await site.payload.update({ collection: 'forms' as never, id, draft: true, data: { title: 'Pending', _status: 'draft' } as never, overrideAccess: true })
     for (const query of ['', '&draft=true']) expect(await change(id, { tenant: 2, _status: query ? 'draft' : 'published' }, query)).toBe(403)
-    expect((await site.request('GET', '/form-responses', undefined, { as: site.tokens.editor })).body.docs).toEqual([])
+    const seen = async () => (await site.request('GET', '/form-responses', undefined, { as: site.tokens.editor })).body.docs
+    expect(await seen()).toEqual([])
+    // Not by taking it offline either, which they may.
+    expect(await change(id, { _status: 'draft' })).toBe(200)
+    expect(await seen()).toEqual([])
+    expect(await change(id, { tenant: 2, _status: 'published' })).toBe(403)
+    mine = { and: [{ or: [{ _status: { equals: 'draft' } }, { tenant: { equals: 1 } } as Where] }] }
+    expect(await seen()).toHaveLength(1)
     mine = { tenant: { not_equals: 1 } }
     for (const tenant of ['1', '01', ' 1', '1.0', '1e0', true, [2, 1], [1], { id: 1 }, 1]) expect(await change(own.id, { tenant, _status: 'draft' }, '&draft=true'), JSON.stringify(tenant)).toBeGreaterThanOrEqual(400)
     mine = { tenant__name: { equals: 'Two' } } as Where
@@ -415,12 +422,12 @@ describe('what a rule on forms means for what belongs to them', () => {
     }
   })
 
-  it.each([['offices.region', 'array'], ['parts.region', 'blocks']])('nor one inside a list: %s', async (path) => {
+  it.each([['offices.region', 'array'], ['parts.region', 'blocks'], ['shared.region', 'blocks used in several places']])('nor one inside a list: %s', async (path) => {
     const region = { name: 'region', type: 'text' as const, localized: true }
     const site = await createSite({
       access: { readRestricted: () => ({ [path]: { equals: 'North' } }) },
-      overrides: { forms: (collection) => ({ ...collection, fields: [...collection.fields, { name: 'offices', type: 'array', fields: [region] }, { name: 'parts', type: 'blocks', blocks: [{ slug: 'part', fields: [region] }] }] }) },
-    }, { plugins: [(config) => ({ ...config, localization: { locales: ['en', 'de'], defaultLocale: 'en' } })] })
+      overrides: { forms: (collection) => ({ ...collection, fields: [...collection.fields, { name: 'offices', type: 'array', fields: [region] }, { name: 'parts', type: 'blocks', blocks: [{ slug: 'part', fields: [region] }] }, { name: 'shared', type: 'blocks', blockReferences: ['office' as never], blocks: [] }] }) },
+    }, { plugins: [(config) => ({ ...config, blocks: [{ slug: 'office', fields: [region] }], localization: { locales: ['en', 'de'], defaultLocale: 'en' } })] })
     const { status, body } = await site.request('POST', '/forms', { title: 'New', definition: relabeled('Email') }, { as: site.tokens.editor })
     expect([status, body.errors?.[0].message]).toEqual([400, expect.stringContaining('each language')])
   })

@@ -1,4 +1,4 @@
-import type { Access, FlattenedField, PayloadRequest, SanitizedCollectionConfig, Where } from 'payload'
+import type { Access, FlattenedBlock, FlattenedField, Payload, PayloadRequest, SanitizedCollectionConfig, Where } from 'payload'
 import { isRecord } from '../core/util.js'
 import type { FormsContext } from './options.js'
 
@@ -8,6 +8,13 @@ export const isAdminUser: Access = ({ req }) => Boolean(req.user) && req.user?.c
 /** Puts a condition on something else than it was written for. Everything it says is kept, at any depth. */
 const rewrite = (where: Where, rename: (key: string) => string): Where => Object.fromEntries(Object.entries(where).map(([key, value]) =>
   (/^(and|or)$/i.test(key) && Array.isArray(value) ? [key, value.map((part) => rewrite(part, rename))] : [rename(key), value]))) as Where
+/**
+ * The same condition, where being a draft counts for nothing. Whoever may open
+ * drafts may work on a form, but that says nothing about who gets what visitors
+ * sent. It also changes all the time: anyone who may edit a form can unpublish it.
+ */
+export const byOwner = (where: Where): Where => ({ and: Object.entries(where).map(([key, value]) =>
+  (key === '_status' ? { id: { in: [] } } : { [key]: /^(and|or)$/i.test(key) && Array.isArray(value) ? value.map(byOwner) : value }) as Where) })
 /** Turns a condition on forms into one on what belongs to them. */
 export const ofForm = (where: Where): Where => rewrite(where, (key) => `form.${key}`)
 
@@ -36,7 +43,7 @@ const like = ({ options, slugs }: FormsContext, operation: 'read' | 'update' | '
   }
   return wheres.length > 1 ? { and: wheres } : wheres[0] ?? true
 }
-export const likeForm = (context: FormsContext, operation: 'read' | 'update' | 'delete'): Access => like(context, operation, ofForm)
+export const likeForm = (context: FormsContext, operation: 'read' | 'update' | 'delete'): Access => like(context, operation, (where) => ofForm(byOwner(where)))
 /** The history of a form, for those who may read the form. */
 export const readHistory = (context: FormsContext): Access => like(context, 'read', ofVersion)
 
@@ -71,13 +78,13 @@ export function locate(doc: unknown, path: string, fields: readonly FlattenedFie
   return { value, field, rest: parts.join('.') }
 }
 /** Whether a path leads through something that has a value per language. */
-export function isLocalized(path: string, fields: readonly FlattenedField[]): boolean {
+export function isLocalized({ blocks }: Payload, path: string, fields: readonly FlattenedField[]): boolean {
   let inside: readonly FlattenedField[] = fields
   for (const part of path.split('.')) {
     const found = inside.filter(({ name }) => name === part)
     if (found.some((field) => 'localized' in field && field.localized)) return true
     // Blocks can each have a field of that name.
-    inside = found.flatMap((field) => (field.type === 'blocks' ? field.blocks.flatMap((block) => block.flattenedFields) : 'flattenedFields' in field ? field.flattenedFields : []))
+    inside = found.flatMap((field) => (field.type === 'blocks' ? (field.blockReferences ?? field.blocks).flatMap((block) => (typeof block === 'string' ? blocks[block as never] as unknown as FlattenedBlock : block).flattenedFields) : 'flattenedFields' in field ? field.flattenedFields : []))
   }
   return false
 }

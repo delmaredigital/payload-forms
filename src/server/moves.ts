@@ -1,6 +1,6 @@
 import { APIError, type CollectionBeforeChangeHook, type CollectionBeforeOperationHook, type CollectionSlug, type FlattenedField, type PayloadRequest, type Where } from 'payload'
 import { stableStringify } from '../core/util.js'
-import { fieldsIn, formMatches, isAdminUser, isLocalized, locate, pathOf, valueAt } from './access.js'
+import { byOwner, fieldsIn, formMatches, isAdminUser, isLocalized, locate, pathOf, valueAt } from './access.js'
 import type { FormsContext } from './options.js'
 
 /** Whether someone would notice where the form belongs: it has responses, or files on their way to one. */
@@ -17,7 +17,7 @@ export const storedForm = async ({ slugs }: FormsContext, req: PayloadRequest, i
 
 /** A form could belong to someone in one language and to someone else in another, and a change says nothing about the rest. */
 export function refuseLocalized(req: PayloadRequest, paths: readonly string[], fields: readonly FlattenedField[]) {
-  const localized = req.payload.config.localization && paths.find((path) => isLocalized(path, fields))
+  const localized = req.payload.config.localization && paths.find((path) => isLocalized(req.payload, path, fields))
   if (localized) throw new APIError(`“${localized}” decides who may do what with this form, so it can’t have a value for each language. Ask your developer.`, 400, null, true)
 }
 
@@ -63,18 +63,23 @@ export const keepInReach = (context: FormsContext): CollectionBeforeChangeHook =
   const queries = [manage, allowed].filter((query) => typeof query === 'object')
   if (!queries.length) return data
   const where: Where = { and: queries }
-  // Whether it is a draft isn't about where it belongs. Those who may only edit drafts can still work on a published form.
+  // Whether it is a draft isn't about where it belongs.
   const paths = fieldsIn(where).filter((path) => path !== '_status')
   refuseLocalized(req, paths, flattenedFields)
   const stored = await storedForm(context, req, id)
-  const change = { context, req, id, data: result, before: originalDoc, stored, fields: flattenedFields }
-  // All of it is about the stored form. That there is a draft too says nothing about who has the responses.
-  if (changedIn(paths, data, stored, flattenedFields).length && await hasResponses(context, req, id) && !(await meets({ ...change, data: stored, before: stored }, where))) {
-    throw new APIError('This form has responses, so only someone who has access to it now can move it.', 403, null, true)
-  }
   // Also what the latest draft says already: publishing is what makes it count.
   const changed = [...new Set([originalDoc, stored].flatMap((before) => changedIn(paths, data, before, flattenedFields)))]
-  if (!changed.length || await meets(change, where)) return data
+  if (!changed.length) return data
+  const change = { context, req, id, data: result, before: originalDoc, stored, fields: flattenedFields }
+  if (!(await hasResponses(context, req, id))) {
+    if (await meets(change, where)) return data
+  } else {
+    // Those who move responses have to be allowed to see them, here and there.
+    if (!(await meets({ ...change, data: stored, before: stored }, byOwner(where)))) {
+      throw new APIError('This form has responses, so only someone who has access to them now can move it.', 403, null, true)
+    }
+    if (await meets(change, byOwner(where))) return data
+  }
   throw new APIError(`You can’t set ${changed.map((path) => `“${path}”`).join(', ')} to this, because the form would no longer be yours to edit.`, 403, null, true)
 }
 
