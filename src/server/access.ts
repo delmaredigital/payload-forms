@@ -44,10 +44,19 @@ const like = ({ options, slugs }: FormsContext, operation: 'read' | 'update' | '
   return wheres.length > 1 ? { and: wheres } : wheres[0] ?? true
 }
 export const likeForm = (context: FormsContext, operation: 'read' | 'update' | 'delete'): Access => like(context, operation, (where) => ofForm(byOwner(where)))
-/** Whether someone may delete the responses of this form. */
-export async function mayDeleteResponses(context: FormsContext, req: PayloadRequest, id: number | string): Promise<boolean> {
-  const allowed = await like(context, 'delete', byOwner)({ req })
-  return typeof allowed === 'object' ? formMatches(context, req, id, allowed) : allowed
+/** Whether someone may delete all responses of this form. It asks the responses, because a site can have its own rule for them. */
+export async function mayDeleteResponses({ slugs }: FormsContext, req: PayloadRequest, id: number | string): Promise<boolean> {
+  const allowed = await req.payload.collections[slugs.responses]!.config.access.delete({ req })
+  if (allowed === true) return true
+  const { docs } = await req.payload.find({ collection: slugs.responses, where: { form: { equals: id } }, depth: 0, pagination: false, select: {}, req, overrideAccess: true })
+  if (!allowed) return !docs.length
+  // Asked about exactly these, because a new one can come in at any moment.
+  for (let from = 0; from < docs.length; from += 500) {
+    const ids = docs.slice(from, from + 500).map((doc) => (doc as { id: number | string }).id)
+    const { totalDocs } = await req.payload.count({ collection: slugs.responses, where: { and: [{ id: { in: ids } }, allowed] }, req, overrideAccess: true })
+    if (totalDocs !== ids.length) return false
+  }
+  return true
 }
 /** The history of a form, for those who may read the form. */
 export const readHistory = (context: FormsContext): Access => like(context, 'read', ofVersion)

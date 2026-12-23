@@ -282,7 +282,7 @@ describe('who may do what', () => {
     const as = site.tokens.editor
     const refused = await site.request('DELETE', `/forms/${id}`, undefined, { as })
     expect(refused.status).toBe(409)
-    expect(JSON.stringify(refused.body)).toContain('1 response')
+    expect(JSON.stringify(refused.body)).toContain('This form has responses')
     await site.request('DELETE', `/form-responses/${(await all('form-responses', id)).docs[0].id}`, undefined, { as })
     expect((await site.request('DELETE', `/forms/${id}`, undefined, { as })).status).toBe(200)
     expect((await all('form-versions', id)).docs).toEqual([])

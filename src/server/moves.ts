@@ -96,7 +96,7 @@ export const keepResponses = (context: FormsContext): CollectionBeforeChangeHook
   const days = (data.keepDays === undefined ? originalDoc.keepDays : data.keepDays) as number | null | undefined
   if (!days) return data
   const live = (await latestVersion(context, req.payload, id, req))?.keepDays
-  if ((live && days >= live) || !(await hasResponses(context, req, id)) || await mayDeleteResponses(context, req, id)) return data
+  if ((live && days >= live) || await mayDeleteResponses(context, req, id)) return data
   throw new APIError(`Deleting responses after ${days} ${days === 1 ? 'day' : 'days'} takes someone who may delete them.`, 403, null, true)
 }
 

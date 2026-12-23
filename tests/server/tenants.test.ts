@@ -420,8 +420,9 @@ describe('what a rule on forms means for what belongs to them', () => {
 
   it('only someone who may delete responses can have them deleted after some days', async () => {
     let remove = false
+    let own: (() => Where) | undefined
     const site = await createSite({
-      overrides: { forms: (collection) => ({ ...collection, access: { ...collection.access, delete: () => remove } }) },
+      overrides: { responses: (collection) => ({ ...collection, access: { ...collection.access, delete: (args) => own?.() ?? collection.access!.delete!(args) } }), forms: (collection) => ({ ...collection, access: { ...collection.access, delete: () => remove } }) },
     })
     const { id } = await site.createForm({ keepDays: 30 })
     const change = async (data: object, query = '') => (await site.request('PATCH', `/forms/${id}?depth=0${query}`, data, { as: site.tokens.editor })).status
@@ -439,6 +440,12 @@ describe('what a rule on forms means for what belongs to them', () => {
     expect(await change({ keepDays: 40, _status: 'published' })).toBe(200)
     expect(await change({ keepDays: null, _status: 'published' })).toBe(200)
     expect(await change({ keepDays: 40, _status: 'published' })).toBe(403)
+    // A site can have another rule for the responses themselves.
+    own = () => ({ 'form.title': { equals: 'New' } })
+    expect(await change({ keepDays: 40, _status: 'published' })).toBe(200)
+    own = () => ({ note: { equals: 'Handled' } })
+    expect(await change({ keepDays: 1, _status: 'published' })).toBe(403)
+    own = undefined
     remove = true
     expect(await change({ keepDays: 1, _status: 'published' })).toBe(200)
   })
