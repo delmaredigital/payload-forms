@@ -97,6 +97,9 @@ export const placeholdersIn = (text: unknown): string[] => allPlaceholders(text)
 /** Whether an email says something about the payment. */
 export const mentionsPayment = ({ subject, message }: Pick<EmailFollowUp, 'subject' | 'message'>): boolean => [subject, message].some((text) => allPlaceholders(text).some((id) => id === PAYMENT_LINK || id === PAYMENT_AMOUNT))
 
+/** Whether an email has the address where someone pays. */
+export const linksToPayment = (followUps: unknown): boolean => Array.isArray(followUps) && followUps.some((followUp) => isRecord(followUp) && allPlaceholders(followUp.message).includes(PAYMENT_LINK))
+
 /** The questions an email needs the answers to, in the language it is sent in. */
 export const answersIn = ({ to, replyTo, ...email }: EmailFollowUp, locale?: string): 'all' | Set<string> => {
   const [subject, message] = [resolveText(email.subject, locale), resolveText(email.message, locale)]
@@ -241,7 +244,7 @@ export interface EmailContent { subject: string; text: string; html: string }
  *
  * `payment` has the amount as people read it, and the address where they pay or see how it stands.
  */
-export function writeEmail(followUp: EmailFollowUp, answered: readonly AnsweredQuestion[], { locale, toVisitor, payment }: { locale?: string; toVisitor?: boolean; payment?: { amount: string; link: string } } = {}): EmailContent {
+export function writeEmail(followUp: EmailFollowUp, answered: readonly AnsweredQuestion[], { locale, toVisitor, payment }: { locale?: string; toVisitor?: boolean; payment?: { amount: string; link?: string } } = {}): EmailContent {
   const recipient = 'question' in followUp.to ? followUp.to.question : undefined
   const safe = ({ id, type, text, restricted }: AnsweredQuestion) => {
     // Emails get forwarded, and nobody can take them back.
@@ -255,8 +258,10 @@ export function writeEmail(followUp: EmailFollowUp, answered: readonly AnsweredQ
   if (payment) byId.set(PAYMENT_AMOUNT, payment.amount)
   const fill = (text: string, all: string, wrap: (value: string) => string) => text.replace(PLACEHOLDER, (_, id: string) => (id === 'answers' ? all : wrap(byId.get(id) ?? '')))
   // Our own address, so it may become a link. What would end the link or read as formatting is written the other way.
-  const address = payment?.link.replace(/[()*[\]]/g, (char) => `%${char.charCodeAt(0).toString(16).toUpperCase()}`)
+  const address = payment?.link?.replace(/[()*[\]]/g, (char) => `%${char.charCodeAt(0).toString(16).toUpperCase()}`)
   const withLink = (linked: boolean) => resolveText(followUp.message, locale)
+    // For someone with nothing to pay, only its words stay.
+    .replace(address ? /$^/ : /\[([^\]\n]*)\]\(\{\{\s*_payment\s*\}\}\)/g, '$1')
     .replace(/(\]\()?\{\{\s*_payment\s*\}\}/g, (_, inside: string | undefined) => (!address ? inside ?? '' : inside ? `](${address}` : linked ? `[${address}](${address})` : address))
   const message = withLink(true)
   const asLine = (value: string) => value.replace(/\s+/g, ' ').trim()

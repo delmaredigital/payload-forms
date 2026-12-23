@@ -1,5 +1,5 @@
 import { commitTransaction, headersWithCors, initTransaction, killTransaction, type Endpoint, type Payload, type PayloadRequest, type Where } from 'payload'
-import { checkAnswers, checkFile, checksOf, evaluateForm, extensionData, fileType, FORM_POOL, getSteps, misfits, missingTypes, outdated, placeLimits, readAnswers, readStages, paymentDue, PAYMENT_STATES, ruleHolds, sayStage, validateDefinition, validateFollowUps, type AnswerError, type Evaluation, type FileSettings, type FormDefinition } from '../core/index.js'
+import { checkAnswers, checkFile, checksOf, evaluateForm, extensionData, fileType, FORM_POOL, getSteps, misfits, missingTypes, outdated, placeLimits, readAnswers, readStages, paymentDue, PAYMENT_STATES, priceBasis, ruleHolds, sayStage, validateDefinition, validateFollowUps, type AnswerError, type Evaluation, type FileSettings, type FormDefinition } from '../core/index.js'
 import { isRecord, own } from '../core/util.js'
 import { findLive, followUpsOf, forVisitors, latestVersion, toId, toIdOf, type FormLookup, type VersionDoc } from './live.js'
 import type { FormsContext, SaveArgs, VerifyArgs } from './options.js'
@@ -164,6 +164,8 @@ export function createEndpoints(context: FormsContext): Endpoint[] {
 
       const version = await usableVersion(req, form.id, latest, body.version as number)
       if (!version) return refuse(req, 'formChanged')
+      // The browser says which version it shows. Nobody may pay an older price that way, or none.
+      if (version !== latest && priceBasis(version.definition) !== priceBasis(latest.definition)) return refuse(req, 'formChanged')
 
       const { seen, errors: wrong } = evaluate(version, body.answers)
       if (Object.keys(wrong).length) return refuse(req, 'invalidAnswers', wrong)
@@ -178,7 +180,7 @@ export function createEndpoints(context: FormsContext): Endpoint[] {
       const page = due && await returnPage(context, req, body.page, form, version.definition)
       // The log says why.
       if (due && ('error' in due || !page || typeof account !== 'object')) return refuse(req, 'unavailable')
-      const payment = due && 'amount' in due ? startPayment(due, account as Exclude<typeof account, string | undefined>, page!, version.definition) : undefined
+      const payment = due && 'amount' in due ? startPayment(due, account as Exclude<typeof account, string | undefined>, page!, latest.definition) : undefined
 
       // Last, because most services accept a token only once.
       const refused = await check({ req, form, answers, token: typeof body.token === 'string' ? body.token : undefined, sending: 'response' }, latest.extensions)
@@ -505,8 +507,9 @@ export function createEndpoints(context: FormsContext): Endpoint[] {
       const body = await readBytes(req, 1_000_000)
       if (body === 'tooLarge') return refused()
       try {
-        const connection = await options.payments!.open(account, payload)
-        if (typeof connection === 'string') {
+        // Looking up keys can fail in other ways for an account that isn't there. That must not show either.
+        const connection = await options.payments!.open(account, payload).catch((error: unknown) => { payload.logger.error({ msg: `[payload-forms] could not look up the keys for a payment webhook: ${safeMessage(error)}` }); return undefined })
+        if (typeof connection !== 'object') {
           payload.logger.error({ msg: `[payload-forms] a payment webhook came in for an account without usable keys` })
           return refused()
         }
@@ -652,8 +655,9 @@ export function createResponseEndpoints(context: FormsContext): Endpoint[] {
       const body = await readJson(req, 10_000)
       try {
         if (isRecord(body) && body.link === true) {
-          const link = await payingLink(context, payload, id)
-          return link ? reply(req, { ok: true, link }, 200) : reply(req, { ok: false }, 404)
+          const found = await payingLink(context, payload, id)
+          if (found === 'nowhere') return reply(req, { ok: false, errors: [{ message: 'This site doesn’t say where its forms are, so there is no link to pay. Ask your developer to set `formURL` and `serverURL`.' }] }, 409)
+          return found ? reply(req, { ok: true, link: found.link }, 200) : reply(req, { ok: false }, 404)
         }
         const settled = await settlePayment(context, payload, id)
         for (const one of settled?.ready ?? []) await deliver(context, payload, one)

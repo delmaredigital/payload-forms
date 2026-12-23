@@ -39,6 +39,8 @@ export const stripeEvents = [
   'refund.created', 'refund.updated', 'refund.failed', 'charge.dispute.created', 'charge.dispute.updated', 'charge.dispute.closed',
 ] as const
 
+/** Of an account. Fits numbers, ObjectIDs and UUIDs. */
+const NAME = /^[\w-]{1,64}$/
 const RESPONSE = 'payload_forms_response'
 const FORM = 'payload_forms_form'
 const LOCALES = new Set(['bg', 'cs', 'da', 'de', 'el', 'en', 'en-GB', 'es', 'es-419', 'et', 'fi', 'fil', 'fr', 'fr-CA', 'hr', 'hu', 'id', 'it', 'ja', 'ko', 'lt', 'lv', 'ms', 'mt', 'nb', 'nl', 'pl', 'pt', 'pt-BR', 'ro', 'ru', 'sk', 'sl', 'sv', 'th', 'tr', 'vi', 'zh', 'zh-HK', 'zh-TW'])
@@ -170,10 +172,12 @@ export function stripePayments(options: StripePaymentsOptions): PaymentProvider 
       if (!account) return 'default'
       const name = await account(args)
       if (name === undefined || name === null || name === '') return
-      if (!/^[\w-]{1,64}$/.test(String(name))) throw new PlainError('`account` of `stripePayments` gave a name with other characters than letters, digits, "-" and "_".')
+      if (!NAME.test(String(name))) throw new PlainError('`account` of `stripePayments` gave a name with other characters than letters, digits, "-" and "_".')
       return String(name)
     },
     open: async (name, payload): Promise<PaymentAccount | AccountProblem> => {
+      // It can come from the address of a webhook, so anyone can write anything there.
+      if (!NAME.test(name)) return 'missing'
       const { secretKey, webhookSecret } = (keys ? await keys(name, { payload }) : name === 'default' ? options : undefined) ?? {}
       const mode = /^(?:sk|rk)_(test|live)_./.exec(secretKey ?? '')?.[1]
       if (!secretKey || !webhookSecret?.startsWith('whsec_') || !mode) return 'missing'

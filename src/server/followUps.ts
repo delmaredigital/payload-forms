@@ -177,7 +177,7 @@ async function run(context: FormsContext, payload: Payload, { id, form: formId, 
     const to = 'question' in followUp.to ? own(answers, followUp.to.question) : followUp.to.addresses
     if (typeof to !== 'string' && !Array.isArray(to)) throw new PlainError('There is no address to send this to.')
     const replyTo = followUp.replyTo && !restricted.includes(followUp.replyTo) && own(answers, followUp.replyTo)
-    const content = writeEmail(followUp, hideAnswers(version.definition, questions, restricted, locale), { locale: emailLocale, toVisitor, payment: paymentInWords(payload, response, emailLocale) })
+    const content = writeEmail(followUp, hideAnswers(version.definition, questions, restricted, locale), { locale: emailLocale, toVisitor, payment: paymentInWords(context, payload, response, emailLocale) })
     const { from: sender } = options.followUps ?? {}
     const from = typeof sender === 'function' ? await sender({ payload, form: info }) : sender
     await payload.sendEmail({ to, ...content, ...(typeof replyTo === 'string' && { replyTo }), ...(from && { from }) })

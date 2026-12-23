@@ -1,5 +1,5 @@
 import { APIError, type Access, type CollectionAfterDeleteHook, type CollectionBeforeChangeHook, type CollectionBeforeDeleteHook, type CollectionConfig, type CollectionSlug, type Payload, type PayloadRequest, type Where } from 'payload'
-import { checkExtensions, checkStages, outdated, readStages, validateDefinition, validateFollowUps, VERSIONS, type FormDefinition } from '../core/index.js'
+import { checkExtensions, checkStages, linksToPayment, outdated, readStages, validateDefinition, validateFollowUps, VERSIONS, type FormDefinition } from '../core/index.js'
 import { isRecord, stableStringify } from '../core/util.js'
 import { countsCollection, deleteCounts } from './counts.js'
 import { encryptionHooks } from './encrypt.js'
@@ -15,7 +15,7 @@ import { keepInReach, keepResponses, noteRestore, refuseShorter } from './moves.
 import { claim, lockCollection, release } from './locks.js'
 import { clearDeletion, finishDeletions, noteDeletion } from './deletions.js'
 import { inTransaction, isConflict } from './mongo.js'
-import { keepWhilePaying, paymentFields, readyFor, sayNotReady } from './payments.js'
+import { formPage, keepWhilePaying, paymentFields, readyFor, sayNotReady } from './payments.js'
 import { deleteRegister, givePlacesBack, placesCollection } from './places.js'
 import { safeMessage } from './log.js'
 import { ACCEPTED, lookAgain } from './responses.js'
@@ -95,11 +95,12 @@ export function createCollections(context: FormsContext): CollectionConfig[] {
       {
         // Not part of the definition, because visitors can read that.
         name: 'followUps', label: label('Follow Ups'), type: 'json', admin: { hidden: builder !== false },
-        validate: (value: unknown, { siblingData }: { siblingData: Partial<Record<string, unknown>> }) => {
+        validate: (value: unknown, { siblingData, req }: { siblingData: Partial<Record<string, unknown>>; req: PayloadRequest }) => {
           const { definition } = siblingData
           // The form's own problems come first. They can make a follow-up look broken.
           if (validateDefinition(definition, types).length) return true
-          return validateFollowUps(value, definition as FormDefinition, types, actions.filter(({ hidden }) => !hidden)).slice(0, 5).map(({ message }) => message).join(' ') || true
+          return validateFollowUps(value, definition as FormDefinition, types, actions.filter(({ hidden }) => !hidden)).slice(0, 5).map(({ message }) => message).join(' ')
+            || (linksToPayment(value) && !formPage(context, req.payload, 'id') ? 'An email of this form has a link to pay, but this site doesn’t say where its forms are. Ask your developer to set `formURL` and `serverURL`.' : true)
         },
       },
       {

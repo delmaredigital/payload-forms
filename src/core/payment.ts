@@ -1,6 +1,6 @@
-import { CALCULATION, round } from './calculation.js'
+import { CALCULATION, round, sourcesOf } from './calculation.js'
 import type { AnswerError, Answers, FormDefinition, LocalizedText, QuestionType } from './types.js'
-import { isRecord, localeTag, own } from './util.js'
+import { isRecord, localeTag, own, stableStringify } from './util.js'
 
 /*
  * What someone pays when they send a form. Everything here only works out the
@@ -89,6 +89,25 @@ export function paymentDue({ payment }: Pick<FormDefinition, 'payment'>, answers
   if (amount < min) return refuse('amountTooSmall', min)
   if (amount > max) return refuse('amountTooLarge', max)
   return { amount, currency: payment.currency }
+}
+
+/**
+ * Everything that decides what someone pays, also what shows or hides the questions it comes from. Two versions
+ * of a form with the same one ask the same price for the same answers.
+ */
+export function priceBasis({ payment, pages }: Pick<FormDefinition, 'payment' | 'pages'>): string {
+  if (!payment) return ''
+  const places = new Map(pages.flatMap((page) => page.questions.map((question) => [question.id, { question, page: page.showWhen }] as const)))
+  const found: Record<string, unknown> = {}
+  const visit = (id: string | undefined) => {
+    if (id === undefined || Object.hasOwn(found, id)) return
+    const place = places.get(id)
+    found[id] = place ?? null
+    if (place) [...sourcesOf(place.question), ...[place.question.showWhen, place.page].flatMap((rule) => rule?.conditions.map(({ question }) => question) ?? [])].forEach(visit)
+  }
+  visit(payment.amountFrom)
+  visit(payment.times)
+  return stableStringify({ payment, found })
 }
 
 interface Source { type: QuestionType; settings: Record<string, unknown>; restricted: boolean; hidden: boolean }

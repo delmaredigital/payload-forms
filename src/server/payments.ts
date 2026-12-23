@@ -91,25 +91,29 @@ export const PAYMENT_LABELS: Record<PaymentState, string> = {
   unpaid: 'Not paid', processing: 'On its way', paid: 'Paid', failed: 'Payment failed', partlyRefunded: 'Partly refunded', refunded: 'Refunded', disputed: 'Disputed', disputeLost: 'Dispute lost',
 }
 
+type NotReady = 'none' | 'address' | AccountProblem
 /** Whether a form can take money right now, and why not. */
-export async function readyFor({ options }: FormsContext, payload: Payload, form: FormInfo): Promise<{ account: string; connection: PaymentAccount } | 'none' | AccountProblem> {
+export async function readyFor({ options }: FormsContext, payload: Payload, form: FormInfo): Promise<{ account: string; connection: PaymentAccount } | NotReady> {
   const provider = options.payments
   if (!provider) return 'none'
   try {
     const account = await provider.accountOf({ payload, form })
     if (account === undefined) return 'missing'
     const connection = await provider.open(account, payload)
-    return typeof connection === 'string' ? connection : { account, connection }
+    if (typeof connection === 'string') return connection
+    // Otherwise nobody could come back after paying.
+    return MAY_BE_LOCAL() || (await originsOf(options, payload, form)).size ? { account, connection } : 'address'
   } catch (error) {
     payload.logger.error({ msg: `[payload-forms] could not find out which payment account form ${form.id} uses: ${safeMessage(error)}` })
     return 'missing'
   }
 }
 /** For whoever publishes the form. */
-export const sayNotReady = (problem: 'none' | AccountProblem): string => ({
+export const sayNotReady = (problem: NotReady): string => ({
   none: 'This site can’t take payments yet. Ask your developer to set them up, or remove the payment under Settings.',
   missing: 'Stripe isn’t connected for this form yet. Ask your developer to add its keys, or remove the payment under Settings.',
   live: 'This site has a key for real payments, but only test payments are switched on. Ask your developer.',
+  address: 'This site doesn’t say what its own address is, so nobody could come back after paying. Ask your developer to set `serverURL`, or `origins` of `stripePayments`.',
 }[problem])
 
 /* Addresses */
@@ -133,27 +137,37 @@ function backTo(page: string, token: string, paid = false): string {
 }
 
 const originOf = (value: unknown) => (typeof value === 'string' && URL.canParse(value) ? new URL(value).origin : undefined)
+/** Developers often don't say where the site is while it runs on their own computer. */
+const MAY_BE_LOCAL = () => process.env.NODE_ENV !== 'production'
+const LOCAL = /^(localhost|127\.0\.0\.1|\[::1\])$/
+/** Where this site is, by its own settings. Never from the request: whoever asks can write any host there. */
+async function originsOf(options: FormsContext['options'], payload: Payload, form: FormInfo): Promise<Set<string>> {
+  const { serverURL, csrf, cors } = payload.config
+  const listed = [serverURL, ...(csrf ?? []), ...(Array.isArray(cors) ? cors : typeof cors === 'object' && Array.isArray(cors?.origins) ? cors.origins : []), ...(await options.payments?.originsOf({ payload, form }) ?? [])]
+  return new Set(listed.map(originOf).filter((origin) => origin !== undefined))
+}
+/** The page of a form, by the site's settings. The only address that goes into emails and to the team. */
+export function formPage({ options }: FormsContext, payload: Payload, form: Id): string | undefined {
+  const [url, base] = [options.formURL?.replace(':id', String(form)), payload.config.serverURL || undefined]
+  return url && URL.canParse(url, base) ? new URL(url, base).href : undefined
+}
 /**
  * Where a visitor comes back to: the page they say they are on, if it is one of
  * this site's. Otherwise someone could send people through a real payment to a
  * page of their own. What the link answers is taken off, so that no answer
  * reaches the payment service that way.
  */
-export async function returnPage({ options }: FormsContext, req: PayloadRequest, page: unknown, info: FormInfo, definition: FormDefinition): Promise<string | undefined> {
+export async function returnPage(context: FormsContext, req: PayloadRequest, page: unknown, info: FormInfo, definition: FormDefinition): Promise<string | undefined> {
   const form = info.id
-  const { serverURL, csrf, cors } = req.payload.config
-  // Whoever asks can write any host there, so it only counts when the site doesn't say where it is.
-  const host = serverURL ? undefined : req.headers.get('host') ?? (req.url && URL.canParse(req.url) ? new URL(req.url).host : undefined)
-  const known = new Set([serverURL, ...(csrf ?? []), ...(Array.isArray(cors) ? cors : typeof cors === 'object' && Array.isArray(cors?.origins) ? cors.origins : []), ...(await options.payments?.originsOf({ payload: req.payload, form: info }) ?? [])].map(originOf))
   const url = typeof page === 'string' && page.length <= 2_000 && URL.canParse(page) ? new URL(page) : undefined
-  if (url && /^https?:$/.test(url.protocol) && (known.has(url.origin) || (host && url.host === host))) {
+  if (url && /^https?:$/.test(url.protocol) && ((MAY_BE_LOCAL() && LOCAL.test(url.hostname)) || (await originsOf(context.options, req.payload, info)).has(url.origin))) {
     url.hash = ''
     url.username = url.password = ''
     for (const name of [...Object.keys(givenIn(definition, url.search)), RETURN]) for (const key of [...url.searchParams.keys()]) if (key.toLowerCase() === name.toLowerCase()) url.searchParams.delete(key)
     return url.href
   }
   // Someone who sends the form without our page, such as an app.
-  const fallback = options.formURL && URL.canParse(options.formURL, serverURL || undefined) ? new URL(options.formURL.replace(':id', String(form)), serverURL || undefined).href : undefined
+  const fallback = formPage(context, req.payload, form)
   if (page === undefined && fallback) return fallback
   req.payload.logger.error({ msg: `[payload-forms] form ${form} can’t take a payment from ${url ? `a page on ${url.origin}` : 'a page without an address'}, because that isn’t known as part of this site. Set \`serverURL\`, or add it to \`origins\` of \`stripePayments\`.` })
 }
@@ -383,8 +397,9 @@ export async function pay(context: FormsContext, payload: Payload, id: Id, { may
     const attempt = doc.paymentAttempt
     if (attempt.over || !attempt.number) {
       if (!mayStart) return { ...status, closed: true }
-      const { definition } = await payload.findByID({ collection: context.slugs.versions, id: doc.version, depth: 0, overrideAccess: true }) as unknown as { definition: FormDefinition }
-      const until = untilOf(definition)
+      // How long a place can be kept is up to the form as it is now.
+      const latest = await latestVersion(context, payload, doc.form)
+      const until = untilOf(latest?.definition ?? { pages: [] })
       // Written down before anything is asked for. Who comes at the same moment goes on with this one.
       await change(context, payload, doc, { payment: 'unpaid', paymentAttempt: { number: attempt.number + 1, page: attempt.page, units: attempt.units, at: Date.now(), until }, paymentCheckAt: inTime(until + GRACE) })
       continue
@@ -434,15 +449,19 @@ async function deliverAll(context: FormsContext, payload: Payload, ready: readon
 }
 
 /** For emails: the amount as people read it, and where they pay or see how it stands. */
-export function paymentInWords(payload: Payload, doc: Pick<PaymentDoc, 'id' | 'form' | 'payment' | 'paymentAmount' | 'paymentCurrency' | 'paymentAttempt'>, locale?: string): { amount: string; link: string } | undefined {
+export function paymentInWords(context: FormsContext, payload: Payload, doc: Pick<PaymentDoc, 'id' | 'form' | 'payment' | 'paymentAmount' | 'paymentCurrency' | 'paymentAttempt'>, locale?: string): { amount: string; link?: string } | undefined {
   if (!doc.payment || !doc.paymentAttempt) return
-  return { amount: formatMoney(doc.paymentAmount ?? 0, doc.paymentCurrency ?? '', locale), link: backTo(doc.paymentAttempt.page, tokenOf(payload, doc)) }
+  // Not the page they sent it from: that is what a visitor says.
+  const page = formPage(context, payload, doc.form)
+  return { amount: formatMoney(doc.paymentAmount ?? 0, doc.paymentCurrency ?? '', locale), ...(page && { link: backTo(page, tokenOf(payload, doc)) }) }
 }
 
-/** Where someone pays for their response, for the team to pass on. */
-export async function payingLink(context: FormsContext, payload: Payload, id: Id): Promise<string | undefined> {
+/** Where someone pays for their response, for the team to pass on. `nowhere` when the site doesn't say where its forms are. */
+export async function payingLink(context: FormsContext, payload: Payload, id: Id): Promise<{ link: string } | 'nowhere' | undefined> {
   const doc = await read(context, payload, id)
-  return doc?.payment && doc.paymentAttempt ? backTo(doc.paymentAttempt.page, tokenOf(payload, doc)) : undefined
+  if (!doc?.payment || !doc.paymentAttempt) return
+  const page = formPage(context, payload, doc.form)
+  return page ? { link: backTo(page, tokenOf(payload, doc)) } : 'nowhere'
 }
 
 /** For actions. */
