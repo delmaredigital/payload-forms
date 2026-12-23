@@ -99,6 +99,7 @@ export const tenants = formsPlugin({
 export async function leave(id: number, data: unknown) {
   const where = { tenant: { equals: id } }
   await getLiveForm(payload, 1, { where })
+  await getLiveForm(payload, 1, { searchParams: Promise.resolve({ a: '1' }) })
   await getFormsInPage(payload, data, { where })
   await deleteForms(payload, { where })
 }

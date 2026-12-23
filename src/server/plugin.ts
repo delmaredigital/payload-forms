@@ -8,10 +8,10 @@ import { applyExtensions } from './extensions.js'
 import { deleteAbandonedFiles } from './files.js'
 import { deleteExpired, deliver, deliverDue } from './followUps.js'
 import { labelsOf } from './labels.js'
-import { findLive, forVisitors } from './live.js'
+import { findFor, forVisitors } from './live.js'
 import { release } from './locks.js'
 import { alone } from './mongo.js'
-import { settleOverdue } from './payments.js'
+import { RETURN, settleOverdue } from './payments.js'
 import { placesNow, tidyRegisters } from './places.js'
 import { settleStarted } from './responses.js'
 import { savesTogether } from './together.js'
@@ -88,18 +88,24 @@ export function contextOf(payload: Payload): FormsContext {
   return context
 }
 
+/** As Next.js gives them to a page. */
+type SearchParams = Readonly<Record<string, string | string[] | undefined>>
 /**
  * The live version of a published form, for a server component. Returns null
  * when the form does not exist, is not published or is closed. It does not run
  * `access.respond`: check that yourself if you use it.
  *
+ * Pass the `searchParams` of your page on forms that ask for money. Someone who
+ * comes back from paying then sees how that went, also when the form has closed
+ * since. What the address says is checked.
+ *
  * On a site for several tenants, say whose form it has to be, or a page of one
  * can show a form of another: `{ where: { tenant: { equals: tenant.id } } }`.
  */
-export async function getLiveForm(payload: Payload, id: number | string, { req, where }: { req?: PayloadRequest; where?: Where } = {}): Promise<LiveForm | null> {
+export async function getLiveForm(payload: Payload, id: number | string, { req, where, searchParams }: { req?: PayloadRequest; where?: Where; searchParams?: SearchParams | Promise<SearchParams> } = {}): Promise<LiveForm | null> {
   const context = contextOf(payload)
-  const live = await findLive(context, payload, id, req, where)
-  return live && !live.closed ? forVisitors(context, live, await placesNow(context, payload, live.form.id, live.latest)) : null
+  const { live, returned } = await findFor(context, payload, id, (await searchParams)?.[RETURN], req, where)
+  return live && (!live.closed || returned) ? forVisitors(context, live, await placesNow(context, payload, live.form.id, live.latest)) : null
 }
 
 /**

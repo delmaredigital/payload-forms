@@ -80,7 +80,8 @@ export function createCollections(context: FormsContext): CollectionConfig[] {
           if (!issues.length) {
             // Nobody could see the answers, and the editor would find out too late.
             if (!options.access?.readRestricted && restrictedIn(value as FormDefinition).length) return 'This site doesn’t say who may see restricted answers. Ask your developer to set `access.readRestricted`.'
-            if (!(value as FormDefinition).payment) return true
+            // Whoever closes a form must not be stopped because it can't take payments. Payload also checks when someone unpublishes.
+            if (!(value as FormDefinition).payment || data?._status === 'draft' || data?.acceptingResponses === false) return true
             const ready = await readyFor(context, req.payload, { id: id ?? '', title: String(data?.title ?? ''), doc: { ...data, ...(id !== undefined && { id }) } }, { fresh: true })
             return typeof ready === 'string' ? sayNotReady(ready) : true
           }

@@ -519,8 +519,14 @@ async function startOver(context: FormsContext, payload: Payload, doc: PaymentDo
   return change(context, payload, doc, { payment: 'unpaid', paymentAttempt: { number: number + 1, page, units, at: Date.now(), until }, paymentCheckAt: inTime(until + GRACE) })
 }
 
+export interface Startable {
+  /** Whether the form still takes responses. A page that is open can be used either way. */
+  mayStart: boolean
+  /** The site just can't take payments right now. Nobody gets a new page either, but what they were promised stays. */
+  paused?: boolean
+}
 /** Gives the address where someone pays for their response. Asked twice, also at the same moment, it is the same one. */
-export async function pay(context: FormsContext, payload: Payload, id: Id, { mayStart }: { /** Whether the form still takes responses. A page that is open can be used either way. */ mayStart: boolean }): Promise<PaymentStatus | undefined> {
+export async function pay(context: FormsContext, payload: Payload, id: Id, { mayStart, paused }: Startable): Promise<PaymentStatus | undefined> {
   const end = Date.now() + PATIENCE * 2
   let again = false
   for (let tries = 0; tries === 0 || Date.now() < end; tries++) {
@@ -534,6 +540,8 @@ export async function pay(context: FormsContext, payload: Payload, id: Id, { may
     const attempt = doc.paymentAttempt
     // If the deletion goes through, there is nothing left to pay for in a moment.
     if (Date.now() - (attempt.leaving ?? 0) < LEAVING) { await pause(tries); continue }
+    // They hear that they can try again later, like when the service can't be reached.
+    if (paused && (attempt.over || !attempt.session)) throw new Error('The site can’t take payments right now. It works again once that is put right.')
     if (attempt.over || !attempt.number) {
       if (!mayStart) return { ...status, closed: true }
       // Written down before anything is asked for. Who comes at the same moment goes on with this one.

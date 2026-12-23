@@ -126,7 +126,7 @@ async function sendFile(url: string, version: number, file: File, question: stri
   const result = (await response.json()) as { ok: boolean; file?: string; error?: string; problem?: AnswerError }
   return result.ok && result.file ? { file: result.file } : { error: result.problem ?? { code: FILE_ERRORS[result.error ?? ''] ?? 'fileFailed' } }
 }
-type Place = 'pay' | 'welcome' | 'closed' | 'full' | 'done' | 'waiting' | number
+type Place = 'pay' | 'returning' | 'welcome' | 'closed' | 'full' | 'done' | 'waiting' | number
 
 /** A published form, ready to fill in. */
 export function PayloadForm({ extensions, languages: own, ...props }: PayloadFormProps) {
@@ -212,7 +212,7 @@ function LiveForm(props: Omit<PayloadFormProps, 'extensions' | 'languages'>) {
   /** Newer than `values` while several changes arrive before the next render. */
   const newest = useRef<Answers>(values)
   const change = (next: Answers) => { newest.current = next; setValues(next) }
-  const [place, setPlace] = useState<Place>(form.closed ? 'closed' : isFull(form) ? 'full' : definition.welcome ? 'welcome' : 0)
+  const [place, setPlace] = useState<Place>(form.closed ? (isTest || send ? 'closed' : 'returning') : isFull(form) ? 'full' : definition.welcome ? 'welcome' : 0)
   const [errors, setErrors] = useState<Record<string, AnswerError>>({})
   const [notice, setNotice] = useState('')
   const [sending, setSending] = useState(false)
@@ -261,11 +261,12 @@ function LiveForm(props: Omit<PayloadFormProps, 'extensions' | 'languages'>) {
   const asksForMoney = Boolean(definition.payment)
   useEffect(() => { if (asksForMoney) void loadPayment().catch(() => undefined) }, [asksForMoney])
   useEffect(() => {
-    if (isTest || send || !form.definition.payment) return
+    if (isTest || send) return
     let stored: string | null = null
     if (remember) try { stored = sessionStorage.getItem(paymentKey) } catch { /* see above */ }
-    const start = takeReturn(form.id) ?? (stored ? { token: stored } : undefined)
-    if (!start || (start.token === payToken.current && !start.returned)) return
+    const start = takeReturn(form.id, form.closed) ?? (stored ? { token: stored } : undefined)
+    if (!start) return void (form.closed && setPlace('closed'))
+    if (start.token === payToken.current && !start.returned) return
     payToken.current = start.token
     // Another response than the one from this tab, such as from an email.
     setKept(start.token === stored)
@@ -483,7 +484,7 @@ function LiveForm(props: Omit<PayloadFormProps, 'extensions' | 'languages'>) {
             <PaymentView
               key={paying.token} start={paying} url={`${serverURL}${path}/${form.id}/payment`} context={context} messages={messages} done={thanks} waiting={waitingNote()}
               pretend={isTest ? () => { forget(); go('done') } : undefined}
-              onChange={kept ? () => { storePayment(); payToken.current = ''; key.current = ''; sentAs.current = ''; store(values); void load.current().catch(() => undefined); go(0) } : undefined}
+              onChange={kept && !form.closed ? () => { storePayment(); payToken.current = ''; key.current = ''; sentAs.current = ''; store(values); void load.current().catch(() => undefined); go(0) } : undefined}
               onGone={() => { storePayment(); setPaying(undefined); go(form.closed ? 'closed' : isFull(live) ? 'full' : definition.welcome ? 'welcome' : 0) }}
               onSettled={({ state, amount, currency, test }) => { forget(); if (state === 'paid' && paying.returned && !thanked.current) { thanked.current = true; onPaid?.({ amount, currency, test: Boolean(test) }) } }}
             />
@@ -495,6 +496,8 @@ function LiveForm(props: Omit<PayloadFormProps, 'extensions' | 'languages'>) {
   if (place === 'full' || (full && !definition.places?.waitingList && (place === 'welcome' || typeof place === 'number'))) {
     return <Frame {...frame}><div role="status"><Screen screen={{}} title={texts('fullTitle')} message={texts('fullMessage')} context={context} focusRef={stepRef} /></div></Frame>
   }
+  // They come back from paying. What happened to it is asked for in a moment, so it doesn't say “closed” until then.
+  if (place === 'returning') return <Frame {...frame} look={confirmation}><div className="pf__step" aria-busy="true" /></Frame>
   if (place === 'welcome' && welcome) {
     return (
       <Frame {...frame} look={welcome}>

@@ -204,6 +204,8 @@ export interface LiveForm {
   id: number | string
   version: number
   definition: FormDefinition
+  /** It takes no new answers. Only for someone who comes back from paying. */
+  closed?: true
   /** Only when the site takes files. */
   maxFileBytes?: number
   /** For forms that ask for money. With `test`, no real money moves. */

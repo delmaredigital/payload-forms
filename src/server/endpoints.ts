@@ -1,7 +1,7 @@
 import { commitTransaction, headersWithCors, initTransaction, killTransaction, type Endpoint, type Payload, type PayloadRequest, type Where } from 'payload'
 import { checkAnswers, checkFile, checksOf, evaluateForm, extensionData, fileType, FORM_POOL, getSteps, misfits, missingTypes, outdated, placeLimits, readAnswers, readStages, openBehindPrice, paymentDue, PAYMENT_STATES, priceBasis, ruleHolds, sayStage, validateDefinition, validateFollowUps, type AnswerError, type Evaluation, type FileSettings, type FormDefinition } from '../core/index.js'
 import { isRecord, own } from '../core/util.js'
-import { findLive, followUpsOf, forVisitors, latestVersion, toId, toIdOf, type FormLookup, type VersionDoc } from './live.js'
+import { findFor, findLive, followUpsOf, forVisitors, latestVersion, toId, toIdOf, type FormLookup, type VersionDoc } from './live.js'
 import type { FormsContext, SaveArgs, VerifyArgs } from './options.js'
 import { art } from './art.js'
 import { createDraftEndpoint } from './drafts.js'
@@ -16,7 +16,7 @@ import { safeMessage } from './log.js'
 import { newId } from './ids.js'
 import { finishDeletions } from './deletions.js'
 import { alone, startSteps } from './mongo.js'
-import { belongsTo, clearRefused, keepOrphan, noteRefused, pay, PAYMENT_LABELS, paymentStatus, payingLink, readToken, readyFor, RETURN, returnPage, sayNotReady, settleOverdue, settlePayment, startPayment, stopPaying, tokenOf, warningsFor, type PaymentStatus } from './payments.js'
+import { belongsTo, clearRefused, keepOrphan, noteRefused, pay, PAYMENT_LABELS, paymentStatus, payingLink, readToken, readyFor, RETURN, returnPage, sayNotReady, settleOverdue, settlePayment, startPayment, stopPaying, tokenOf, warningsFor, type PaymentStatus, type Startable } from './payments.js'
 import { openRegister, placesNow, type Booking, type Full } from './places.js'
 import { cancel, complete, digestOf, findStarted, lookAgain, settleStarted, type Completed, type StartedResponse, type Todo } from './responses.js'
 import { createMemoryStore } from './rateLimit.js'
@@ -61,9 +61,9 @@ export function createEndpoints(context: FormsContext): Endpoint[] {
   const accept = (req: PayloadRequest, booking?: Booking | null, payment?: PaymentToMake) =>
     reply(req, { ok: true, ...((booking === 'confirmed' || booking === 'waiting') && { booking }), ...(payment && { payment }) } satisfies SubmitResult, 200)
   /** Where they pay, for what was just sent. If that can't be found out now, they can still ask for it: the response is stored. */
-  const toPay = async (payload: Payload, response: Pick<StartedResponse, 'id' | 'form'>, mayStart: boolean): Promise<PaymentToMake | undefined> => {
+  const toPay = async (payload: Payload, response: Pick<StartedResponse, 'id' | 'form'>, may: Startable): Promise<PaymentToMake | undefined> => {
     const token = tokenOf(payload, response)
-    const status = await pay(context, payload, response.id, { mayStart }).catch((error: unknown) => {
+    const status = await pay(context, payload, response.id, may).catch((error: unknown) => {
       payload.logger.error({ msg: `[payload-forms] could not open the payment page for response ${response.id}: ${safeMessage(error)}` })
       return paymentStatus(context, payload, response.id)
     })
@@ -79,12 +79,12 @@ export function createEndpoints(context: FormsContext): Endpoint[] {
   const read: Endpoint = {
     path: '/:id/live', method: 'get',
     handler: async (req) => {
-      const live = await findLive(context, req.payload, req.routeParams?.id, req)
+      const { live, returned } = await findFor(context, req.payload, req.routeParams?.id, req.query?.[RETURN], req)
       if (!live) return refuse(req, 'notFound')
       if (!(await mayRespond({ req, form: live.form }))) return refuse(req, 'notAllowed')
       // Someone who comes back from paying still sees how that went.
-      if (live.closed && readToken(req.payload, live.form.id, req.query?.[RETURN]) === undefined) return refuse(req, 'closed')
-      return reply(req, { ...forVisitors(context, live, await placesNow(context, req.payload, live.form.id, live.latest)), ...(live.closed && { closed: true }) }, 200)
+      if (live.closed && !returned) return refuse(req, 'closed')
+      return reply(req, forVisitors(context, live, await placesNow(context, req.payload, live.form.id, live.latest)), 200)
     },
   }
 
@@ -152,7 +152,7 @@ export function createEndpoints(context: FormsContext): Endpoint[] {
             return done.refused === 'full' ? refuseFull(req, latest.definition, done) : refuse(req, 'unavailable')
           }
           if (done.ready.length) await followUp(payload, live, done.ready)
-          return accept(req, done.booking, started.payment ? await toPay(payload, started, !live.closed) : undefined)
+          return accept(req, done.booking, started.payment ? await toPay(payload, started, { mayStart: !live.closed, paused: live.paused }) : undefined)
         } catch (error) {
           payload.logger.error({ msg: `[payload-forms] could not complete response ${started.id}: ${safeMessage(error)}` })
           return refuse(req, 'unavailable')
@@ -253,7 +253,7 @@ export function createEndpoints(context: FormsContext): Endpoint[] {
       const { done, day } = result
       // The visitor doesn't wait long for a number.
       await Promise.race([countSent(payload, live, version, body.counted === true ? seen : undefined, day), new Promise((resolve) => setTimeout(resolve, 1000).unref())])
-      const [toMake] = await Promise.all([payment ? toPay(payload, created, true) : undefined, followUp(payload, live, done.ready)])
+      const [toMake] = await Promise.all([payment ? toPay(payload, created, { mayStart: true }) : undefined, followUp(payload, live, done.ready)])
       return accept(req, done.booking, toMake)
     },
   }
@@ -571,7 +571,8 @@ export function createEndpoints(context: FormsContext): Endpoint[] {
         let status: PaymentStatus | undefined
         if (body.pay === true) {
           const live = await findLive(context, payload, form, req)
-          status = await pay(context, payload, id, { mayStart: Boolean(live && !live.closed && await mayRespond({ req, form: live.form })) })
+          const allowed = Boolean(live && await mayRespond({ req, form: live.form }))
+          status = await pay(context, payload, id, { mayStart: allowed && !live!.closed, paused: allowed && live!.paused })
         } else status = await (body.stop === true ? stopPaying : paymentStatus)(context, payload, id)
         return status ? reply(req, { ok: true, payment: status } satisfies PaymentResult, 200) : refuse(req, 'notFound')
       } catch (error) {

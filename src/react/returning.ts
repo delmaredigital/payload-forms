@@ -24,16 +24,23 @@ export interface PaymentToMake {
 export interface PaymentStart { token: string; status?: PaymentToMake; /** They are on their way to the payment page. */ leaving?: boolean; /** They come from the payment page, and it says that they paid. */ returned?: boolean }
 
 const PARAMETER = 'pf-payment'
-/** Whether this address says something about a payment for this form. Takes it off the address, so that nobody passes it on by accident. */
-export function takeReturn(form: string | number): PaymentStart | undefined {
+/**
+ * Whether this address says something about a payment for this form. Takes it off
+ * the address, so that nobody passes it on by accident. With `keep`, only what
+ * says that they come from paying: a form that has closed can't be loaded again
+ * without the rest.
+ */
+export function takeReturn(form: string | number, keep = false): PaymentStart | undefined {
   const url = new URL(location.href)
   const given = url.searchParams.get(PARAMETER)
   // Another form on the page can be the one it is for.
   if (!given?.startsWith(`${form}.`)) return
-  url.searchParams.delete(PARAMETER)
-  history.replaceState(history.state, '', url)
   const [own, id, signature, paid] = given.split('.')
-  return { token: [own, id, signature].join('.'), returned: paid === 'paid' }
+  const token = [own, id, signature].join('.')
+  if (keep) url.searchParams.set(PARAMETER, token)
+  else url.searchParams.delete(PARAMETER)
+  history.replaceState(history.state, '', url)
+  return { token, returned: paid === 'paid' }
 }
 /** The token in the address, for a form that would otherwise be closed. */
 export const returnIn = (form: string | number): string | undefined => {

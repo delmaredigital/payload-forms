@@ -32,14 +32,21 @@ export default buildConfig({
 })
 ```
 
-Then run `payload generate:importmap`, and show a form:
+Then run `payload generate:importmap`, and show a form, for example in `app/(frontend)/forms/[id]/page.tsx`:
 
 ```tsx
+import config from '@payload-config'
+import { notFound } from 'next/navigation'
+import { getPayload } from 'payload'
 import { getLiveForm } from '@delmaredigital/payload-forms'
 import { PayloadForm } from '@delmaredigital/payload-forms/react'
 
-const form = await getLiveForm(payload, id)
-return form ? <PayloadForm form={form} /> : notFound()
+type Props = { params: Promise<{ id: string }>; searchParams: Promise<Record<string, string | string[]>> }
+
+export default async function Page({ params, searchParams }: Props) {
+  const form = await getLiveForm(await getPayload({ config }), (await params).id, { searchParams })
+  return form ? <PayloadForm form={form} fullPage /> : notFound()
+}
 ```
 
 Read the documentation at [plugins.delmaredigital.com/docs/forms](https://plugins.delmaredigital.com/docs/forms).

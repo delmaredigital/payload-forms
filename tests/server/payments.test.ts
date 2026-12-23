@@ -761,6 +761,86 @@ describe('what a visitor can ask', () => {
     }
   }, 40_000)
 
+  it('waits with the place while Stripe refuses the key, and goes on once it works', async () => {
+    const own = { secretKey: 'sk_test_paused', webhookSecret: 'whsec_sk_test_paused' }
+    const other = await paidSite({ payments: payments(own) })
+    const make = async (more?: object) => (await other.createForm({ definition: course({ amount: 25, ...more }, { max: 1 }) })).id
+    const [first, second, shut] = [await make({ holdMinutes: 180 }), await make(), await make()]
+    const pages = (response: string) => stripe.sessions().filter(({ metadata }) => metadata.payload_forms_response === response)
+    // One has seen no page yet, one has an open page.
+    stripe.trouble.push(...Array<'drop'>(3).fill('drop'))
+    const waiting = (await send(first, {}, {}, other)).body.payment
+    const open = (await send(second, {}, {}, other)).body.payment
+    stripe.trouble.push(...Array<'drop'>(3).fill('drop'))
+    const late = (await send(shut, {}, {}, other)).body.payment
+    expect([waiting.url, late.url]).toEqual([undefined, undefined])
+    const before = await one(first, other)
+    stripe.refused.add(own.secretKey)
+    try {
+      for (let i = 0; i < 3; i++) expect(await ask(first, waiting.token, { pay: true }, other)).toEqual({ ok: false, error: 'unavailable' })
+      expect(await getLiveForm(other.payload, first)).toBeNull()
+      // Nothing changed for them but the number of the attempt.
+      const now = await one(first, other)
+      expect(now).toMatchObject({ payment: 'unpaid', booking: 'confirmed', paymentHold: 'held', paymentAttempt: { units: 2500 } })
+      expect(now.paymentAttempt.over).toBeUndefined()
+      expect(now.paymentAttempt.until).toBeGreaterThanOrEqual(before.paymentAttempt.until)
+      expect((await ask(first, waiting.token, {}, other)).payment).toMatchObject({ state: 'unpaid', heldUntil: expect.any(String) })
+      expect((await ask(second, open.token, { pay: true }, other)).error).toBe('unavailable')
+      expect((await one(second, other)).booking).toBe('confirmed')
+      expect(pages(before.id)).toHaveLength(0)
+      // A form that someone has closed is closed, whatever else is wrong.
+      await other.payload.update({ collection: 'forms', id: shut, data: { _status: 'draft' }, overrideAccess: true } as never)
+      expect((await ask(shut, late.token, { pay: true }, other)).payment).toMatchObject({ state: 'unpaid', closed: true })
+      expect(await one(shut, other)).toMatchObject({ booking: 'canceled' })
+    } finally { stripe.refused.delete(own.secretKey) }
+    later(3)
+    expect((await ask(second, open.token, { pay: true }, other)).payment.url).toBe(open.url)
+    const { payment } = await ask(first, waiting.token, { pay: true }, other)
+    expect(payment).toMatchObject({ url: expect.any(String), heldUntil: expect.any(String) })
+    expect(pages(before.id)).toHaveLength(1)
+    expect((await ask(shut, late.token, { pay: true }, other)).payment.url).toBeUndefined()
+  }, 40_000)
+
+  it('gives the place away when the promised time is over, also while Stripe refuses the key', async () => {
+    const own = { secretKey: 'sk_test_over', webhookSecret: 'whsec_sk_test_over' }
+    const other = await paidSite({ payments: payments(own) })
+    const { id } = await other.createForm({ definition: course({ amount: 25 }, { max: 1 }) })
+    stripe.trouble.push(...Array<'drop'>(3).fill('drop'))
+    const { token } = (await send(id, {}, {}, other)).body.payment
+    stripe.refused.add(own.secretKey)
+    try {
+      expect(await ask(id, token, { pay: true }, other)).toEqual({ ok: false, error: 'unavailable' })
+      vi.useFakeTimers({ toFake: ['Date'], now: (await one(id, other)).paymentAttempt.until + 5 * 60_000 })
+      await runFormTasks(other.payload)
+      expect(await one(id, other)).toMatchObject({ payment: 'unpaid', booking: 'canceled' })
+      // They can still come back for another one later.
+      expect(await ask(id, token, { pay: true }, other)).toEqual({ ok: false, error: 'unavailable' })
+    } finally { stripe.refused.delete(own.secretKey) }
+    vi.setSystemTime(Date.now() + 2 * 60_000)
+    expect((await ask(id, token, { pay: true }, other)).payment).toMatchObject({ url: expect.any(String), heldUntil: expect.any(String) })
+  }, 20_000)
+
+  it('gives no new page either when the keys come back but the form has closed', async () => {
+    const keys: StripePaymentsOptions['keys'] = vi.fn(() => undefined)
+    const own = { secretKey: 'sk_test_back', webhookSecret: 'whsec_sk_test_back' }
+    vi.mocked(keys).mockReturnValue(own)
+    const other = await paidSite({ payments: stripePayments({ account: () => 'a', keys, apiURL: stripe.url }) })
+    const { id } = await other.createForm({ definition: course({ amount: 25 }, { max: 1 }) })
+    stripe.trouble.push(...Array<'drop'>(3).fill('drop'))
+    const { token } = (await send(id, {}, {}, other)).body.payment
+    vi.mocked(keys).mockReturnValue(undefined)
+    expect((await ask(id, token, { pay: true }, other)).error).toBe('unavailable')
+    expect((await one(id, other)).booking).toBe('confirmed')
+    // Someone can still switch it off, but not on again.
+    const update = (acceptingResponses: boolean) => other.payload.update({ collection: 'forms', id, data: { acceptingResponses, _status: 'published' }, overrideAccess: true } as never)
+    await expect(update(true)).rejects.toMatchObject({ data: { errors: [{ message: expect.stringContaining('isn’t connected') }] } })
+    await update(false)
+    await expect(update(true)).rejects.toThrow()
+    vi.mocked(keys).mockReturnValue(own)
+    expect((await ask(id, token, { pay: true }, other)).payment).toMatchObject({ closed: true })
+    expect((await one(id, other)).booking).toBe('canceled')
+  }, 20_000)
+
   it('only leads back to this site, without what the link answered', async () => {
     const definition = course({ amount: 25 })
     definition.pages[0]!.questions[1]!.link = 'people'
