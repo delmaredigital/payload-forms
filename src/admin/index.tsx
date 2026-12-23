@@ -228,6 +228,7 @@ function Edit({ doc, request, settings, extensions, additions, artBase, readOnly
   )
 }
 
+export { FormInsights } from './Insights.js'
 export { AnswersField, FormResponses } from './Responses.js'
 
 /** Payload's own edit view, kept as a second tab for fields a site adds to forms. */

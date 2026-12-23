@@ -202,6 +202,24 @@ a.pfb-button{display:inline-flex;align-items:center;text-decoration:none;color:i
 .pfb-answers dt{color:var(--mut)}.pfb-answers dd{margin:2px 0 0;white-space:pre-wrap;overflow-wrap:anywhere}
 .pfb-pages{display:flex;align-items:center;justify-content:center;gap:16px;padding:18px}
 .pfb-empty{padding:72px 24px;text-align:center}.pfb-empty p{margin-top:6px;color:var(--mut)}
+.pfb-insights{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px;align-items:start;padding:24px;border-top:1px solid var(--line)}
+.pfb-insights>*{min-width:0}.pfb-insights__wide{grid-column:1/-1}.pfb-insights__head{margin-top:12px}
+.pfb-insights h2{font-size:16px;line-height:1.4;font-weight:600;color:var(--strong)}
+.pfb-insights h3{font-size:15px;line-height:1.4;font-weight:600;color:var(--strong);overflow-wrap:anywhere}
+.pfb-insights .pfb-hint{margin-top:2px!important}
+.pfb-insight{align-self:stretch;padding:16px 18px 20px;border:1px solid var(--line);border-radius:8px}
+.pfb-bars{display:flex;flex-direction:column;gap:14px;margin:16px 0 0;padding:0;list-style:none}
+.pfb-bars__text{display:flex;align-items:baseline;justify-content:space-between;gap:4px 16px}
+.pfb-bars__label{min-width:0;overflow-wrap:anywhere}
+.pfb-bars__count{flex:none;color:var(--mut)}.pfb-bars__count strong{color:var(--strong);font-weight:600}
+.pfb-bars__track{display:block;height:8px;margin-top:6px;border-radius:4px;background:var(--fill);overflow:hidden}
+.pfb-bars__track span{display:block;height:100%;border-radius:4px;background:var(--blue)}
+.pfb-bars__note{color:var(--mut)}
+.pfb-facts{display:flex;flex-wrap:wrap;gap:8px 28px;margin:14px 0 0}
+.pfb-facts dt{color:var(--mut)}.pfb-facts dd{margin:0;font-size:17px;font-weight:600;color:var(--strong)}
+.pfb-insight .pfb-link{margin-top:10px}
+@media (forced-colors:active){.pfb-bars__track{border:1px solid}.pfb-bars__track span{background:Highlight;forced-color-adjust:none}}
+@media (max-width:960px){.pfb-insights{grid-template-columns:minmax(0,1fr);padding:16px 14px 32px}}
 @media (max-width:960px){.pfb-inbox__body--open{grid-template-columns:minmax(0,1fr)}.pfb-inbox__body--open .pfb-table{display:none}.pfb-detail{border:0}.pfb-inbox__bar{padding-inline:14px}}
 @media (max-width:1240px){.pfb-body{grid-template-columns:220px minmax(0,1fr) 300px}.pfb-stage{padding-inline:14px}}
 @media (max-width:960px){

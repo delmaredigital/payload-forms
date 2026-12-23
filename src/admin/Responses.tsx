@@ -15,7 +15,7 @@ import { typesOf } from '../react/extensions.js'
 import type { BuilderSettings } from '../server/options.js'
 
 type Id = number | string
-interface Version { id: Id; number: number; definition: FormDefinition }
+export interface Version { id: Id; number: number; definition: FormDefinition }
 interface Response_ { id: Id; version: Id; answers: Answers | { encrypted: string }; status: 'new' | 'done'; booking?: Booking | null; withheld?: string[] | null; note?: string | null; createdAt: string; locale?: string | null }
 interface Delivery { id: Id; followUp: FollowUp; status: 'waiting' | 'sending' | 'sent' | 'failed'; attempts: number; error?: string | null; nextAttemptAt?: string | null; record?: { collection: string; id: Id } | null }
 
@@ -26,16 +26,16 @@ const PAGE = 25
 const BOOKINGS: Record<Booking, string> = { confirmed: 'Has a place', waiting: 'Waiting', canceled: 'Canceled' }
 const when = (date: string) => new Date(date).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' })
 const answersOf = ({ answers }: Pick<Response_, 'answers'>): Answers => (isRecord(answers) && !('encrypted' in answers && Object.keys(answers).length === 1) ? answers : {})
-const labelOf = (question: Question) => plain(question.label) || 'Untitled'
+export const labelOf = (question: Question) => plain(question.label) || 'Untitled'
 
 /** The built-in question types and those of the extensions, so the inbox can show every answer the way it is meant. */
-function useTypes(): QuestionTypes {
+export function useTypes(): QuestionTypes {
   const extensions = useContext(AdminExtensions)
   return useMemo(() => createQuestionTypes(typesOf(extensions.map(({ name, visitor }) => ({ name, ...visitor })))), [extensions])
 }
 
 /** The questions to show: the newest version's first, then those that were removed. */
-function questionsOf(versions: readonly Version[], types: QuestionTypes) {
+export function questionsOf(versions: readonly Version[], types: QuestionTypes) {
   const found = new Map<string, { question: Question; removed: boolean }>()
   versions.forEach(({ definition }, age) => ops.listQuestions(definition).forEach(({ question }) => {
     if (!found.has(question.id) && ops.typesFor(definition, types).get(question.type)?.kind !== 'none') found.set(question.id, { question, removed: age > 0 })
@@ -59,7 +59,7 @@ function AnswerList({ definition, answers, withheld, files }: { definition: Form
   )
 }
 
-function useSettings(slug: string | undefined) {
+export function useSettings(slug: string | undefined) {
   const { config, getEntityConfig } = useConfig()
   const custom = slug ? (getEntityConfig({ collectionSlug: slug }) as ClientCollectionConfig | null)?.admin?.custom?.payloadForms as BuilderSettings | undefined : undefined
   const { serverURL, routes } = config
