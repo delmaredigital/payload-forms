@@ -1,9 +1,10 @@
 import { randomBytes } from 'node:crypto'
-import type { CollectionConfig, Payload, PayloadRequest } from 'payload'
+import type { CollectionConfig, Field, Payload, PayloadRequest } from 'payload'
 import { fileEndings, fileType, type AnswerError, type Answers, type FileAnswer, type FileSettings, type FormDefinition } from '../core/index.js'
 import { idField } from './ids.js'
 import type { FormsContext } from './options.js'
 import { updateIf } from './updateIf.js'
+import { onlyChanges } from './updates.js'
 
 type Id = number | string
 interface FileDoc { id: Id; token: string; question: string; filename: string; filesize: number; mimeType: string }
@@ -55,11 +56,11 @@ export function fileCollection({ slugs, options }: FormsContext, access: Collect
       { name: 'form', type: 'relationship', relationTo: slugs.forms, index: true },
       { name: 'question', type: 'text', required: true },
       // Set when only some people may see the answer it belongs to.
-      { name: 'restricted', type: 'checkbox', defaultValue: false },
+      ...onlyChanges<Field>({ name: 'restricted', type: 'checkbox', defaultValue: false }),
       // Known only to the browser that sent the file, so nobody else can use it in a response.
       { name: 'token', type: 'text', required: true, index: true, hidden: true },
       // Empty until the form is sent.
-      { name: 'response', type: 'relationship', relationTo: slugs.responses, index: true },
+      ...onlyChanges<Field>({ name: 'response', type: 'relationship', relationTo: slugs.responses, index: true }),
     ],
     endpoints: [{
       // The address of a file depends on where the site keeps files, so responses link here.

@@ -44,6 +44,7 @@
 
 ### Fixed
 
+- Saving a response, for example a note, no longer undoes what the server or a colleague changed at the same moment, such as a place, a payment, a status or who it is assigned to. No update through Payload writes the plugin's own bookkeeping anymore. The status of a follow-up in the log has a default value in the database now, which a migration adds.
 - On a database without transactions, deleting a response no longer reports a failure when the response is gone and only its place could not be given back yet.
 
 ## [0.0.1] - 2026-12-23
