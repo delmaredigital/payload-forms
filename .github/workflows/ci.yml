@@ -45,8 +45,6 @@ jobs:
   mongodb:
     name: MongoDB (Payload ${{ matrix.payload }}, ${{ matrix.server }})
     runs-on: ubuntu-latest
-    # Payload 4 is still in beta, as below.
-    continue-on-error: ${{ matrix.payload == '4' }}
     strategy:
       fail-fast: false
       matrix:
@@ -81,17 +79,32 @@ jobs:
       - run: pnpm exec vitest run tests/server --testTimeout=30000
         env: { MONGODB_URL: '${{ matrix.url }}', PAYLOAD_MAJOR: '${{ matrix.payload }}', PAYLOAD_DISABLE_DEPENDENCY_CHECKER: 'true' }
 
-  # Payload 4 is still in beta: this shows what breaks, without holding up a release.
+  # A release promises Payload 4 too, so this has to pass. compat/payload-4 has the
+  # exact versions: a new beta changes nothing here until someone updates it there.
   payload-4:
-    name: Payload 4 beta
+    name: Payload 4
     runs-on: ubuntu-latest
-    continue-on-error: true
+    services:
+      postgres:
+        image: postgres:17
+        env: { POSTGRES_HOST_AUTH_METHOD: trust }
+        ports: ['5432:5432']
+        options: --health-cmd pg_isready --health-interval 5s --health-retries 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with: { node-version: '24' }
+        with:
+          # Payload 4 needs Node 24.22.3 or later.
+          node-version: '24'
+          cache: 'pnpm'
+          cache-dependency-path: |
+            pnpm-lock.yaml
+            compat/payload-4/pnpm-lock.yaml
       - run: pnpm install --frozen-lockfile
       - run: pnpm install --frozen-lockfile --ignore-workspace
         working-directory: compat/payload-4
+      - run: pnpm typecheck:payload-4
       - run: pnpm test:payload-4
+      - run: pnpm test:payload-4 tests/server
+        env: { POSTGRES_URL: 'postgres://postgres@127.0.0.1:5432' }

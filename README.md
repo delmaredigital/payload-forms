@@ -56,11 +56,13 @@ pnpm add @delmaredigital/payload-forms
 
 | Dependency | Version |
 |------------|---------|
-| `payload` and `@payloadcms/ui` | 3.97.0 or later 3.x |
+| `payload` and `@payloadcms/ui` | 3.97.0 or later 3.x, or 4.0.0-beta.15 or later 4.x |
 | `next` | >= 15.2.9 and < 17 |
 | `react` | 19 |
 | `node` | >= 22.23.5 |
 | Database | Postgres, SQLite or MongoDB |
+
+Payload 4 is in beta and itself needs newer versions: Node 24.22.3, Next.js 16.4.5 and React 19.3.1. Moving a site from Payload 3? See [Upgrade to Payload 4](https://plugins.delmaredigital.com/docs/forms/payload-4).
 
 ## Quick Start
 
@@ -132,7 +134,12 @@ pnpm test:postgres    # A throwaway Postgres; needs initdb and pg_ctl
 pnpm test:mongodb     # A throwaway MongoDB replica set; needs mongod, or MONGOD=path/to/it. STANDALONE=1 for one without transactions.
 MONGODB_URL=mongodb://127.0.0.1:27017 pnpm test   # Your own MongoDB. Add /?replicaSet=rs0 to test with transactions.
 MONGODB_URL=fake pnpm test                        # No MongoDB: Payload's adapter on a stand-in. Or fake-replica.
-pnpm test:payload-4   # Payload 4 beta; first run pnpm install --ignore-workspace in compat/payload-4
+pnpm typecheck        # Against Payload 3
+
+# Payload 4: first run pnpm install --ignore-workspace in compat/payload-4
+pnpm typecheck:payload-4
+pnpm test:payload-4
+PAYLOAD_MAJOR=4 PAYLOAD_DISABLE_DEPENDENCY_CHECKER=true pnpm test:postgres   # Or test:mongodb
 ```
 
 ## Security
