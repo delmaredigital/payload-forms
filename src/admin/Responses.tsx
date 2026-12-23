@@ -83,11 +83,12 @@ export function FormResponses() {
   const { user } = useAuth()
   const { getEntityConfig } = useConfig()
   if (id === undefined || !settings) return null
+  // Without a choice of the site, Payload says `id` here, which tells nobody who it is.
   const nameField = settings.users && (getEntityConfig({ collectionSlug: settings.users }) as ClientCollectionConfig | null)?.admin?.useAsTitle
   return (
     <>
       <SetStepNav nav={[{ label: 'Forms', url: `/collections/${collectionSlug}` }, { label: title || 'Untitled form', url: `/collections/${collectionSlug}/${id}` }, { label: 'Responses' }]} />
-      <Inbox form={id} settings={settings} request={request} adminPage={page} me={user && user.collection === settings.users ? user.id : undefined} nameField={nameField || undefined} />
+      <Inbox form={id} settings={settings} request={request} adminPage={page} me={user && user.collection === settings.users ? user.id : undefined} nameField={nameField && nameField !== 'id' ? nameField : undefined} />
     </>
   )
 }
