@@ -111,8 +111,10 @@ export const hiddenBehindPrice = ({ payment, pages }: Pick<FormDefinition, 'paym
  * 0.02 people, and 0 nothing. What an amount is rounded to is up to its currency, so there only the lowest matters.
  */
 const loose = (payment: Pick<Payment, 'amountFrom' | 'times'>, asked: Asked) => [...behindPrice(payment, asked).values()].flatMap((question): { question: Question; needs: 'min' | 'integer' }[] => {
-  const { id, type, settings: { min, integer } = {} } = question
+  const { id, type, settings } = question
   if (type !== 'number') return []
+  // MongoDB can give back null for what was left out.
+  const { min, integer } = settings ?? {}
   if (typeof min !== 'number' || min < 0) return [{ question, needs: 'min' }]
   return typeof integer === 'boolean' || id === payment.amountFrom ? [] : [{ question, needs: 'integer' }]
 })
