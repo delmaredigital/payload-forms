@@ -23,7 +23,7 @@ const versions = [
 const insights: Insights = {
   from: '2026-11-23', partial: false,
   visits: { from: '2026-12-20', opened: 200, started: 100, sent: 50, deleted: 2, before: 30 },
-  pages: { since: '2026-12-12', list: [{ id: 'welcome', reached: 200, stopped: 20 }, { id: 'one', reached: 180, stopped: 90 }, { id: 'two', reached: 0, stopped: 0 }] },
+  pages: { since: '2026-12-12', list: [{ id: 'welcome', reached: 200, stopped: 20 }, { id: 'one', reached: 180, stopped: 90, merged: true }, { id: 'two', reached: 0, stopped: 0 }] },
   answers: { total: 8210, read: 5000, unreadable: 1, questions: [
     { id: 'name', asked: 80, answered: 60 },
     { id: 'meal', asked: 80, answered: 80, picks: [['stew', 59], ['soup', 20], ['fish', 1]] },
@@ -64,7 +64,7 @@ describe('the insights of a form', () => {
 
   it('says where people stop', async () => {
     show()
-    expect(await rows('Where people stop')).toEqual(['Welcome page20 of 200 · 10%', 'Page 1: About you90 of 180 · 50%Most people stop here.', 'Page 2Nobody got hereOnly shown for some answers.', 'Page 3RestrictedWho gets here depends on a restricted answer.'])
+    expect(await rows('Where people stop')).toEqual(['Welcome page20 of 200 · 10%', 'Page 1: About you90 of 180 · 50%Most people stop here. Includes restricted pages further on.', 'Page 2Nobody got hereOnly shown for some answers.', 'Page 3RestrictedWho gets here depends on a restricted answer.'])
     expect(screen.getByText(/The form got other pages on Dec 12, 2026/)).toBeTruthy()
   })
 

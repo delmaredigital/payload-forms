@@ -35,7 +35,8 @@ export interface Insights {
   pages: {
     /** Since when the form has these pages, if older visits had others. */
     since: string | null
-    list: { id: string; reached: number; stopped: number }[]
+    /** `merged`: `stopped` also has those who stopped on a withheld page further on. */
+    list: { id: string; reached: number; stopped: number; merged?: true }[]
   }
   answers: {
     total: number
@@ -204,10 +205,10 @@ export function createInsightsEndpoints(context: FormsContext, { limit, mayRespo
       visits,
       pages: {
         since: theirs.length < docs.length ? dayFrom(same.at(-1)!.createdAt) : null,
-        list: pagesOf(newest.definition).filter((id) => !withheld.includes(id)).map((id) => {
+        list: withoutWithheld(pagesOf(newest.definition).map((id) => {
           const reached = there(`reached:${id}`)
           return { id, reached, stopped: Math.max(0, reached - there(`passed:${id}`)) }
-        }),
+        }), withheld, same.map(({ definition }) => definition)),
       },
     }
   }
@@ -216,6 +217,23 @@ export function createInsightsEndpoints(context: FormsContext, { limit, mayRespo
 }
 
 const pagesOf = ({ pages, welcome }: FormDefinition): string[] => [...(welcome ? ['welcome'] : []), ...pages.map(({ id }) => id)]
+/**
+ * Leaving a page out isn't enough: how many stopped there is what is missing
+ * between the others. So they count for a page before it that everybody sees,
+ * as if they had never got any further.
+ */
+export function withoutWithheld(list: Insights['pages']['list'], withheld: readonly string[], definitions: readonly FormDefinition[]): Insights['pages']['list'] {
+  const always = (id: string) => definitions.every(({ pages }) => pages.every((page) => page.id !== id || (!page.showWhen && (!page.questions.length || page.questions.some(({ showWhen }) => !showWhen)))))
+  const kept: Insights['pages']['list'] = []
+  let before: Insights['pages']['list'][number] | undefined
+  for (const page of list) {
+    if (!withheld.includes(page.id)) {
+      kept.push({ ...page })
+      if (!before || always(page.id)) before = kept.at(-1)
+    } else if (before) Object.assign(before, { stopped: before.stopped + page.stopped, merged: true })
+  }
+  return kept
+}
 function addUp(docs: readonly CountDoc[]): (what: Counted) => number {
   const totals = new Map<Counted, number>()
   for (const { what, total } of docs) totals.set(what, (totals.get(what) ?? 0) + total)

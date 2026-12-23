@@ -1,6 +1,7 @@
 import { beforeAll, describe, expect, it, vi } from 'vitest'
 import { runFormTasks, type FormDefinition, type FormsPluginOptions } from '../../src/index.js'
 import type { Insights } from '../../src/server/insights.js'
+import { withoutWithheld } from '../../src/server/insights.js'
 import { createSummary, describe as describeNumbers } from '../../src/server/summary.js'
 import { createQuestionTypes } from '../../src/core/index.js'
 import { revealing } from '../../src/server/restricted.js'
@@ -272,15 +273,21 @@ describe.each([['as they are', undefined], ['encrypted', true]])('insights and r
     const lead = (await site.payload.login({ collection: 'users', data } as never) as { token: string }).token
     const { see, tell } = tools(site)
     const { id } = await site.createForm({ definition: secret })
+    // Someone who stops on the restricted page.
+    await tell(id, { opened: true, page: 'one' })
+    await tell(id, { page: 'two', from: 'one' })
     await tell(id, { opened: true, page: 'one' })
     await tell(id, { started: true, page: 'two', from: 'one' })
+    await tell(id, { page: 'three', from: 'two' })
     await site.submit(id, { answers: { meal: 'soup', ill: 'yes', since: 1987 } })
     const all = await see(id, '', lead)
+    expect(all.pages.list).toEqual([{ id: 'one', reached: 2, stopped: 0 }, { id: 'two', reached: 2, stopped: 1 }, { id: 'three', reached: 1, stopped: 0 }])
     expect(all.withheld).toEqual({ pages: [], questions: [] })
     expect(all.answers.questions.find(({ id }) => id === 'ill')).toMatchObject({ picks: [['yes', 1]] })
     const some = await see(id)
     expect(some.withheld).toEqual({ pages: ['two'], questions: ['ill', 'since'] })
-    expect(some.pages.list.map(({ id }) => id)).toEqual(['one', 'three'])
+    // Nothing is missing between the pages, which would be how many said yes and stopped.
+    expect(some.pages.list).toEqual([{ id: 'one', reached: 2, stopped: 1, merged: true }, { id: 'three', reached: 1, stopped: 0 }])
     expect(some.answers.questions).toEqual([{ id: 'meal', asked: 1, answered: 1, picks: [['soup', 1]] }, { id: 'note', asked: 1, answered: 0 }])
     expect(JSON.stringify(some)).not.toMatch(/1987|yes/)
     // Also after nobody restricts it anymore: what was sent before stays hidden.
@@ -310,6 +317,18 @@ describe('what reveals a restricted answer', () => {
       { id: 'c', questions: [text('c1', when('b1'))] },
       { id: 'd', ...when('open'), questions: [text('d1')] },
     ] }, ['secret'])).toEqual({ pages: ['c'], questions: ['secret', 'b1', 'c1'] })
+  })
+})
+
+describe('stops on withheld pages', () => {
+  const page = (id: string, showWhen?: object) => ({ id, ...(showWhen && { showWhen }), questions: [{ id: `q${id}`, type: 'shortText', label: id }] }) as FormDefinition['pages'][number]
+  const rule = { match: 'all', conditions: [] }
+  const list = ['welcome', 'a', 'b', 'c', 'd'].map((id, index) => ({ id, reached: 50 - index * 10, stopped: index + 1 }))
+  const from = (...pages: FormDefinition['pages']) => withoutWithheld(list, ['c'], [{ pages }]).map(({ id, stopped, merged }) => [id, stopped, merged])
+  it('count for the last page before that everybody sees', () => {
+    expect(from(page('a'), page('b'), page('c', rule), page('d'))).toEqual([['welcome', 1, undefined], ['a', 2, undefined], ['b', 7, true], ['d', 5, undefined]])
+    // Fewer people than that can have seen a page that is only sometimes shown.
+    expect(from(page('a'), page('b', rule), page('c', rule), page('d'))).toEqual([['welcome', 1, undefined], ['a', 6, true], ['b', 3, undefined], ['d', 5, undefined]])
   })
 })
 

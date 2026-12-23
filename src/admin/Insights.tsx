@@ -147,12 +147,12 @@ function Pages({ pages: { since, list }, withheld, definition }: Insights & { de
   return (
     <Card title="Where people stop" hint="Out of everyone who got to a page, how many left there without sending the form.">
       <Bars bars={shown.map(({ id, label, sometimes }) => {
-        const { reached, stopped } = list.find((page) => page.id === id) ?? { reached: 0, stopped: 0 }
+        const { reached, stopped, merged } = list.find((page) => page.id === id) ?? { reached: 0, stopped: 0 }
         if (withheld.pages.includes(id)) return { key: id, label, count: 0, text: 'Restricted', note: 'Who gets here depends on a restricted answer.' }
         return {
           key: id, label, count: stopped, of: reached,
           text: reached ? <Part count={stopped} of={reached} /> : 'Nobody got here',
-          note: [stopped > 0 && stopped === worst && list.length > 1 && 'Most people stop here.', sometimes && 'Only shown for some answers.'].filter(Boolean).join(' ') || undefined,
+          note: [stopped > 0 && stopped === worst && list.length > 1 && 'Most people stop here.', merged && 'Includes restricted pages further on.', sometimes && 'Only shown for some answers.'].filter(Boolean).join(' ') || undefined,
         }
       })} />
       {since && <p className="pfb-insight__note">The form got other pages on {date(since)}. Only visits since then are counted here.</p>}
