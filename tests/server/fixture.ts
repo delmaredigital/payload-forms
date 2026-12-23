@@ -20,10 +20,10 @@ export const relabeled = (label: string): FormDefinition => {
 }
 
 /** SQLite, or Postgres when `POSTGRES_URL` is set (see scripts/test-postgres.sh). Always a new, empty database. */
-async function database(connections?: number) {
+async function database(connections?: number, transactions = false) {
   const server = process.env.POSTGRES_URL
   // A file, not memory: parallel requests then behave as they would on a real site.
-  if (!server) return sqliteAdapter({ client: { url: `file:${join(mkdtempSync(join(tmpdir(), 'payload-forms-')), 'test.db')}` } })
+  if (!server) return sqliteAdapter({ client: { url: `file:${join(mkdtempSync(join(tmpdir(), 'payload-forms-')), 'test.db')}` }, ...(transactions && { transactionOptions: {} }) })
   const [{ postgresAdapter }, { default: pg }] = await Promise.all([import('@payloadcms/db-postgres'), import('pg')])
   const name = `forms_${process.pid}_${++count}`
   const client = new pg.Client({ connectionString: `${server}/postgres` })
@@ -53,13 +53,13 @@ export interface Site {
 
 export const key = () => `key-${String(++count).padStart(16, '0')}`
 
-export async function createSite(options: FormsPluginOptions = {}, { connections, collections = [], plugins = [] }: { connections?: number; collections?: CollectionConfig[]; plugins?: Plugin[] } = {}): Promise<Site> {
+export async function createSite(options: FormsPluginOptions = {}, { connections, transactions, collections = [], plugins = [] }: { connections?: number; /** For SQLite. Postgres always has them. */ transactions?: boolean; collections?: CollectionConfig[]; plugins?: Plugin[] } = {}): Promise<Site> {
   const config = await buildConfig({
     secret: 'forms-test-secret',
     telemetry: false,
     typescript: { autoGenerate: false },
     logger: { options: { level: 'silent' } },
-    db: await database(connections),
+    db: await database(connections, transactions),
     admin: { user: 'users' },
     collections: [
       { slug: 'users', auth: true, fields: [] },

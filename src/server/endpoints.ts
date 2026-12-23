@@ -2,7 +2,7 @@ import { commitTransaction, headersWithCors, initTransaction, killTransaction, t
 import { checkAnswers, checkFile, checksOf, evaluateForm, extensionData, fileType, FORM_POOL, misfits, missingTypes, outdated, placeLimits, readAnswers, readStages, ruleHolds, sayStage, validateDefinition, validateFollowUps, type AnswerError, type FileSettings, type FormDefinition } from '../core/index.js'
 import { isRecord, own } from '../core/util.js'
 import { findLive, followUpsOf, forVisitors, latestVersion, toId, type FormLookup, type VersionDoc } from './live.js'
-import type { FormsContext, VerifyArgs } from './options.js'
+import type { FormsContext, SaveArgs, VerifyArgs } from './options.js'
 import { art } from './art.js'
 import { changeBooking } from './bookings.js'
 import { columns, heading, responseRow, row } from './csv.js'
@@ -178,6 +178,12 @@ export function createEndpoints(context: FormsContext): Endpoint[] {
           if (done.refused === 'full') return refuseFull(req, latest.definition, done)
           return refuse(req, 'invalidAnswers', Object.fromEntries(Object.keys(answers).filter((id) => fileQuestions.has(id)).map((id) => [id, { code: 'fileMissing' }])))
         }
+        const wrong = await save({ req, form, response: { id: created.id, answers, ...(locale && { locale }), ...((done.booking === 'confirmed' || done.booking === 'waiting') && { booking: done.booking }) } }, latest.extensions, own)
+        if (wrong) {
+          // Only with a transaction, so nothing of it stays.
+          await killTransaction(req)
+          return refuse(req, 'invalidAnswers', wrong)
+        }
         if (own) await commitTransaction(req)
       } catch (error) {
         if (own) await killTransaction(req)
@@ -224,6 +230,18 @@ export function createEndpoints(context: FormsContext): Endpoint[] {
     } catch (error) {
       args.req.payload.logger.error({ msg: `[payload-forms] the spam check for form ${args.form.id} failed: ${safeMessage(error)}` })
       return 'unavailable'
+    }
+  }
+
+  /** Lets the extensions and the site store something of their own in the same transaction. Resolves to what is wrong with the answers, if anything. */
+  async function save(args: SaveArgs, data: unknown, transaction: boolean): Promise<Record<string, AnswerError> | undefined> {
+    const all = [...(options.extensions ?? []).flatMap((extension) => (extension.save ? [() => extension.save!({ ...args, settings: extensionData(data, extension.name) })] : [])), ...(options.submissions?.save ? [() => options.submissions!.save!(args)] : [])]
+    if (all.length && !transaction) throw new Error('`save` needs a transaction, and the database started none.')
+    for (const run of all) {
+      const wrong = await run()
+      if (wrong && Object.keys(wrong).length) return wrong
+      // Payload ends the whole transaction when one of its operations fails, also for those who catch the error. The response is gone then too.
+      if (!args.req.transactionID) throw new Error('an operation in `save` failed, which undid everything.')
     }
   }
 

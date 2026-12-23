@@ -12,6 +12,7 @@
 - Visitors can take back their answer to an optional question with one choice.
 - Stages of your own between “New” and “Done”, such as “Interview”, set per form. The inbox filters by them, moves several responses at once, and the CSV export has their names.
 - Responses can be assigned to someone on your team.
+- `submissions.save`, also for extensions, stores your own records together with a response: either all of it or nothing. It needs a database with transactions.
 
 ## [0.0.1] - 2026-12-23
 

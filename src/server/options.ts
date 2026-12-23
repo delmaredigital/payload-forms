@@ -1,5 +1,5 @@
 import type { Access, CollectionConfig, CollectionSlug, Payload, PayloadRequest, Where } from 'payload'
-import type { ActionInfo, AnswerCheck, Answers, FormDefinition, QuestionType, QuestionTypes } from '../core/index.js'
+import type { ActionInfo, AnswerCheck, AnswerError, Answers, FormDefinition, QuestionType, QuestionTypes } from '../core/index.js'
 import type { FormAction } from './actions.js'
 import type { ServerExtension } from './extensions.js'
 import type { RateLimitStore } from './rateLimit.js'
@@ -21,6 +21,16 @@ export interface VerifyArgs {
   /** What is being sent. With `uploads`, each file is checked too, with a token of its own. */
   sending: 'response' | 'file'
 }
+
+export interface SaveArgs {
+  /** Give it to every call to Payload: that makes them part of the same transaction. */
+  req: PayloadRequest
+  form: FormInfo
+  /** As it is stored, and `booking` for forms that can be full. */
+  response: { id: number | string; answers: Answers; locale?: string; booking?: 'confirmed' | 'waiting' }
+}
+/** What is wrong with the answers, by question id. Then nothing is stored, and the visitor sees it at the question. */
+export type SaveResult = void | undefined | Record<string, AnswerError>
 
 export interface FormsPluginOptions {
   /** Keeps the collections, so the database schema stays the same, but accepts no responses. */
@@ -104,6 +114,13 @@ export interface FormsPluginOptions {
   submissions?: {
     /** Return false to refuse a response or a file. Use it for Turnstile, BotID or similar checks. */
     verify?: (args: VerifyArgs) => boolean | Promise<boolean>
+    /**
+     * Stores records of your own together with the response, in one transaction:
+     * either all of it is stored or nothing. If it throws, the visitor is asked
+     * to try again. Needs a database with transactions. For everything that may
+     * come a moment later, use an action, which is also tried again by itself.
+     */
+    save?: (args: SaveArgs) => SaveResult | Promise<SaveResult>
     /** Per form and visitor. Default: 30 in 10 minutes. `false` turns it off. */
     rateLimit?: false | {
       max?: number

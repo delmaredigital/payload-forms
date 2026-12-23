@@ -50,6 +50,7 @@ export const formsPlugin = (given: FormsPluginOptions = {}): Plugin => (config) 
     onInit: async (payload) => {
       await config.onInit?.(payload)
       warnAboutTwins(context, payload)
+      if (savesTogether(options)) await needTransactions(payload)
     },
     collections, custom: { ...config.custom, [MARK]: mark },
     ...(providers.length > 0 && { admin: { ...config.admin, components: { ...config.admin?.components, providers: [...(config.admin?.components?.providers ?? []), ...providers] } } }),
@@ -111,6 +112,15 @@ export async function deleteForms(payload: Payload, { where, req }: { where: Whe
     count.forms++
   }
   return count
+}
+
+export const savesTogether = ({ submissions, extensions }: FormsPluginOptions): boolean => Boolean(submissions?.save || extensions?.some(({ save }) => save))
+
+/** Without them, half of it could stay behind, and nobody would know. Better to say so before the first visitor comes. */
+async function needTransactions({ db }: Payload) {
+  const transaction = await db.beginTransaction?.()
+  if (transaction) return db.rollbackTransaction(transaction)
+  throw new Error('[payload-forms] `save` needs a database with transactions. For SQLite, set `transactionOptions: {}` on the adapter. If your database has none, use an action of `followUps` instead.')
 }
 
 /** Responses are written without a signed-in user, so nobody could fill in such a field, and forms could not be published. */

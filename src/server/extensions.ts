@@ -2,7 +2,7 @@ import type { CollectionConfig } from 'payload'
 import { extensionData, fullName, isExtensionName, isShortName, validateFollowUps, withFullNames, type ActionInfo, type AnswerCheck, type ExtensionCheck, type FollowUp, type FormDefinition, type Question, type QuestionType, type QuestionTypes } from '../core/index.js'
 import { isRecord } from '../core/util.js'
 import type { FormAction } from './actions.js'
-import type { FormsPluginOptions, Slugs, VerifyArgs } from './options.js'
+import type { FormsPluginOptions, SaveArgs, SaveResult, Slugs, VerifyArgs } from './options.js'
 
 /**
  * Something that adds to payload-forms in one go: question types, actions,
@@ -53,6 +53,8 @@ export interface ServerExtension<Settings = any> {
   check?: ExtensionCheck<Settings>
   /** Return false to refuse a response or a file. All extensions and the site itself have to agree. */
   verify?: (args: VerifyArgs & { settings: Settings | undefined }) => boolean | Promise<boolean>
+  /** Stores records of its own together with every response, like `submissions.save`. `settings` are the form's own, if it has any. */
+  save?: (args: SaveArgs & { settings: Settings | undefined }) => SaveResult | Promise<SaveResult>
   /** Collections of its own. For anything else in the Payload config, ship a normal Payload plugin beside it. */
   collections?: readonly CollectionConfig[]
   /** Changes to the collections of payload-forms, for extra fields, hooks and endpoints. Runs in the order of the list, and the site's own `overrides` come last. */
