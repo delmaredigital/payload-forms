@@ -3,7 +3,7 @@ import type { Payload } from 'payload'
 import { localesFor } from '../core/util.js'
 import { PlainError } from '../server/log.js'
 import type { FormInfo } from '../server/options.js'
-import type { AccountProblem, PaymentAccount, PaymentLook, PaymentPage, PaymentProvider } from '../server/paymentProvider.js'
+import type { AccountProblem, PaymentAccount, PaymentLook, PaymentPage, PaymentProvider, Refusal } from '../server/paymentProvider.js'
 
 /*
  * Payments with Stripe's own payment page. This is the only file that loads
@@ -71,6 +71,23 @@ const claimIn = (body: Buffer): PaymentPage | undefined => {
 const idOf = (value: string | { id: string } | null | undefined) => (typeof value === 'string' ? value : value?.id)
 /** Anything else about a card or a bank can be tried again on the page. These end it. */
 const OVER = new Set(['requires_payment_method', 'canceled'])
+/** Whether the key lacks a permission. Stripe says which one only in the message. */
+const denied = (error: unknown) => error instanceof Stripe.errors.StripePermissionError
+/** What the page may last, in milliseconds. */
+const [SHORTEST, LONGEST] = [30 * 60_000, 1440 * 60_000]
+/**
+ * Why no page was made, or undefined when that isn't sure. An error about the
+ * time names neither a code nor a parameter, so it goes by what Stripe's clock
+ * said. Ours may be wrong.
+ */
+function refusalOf(error: unknown, expiresAt: number): Refusal['refused'] | undefined {
+  if (error instanceof Stripe.errors.StripeAuthenticationError || denied(error)) return 'key'
+  if (error instanceof Stripe.errors.StripeAPIError && (error.statusCode ?? 0) >= 500) return 'service'
+  if (!(error instanceof Stripe.errors.StripeInvalidRequestError)) return
+  if (error.code === 'amount_too_small') return 'amount'
+  const left = expiresAt - (Date.parse(error.headers?.date ?? '') || Date.now())
+  return left < SHORTEST || left > LONGEST ? 'time' : 'other'
+}
 const LOST = new Set(['lost'])
 const SETTLED = new Set(['won', 'warning_closed', 'prevented'])
 
@@ -85,7 +102,11 @@ function connect(secretKey: string, webhookSecret: string, test: boolean, apiURL
   const look = async (id: string): Promise<PaymentLook> => {
     let session: Stripe.Checkout.Session
     try {
-      session = await stripe.checkout.sessions.retrieve(id, { expand: ['payment_intent.latest_charge'] })
+      session = await stripe.checkout.sessions.retrieve(id, { expand: ['payment_intent.latest_charge'] }).catch((error: unknown) => {
+        // The page alone says whether it is paid. That matters most.
+        if (denied(error)) return stripe.checkout.sessions.retrieve(id)
+        throw error
+      })
     } catch (error) {
       if (error instanceof Stripe.errors.StripeInvalidRequestError && error.code === 'resource_missing') return { state: 'unknown' }
       throw error
@@ -97,16 +118,24 @@ function connect(secretKey: string, webhookSecret: string, test: boolean, apiURL
     const about = reference ? { reference, link: link(reference) } : {}
     if (session.payment_status === 'unpaid') return { state: intent && OVER.has(intent.status) ? 'failed' : 'processing', ...about }
     const charge = typeof intent?.latest_charge === 'object' ? intent.latest_charge : undefined
-    let refunded = 0
-    let dispute: 'open' | 'lost' | undefined
-    if (reference) {
-      // One by one, because a refund can still fail later.
-      for await (const refund of stripe.refunds.list({ payment_intent: reference, limit: 100 })) if (refund.status !== 'failed' && refund.status !== 'canceled') refunded += refund.amount
-      if (charge?.disputed) for await (const { status } of stripe.disputes.list({ payment_intent: reference, limit: 100 })) {
-        if (LOST.has(status)) dispute ??= 'lost'
-        else if (!SETTLED.has(status)) dispute = 'open'
-      }
+    /** One by one, because a refund can still fail later. */
+    const sumRefunds = async () => {
+      let sum = 0
+      for await (const { status, amount } of stripe.refunds.list({ payment_intent: reference!, limit: 100 })) if (status !== 'failed' && status !== 'canceled') sum += amount
+      return sum
     }
+    const findDispute = async () => {
+      let found: 'open' | 'lost' | undefined
+      for await (const { status } of stripe.disputes.list({ payment_intent: reference!, limit: 100 })) {
+        if (LOST.has(status)) found ??= 'lost'
+        else if (!SETTLED.has(status)) found = 'open'
+      }
+      return found
+    }
+    /** It is paid, whatever else the key may not read. */
+    const orElse = <Other>(other: Other) => (error: unknown): Other => { if (denied(error)) return other; throw error }
+    const refunded = reference ? await sumRefunds().catch(orElse(undefined)) : 0
+    const dispute = reference && (!charge || charge.disputed) ? await findDispute().catch(orElse('unknown' as const)) : undefined
     return {
       state: 'paid', ...about, units: session.amount_total ?? 0, currency: (session.currency ?? '').toUpperCase(), refunded, ...(dispute && { dispute }),
       ...(charge && { at: new Date(charge.created * 1000).toISOString() }),
@@ -115,6 +144,23 @@ function connect(secretKey: string, webhookSecret: string, test: boolean, apiURL
 
   return {
     test,
+    check: (thorough) => attempt(async () => {
+      // Whoever waits for this wants to see a form.
+      const quick = { maxNetworkRetries: 0, timeout: 5_000 }
+      const first = { limit: 1 }
+      const may = (work: Promise<unknown>) => work.then(() => true, (error: unknown) => { if (denied(error)) return false; throw error })
+      try {
+        const [pages, ...others] = await Promise.all([
+          // There is no such page to close. A key that may not close any is refused before Stripe looks for it. Not every time, because it counts as an error in Stripe's log.
+          may(thorough ? stripe.checkout.sessions.expire(`cs_${test ? 'test' : 'live'}_none`, {}, quick).catch((error: unknown) => { if (!(error instanceof Stripe.errors.StripeInvalidRequestError)) throw error }) : stripe.checkout.sessions.list(first, quick)),
+          may(stripe.paymentIntents.list(first, quick)), may(stripe.refunds.list(first, quick)), may(stripe.disputes.list(first, quick)),
+        ])
+        return { refused: !pages, lacks: [...(pages ? [] : ['Checkout Sessions (Write)']), ...['Payment Intents (Read)', 'Charges and Refunds (Read)', 'Disputes (Read)'].filter((_, at) => !others[at])] }
+      } catch (error) {
+        if (error instanceof Stripe.errors.StripeAuthenticationError) return { refused: true, lacks: [] }
+        throw error
+      }
+    }),
     create: async (order) => {
       const metadata = { [RESPONSE]: order.response, [FORM]: order.form, [NUMBER]: String(order.number), [SITE]: order.site }
       const make = (email: string | undefined, key: string) => stripe.checkout.sessions.create({
@@ -128,17 +174,17 @@ function connect(secretKey: string, webhookSecret: string, test: boolean, apiURL
         adaptive_pricing: { enabled: false },
         integration_identifier: 'payload-forms_qhvkzmtw',
       }, { idempotencyKey: key })
-      const refusedFor = (error: unknown, param: string) => error instanceof Stripe.errors.StripeInvalidRequestError && error.param === param
       try {
         const session = await make(order.email, order.key).catch((error: unknown) => {
-          // Stripe is stricter about addresses than the form. They can type it there. No page was made, so another key is safe.
-          if (order.email && refusedFor(error, 'customer_email')) return make(undefined, `${order.key}-plain`)
+          // Stripe is stricter about addresses than the form, and doesn't always say what it refused. They can type it there. No page was made, so another key is safe.
+          if (order.email && refusalOf(error, order.expiresAt) === 'other') return make(undefined, `${order.key}-plain`)
           throw error
         })
         if (!session.url) throw new PlainError('Stripe made a payment page without an address.')
         return { id: session.id, url: session.url }
       } catch (error) {
-        if (refusedFor(error, 'expires_at')) return 'late'
+        const refused = refusalOf(error, order.expiresAt)
+        if (refused) return { refused, problem: refused === 'time' ? new PlainError('Stripe says that the payment page would close too soon or too late.') : plain(error) }
         if (error instanceof Stripe.errors.StripeIdempotencyError) throw new PlainError('Stripe already has another payment page for this. Nobody can pay on a new one before it says how that one ended.')
         throw plain(error)
       }
@@ -197,7 +243,8 @@ export function stripePayments(options: StripePaymentsOptions): PaymentProvider 
       // It can come from the address of a webhook, so anyone can write anything there.
       if (!NAME.test(name)) return 'missing'
       const { secretKey, webhookSecret } = (keys ? await keys(name, { payload }) : name === 'default' ? options : undefined) ?? {}
-      const mode = /^(?:sk|rk)_(test|live)_./.exec(secretKey ?? '')?.[1]
+      // The last kind is what Stripe's command line makes for a sandbox. There is none for real money.
+      const mode = /^(?:sk|rk)_(test|live)_./.exec(secretKey ?? '')?.[1] ?? /^rkcs_(test)_./.exec(secretKey ?? '')?.[1]
       if (!secretKey || !webhookSecret?.startsWith('whsec_') || !mode) return 'missing'
       if (mode === 'live' && (!live || apiURL)) return 'live'
       const known = connections.get(name)

@@ -81,7 +81,7 @@ export function createCollections(context: FormsContext): CollectionConfig[] {
             // Nobody could see the answers, and the editor would find out too late.
             if (!options.access?.readRestricted && restrictedIn(value as FormDefinition).length) return 'This site doesn’t say who may see restricted answers. Ask your developer to set `access.readRestricted`.'
             if (!(value as FormDefinition).payment) return true
-            const ready = await readyFor(context, req.payload, { id: id ?? '', title: String(data?.title ?? ''), doc: { ...data, ...(id !== undefined && { id }) } })
+            const ready = await readyFor(context, req.payload, { id: id ?? '', title: String(data?.title ?? ''), doc: { ...data, ...(id !== undefined && { id }) } }, { fresh: true })
             return typeof ready === 'string' ? sayNotReady(ready) : true
           }
           const more = issues.length > 5 ? ` And ${issues.length - 5} more.` : ''

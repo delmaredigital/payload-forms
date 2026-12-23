@@ -17,6 +17,8 @@ export interface PaymentToMake {
   heldUntil?: string
   place?: 'full' | 'missing'
   closed?: true
+  /** The payment service doesn't take an amount as small as this one. */
+  tooSmall?: true
 }
 /** What this tab knows about a payment before it has asked. */
 export interface PaymentStart { token: string; status?: PaymentToMake; /** They are on their way to the payment page. */ leaving?: boolean; /** They come from the payment page, and it says that they paid. */ returned?: boolean }

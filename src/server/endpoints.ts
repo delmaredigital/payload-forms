@@ -16,7 +16,7 @@ import { safeMessage } from './log.js'
 import { newId } from './ids.js'
 import { finishDeletions } from './deletions.js'
 import { alone, startSteps } from './mongo.js'
-import { belongsTo, clearRefused, keepOrphan, noteRefused, pay, PAYMENT_LABELS, paymentStatus, payingLink, readToken, readyFor, RETURN, returnPage, sayNotReady, sayRefused, settleOverdue, settlePayment, startPayment, stopPaying, tokenOf, type PaymentStatus } from './payments.js'
+import { belongsTo, clearRefused, keepOrphan, noteRefused, pay, PAYMENT_LABELS, paymentStatus, payingLink, readToken, readyFor, RETURN, returnPage, sayNotReady, settleOverdue, settlePayment, startPayment, stopPaying, tokenOf, warningsFor, type PaymentStatus } from './payments.js'
 import { openRegister, placesNow, type Booking, type Full } from './places.js'
 import { cancel, complete, digestOf, findStarted, lookAgain, settleStarted, type Completed, type StartedResponse, type Todo } from './responses.js'
 import { createMemoryStore } from './rateLimit.js'
@@ -589,10 +589,10 @@ export function createEndpoints(context: FormsContext): Endpoint[] {
       const id = toId(context, payload, req.routeParams?.id)
       const form = req.user && id !== undefined ? await payload.findByID({ collection: slugs.forms, id, draft: true, depth: 0, disableErrors: true, req, overrideAccess: false }) as unknown as { id: number | string; title: string } | null : null
       if (!form) return refuse(req, 'notFound')
-      const ready = await readyFor(context, payload, { id: form.id, title: form.title, doc: form })
+      const ready = await readyFor(context, payload, { id: form.id, title: form.title, doc: form }, { fresh: true })
       if (typeof ready === 'string') return reply(req, { ready: false, message: sayNotReady(ready) }, 200)
-      const warning = await sayRefused(context, payload, ready.account)
-      return reply(req, { ready: true, test: ready.connection.test, ...(warning && { warning }) }, 200)
+      const warnings = await warningsFor(context, payload, form.id, ready)
+      return reply(req, { ready: true, test: ready.connection.test, ...(warnings.length > 0 && { warnings }) }, 200)
     },
   }
 

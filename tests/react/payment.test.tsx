@@ -167,6 +167,7 @@ describe('coming back', () => {
     [{ state: 'paid', place: 'missing' }, 'You’ve paid, but you don’t have a place', []],
     [{ state: 'unpaid', closed: true }, 'You can’t pay for this anymore', []],
     [{ state: 'unpaid', place: 'full' }, 'There are no places left', []],
+    [{ state: 'unpaid', tooSmall: true }, 'This amount is too small to pay', []],
     [{ state: 'waiting' }, 'You’re on the waiting list', []],
   ])('says so for %j', async (more, title, buttons) => {
     back(TOKEN)

@@ -81,7 +81,7 @@ describe('a payment in the builder', () => {
 
   it('says when Stripe’s messages can’t be accepted', async () => {
     const warning = 'Stripe’s messages about payments reach this site, but it can’t accept them.'
-    open({ definition: { ...definition, payment: { currency: 'EUR', amount: 5, description: 'x' } } }, { connection: { ready: true, test: true, warning } })
+    open({ definition: { ...definition, payment: { currency: 'EUR', amount: 5, description: 'x' } } }, { connection: { ready: true, test: true, warnings: [warning] } })
     await user.click(button('Settings'))
     expect(await screen.findByText(warning)).toBeTruthy()
     expect(screen.getByText(/No real money moves\. Pay with the card number 4242/)).toBeTruthy()

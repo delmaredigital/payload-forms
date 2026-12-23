@@ -40,13 +40,25 @@ export type PaymentLook =
   /** The service doesn't know it with these keys. */
   | { state: 'unknown' }
   | { state: 'processing' | 'failed'; reference?: string; link?: string }
-  | { state: 'paid'; reference?: string; link?: string; units: number; currency: string; /** In the smallest unit. */ refunded: number; dispute?: 'open' | 'lost'; at?: string }
+  | { state: 'paid'; reference?: string; link?: string; units: number; currency: string; /** In the smallest unit. Undefined when the key may not read it. */ refunded: number | undefined; /** `unknown` when there can be one, and the key may not read it. */ dispute?: 'open' | 'lost' | 'unknown'; at?: string }
+
+/**
+ * Why no page was made. The same request would get the same answer for a day,
+ * so the next one needs another key. `time`: it would close too soon or too
+ * late. `amount`: too small. `key`: the key was refused. `service`: something
+ * went wrong over there.
+ */
+export interface Refusal { refused: 'time' | 'amount' | 'key' | 'service' | 'other'; problem: Error }
+/** What the key may do. `refused` when nobody can pay with it, `lacks` names the permissions it should have as well. */
+export interface KeyCheck { refused: boolean; lacks: readonly string[] }
 
 export interface PaymentAccount {
   /** No real money moves. */
   test: boolean
-  /** `late` when no page was made, because the time it should close at is too near. Fails when there is another page for the same key. */
-  create(order: PaymentOrder): Promise<{ id: string; url: string } | 'late'>
+  /** Asks the service whether it takes the key. Fails when it can't be reached. `thorough` also tries whether the key may do more than read. */
+  check(thorough: boolean): Promise<KeyCheck>
+  /** Fails when it isn't known whether a page was made, or when there is another one for the same key. */
+  create(order: PaymentOrder): Promise<{ id: string; url: string } | Refusal>
   look(id: string): Promise<PaymentLook>
   /** Closes a page, if nobody has paid there yet, and says how it stands then. */
   close(id: string): Promise<PaymentLook>

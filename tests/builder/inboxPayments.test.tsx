@@ -61,7 +61,7 @@ describe('payments in the inbox', () => {
   it('shows how each one stands', async () => {
     const container = await open()
     const rows = screen.getAllByRole('row').slice(1).map((row) => within(row).getAllByRole('cell').slice(3, 5).map((cell) => cell.textContent))
-    expect(rows).toEqual([['Kept until they pay', 'Not paid · €25.00 Test'], ['Has a place', 'Paid · €25.00 Test'], ['Canceled', 'Paid, but no place · €25.00 Test'], ['Has a place', 'Partly refunded · €25.00 Test'], ['Has a place', '']])
+    expect(rows).toEqual([['Not paid · €25.00 Test', 'Kept until they pay'], ['Paid · €25.00 Test', 'Has a place'], ['Paid, but no place · €25.00 Test', 'Canceled'], ['Partly refunded · €25.00 Test', 'Has a place'], ['', 'Has a place']])
     expect((await axe.run(container, { rules: { 'color-contrast': { enabled: false } } })).violations.map(({ id, nodes }) => `${id}: ${nodes[0]?.html}`)).toEqual([])
   })
 
@@ -94,7 +94,7 @@ describe('payments in the inbox', () => {
     // Once the money is back, there is nothing left to do.
     Object.assign(docs[3], { payment: 'refunded', paymentProblem: { kind: 'deleted' } })
     await open('Grace')
-    expect(screen.getAllByRole('row').slice(2, 5).map((row) => within(row).getAllByRole('cell')[4]!.textContent)).toEqual(['Paid twice · €25.00 Test', 'Paid, but deleted · €25.00 Test', 'Refunded · €25.00 Test'])
+    expect(screen.getAllByRole('row').slice(2, 5).map((row) => within(row).getAllByRole('cell')[3]!.textContent)).toEqual(['Paid twice · €25.00 Test', 'Paid, but deleted · €25.00 Test', 'Refunded · €25.00 Test'])
     expect(money().getByText('They paid for this a second time. Refund one of the two payments in Stripe.')).toBeTruthy()
     expect(money().getAllByRole('link').map((link) => link.getAttribute('href'))).toEqual([stripe, other])
     await user.click(screen.getByRole('cell', { name: /Paid, but deleted/ }))

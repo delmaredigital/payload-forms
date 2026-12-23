@@ -87,6 +87,8 @@ export const fr: Record<string, string> = {
   payFailedMessage: 'Nous avons bien reçu vos réponses, mais pas l’argent. Vous pouvez réessayer.',
   payFullTitle: 'Il n’y a plus de places',
   payFullMessage: 'Votre place n’était réservée que tant que la page de paiement était ouverte. Vous n’avez rien payé.',
+  payTooSmallTitle: 'Ce montant est trop faible pour être payé',
+  payTooSmallMessage: 'Nous avons bien reçu vos réponses, mais un montant aussi faible que {amount} ne peut pas être payé. Si vous avez choisi le montant, indiquez-en un plus élevé. Sinon, contactez-nous.',
   payNoPlaceTitle: 'Vous avez payé, mais vous n’avez pas de place',
   payNoPlaceMessage: 'Nous avons bien reçu vos réponses et vos {amount}. Nous vous contacterons à ce sujet.',
   payClosedTitle: 'Il n’est plus possible de payer',

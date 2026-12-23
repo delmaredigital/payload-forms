@@ -113,8 +113,8 @@ function Paying({ start, url, context, done, waiting, onChange, onGone, onSettle
     return () => removeEventListener('pageshow', back)
   }, [start])
 
-  const { state, amount = 0, currency = '', place, closed, heldUntil, url: page } = status ?? {}
-  const shown = mode === 'idle' ? `${state}:${place}:${closed}` : mode
+  const { state, amount = 0, currency = '', place, closed, tooSmall, heldUntil, url: page } = status ?? {}
+  const shown = mode === 'idle' ? `${state}:${place}:${closed}:${tooSmall}` : mode
   useEffect(() => {
     root.current?.focus({ preventScroll: true })
     const top = root.current?.getBoundingClientRect().top ?? 0
@@ -155,6 +155,7 @@ function Paying({ start, url, context, done, waiting, onChange, onGone, onSettle
     if (state === 'processing') return screen(texts('payOnItsWayTitle'), texts('payOnItsWayMessage'))
     if (state === 'paid') return place === 'missing' ? screen(texts('payNoPlaceTitle'), texts('payNoPlaceMessage', { amount: money })) : <><div ref={root} tabIndex={-1} className="pf__step">{done}</div><p className="pf__paid">{texts('payPaid', { amount: money })}</p></>
     if (closed) return screen(texts('payClosedTitle'), texts('payClosedMessage'))
+    if (tooSmall) return screen(texts('payTooSmallTitle'), texts('payTooSmallMessage', { amount: money }), change)
     if (place === 'full') return screen(texts('payFullTitle'), texts('payFullMessage'), change)
     if (state === 'failed') return screen(texts('payFailedTitle'), texts('payFailedMessage'), payNow)
     return screen(texts('payOpenTitle'), until ? `${texts('payOpenMessage')} ${texts('payUntil', { time: until })}` : texts('payOpenMessage'), payNow)

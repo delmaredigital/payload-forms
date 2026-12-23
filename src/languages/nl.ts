@@ -87,6 +87,8 @@ export const nl: Record<string, string> = {
   payFailedMessage: 'We hebben uw antwoorden ontvangen, maar geen geld. U kunt het opnieuw proberen.',
   payFullTitle: 'Er zijn geen plaatsen meer',
   payFullMessage: 'Uw plaats was alleen gereserveerd zolang de betaalpagina open was. U hebt niets betaald.',
+  payTooSmallTitle: 'Dit bedrag is te klein om te betalen',
+  payTooSmallMessage: 'We hebben uw antwoorden ontvangen, maar bedragen zo klein als {amount} kunnen niet worden betaald. Hebt u het bedrag zelf gekozen, vul dan een hoger bedrag in. Neem anders contact met ons op.',
   payNoPlaceTitle: 'U hebt betaald, maar u hebt geen plaats',
   payNoPlaceMessage: 'We hebben uw antwoorden en uw {amount} ontvangen. We nemen hierover contact met u op.',
   payClosedTitle: 'U kunt hier niet meer voor betalen',

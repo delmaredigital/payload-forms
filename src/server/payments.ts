@@ -11,7 +11,7 @@ import { latestVersion, toId } from './live.js'
 import { claim, DELETED, hasNote, leaveNote, release } from './locks.js'
 import { safeMessage } from './log.js'
 import type { FormInfo, FormsContext } from './options.js'
-import type { AccountProblem, PaymentAccount, PaymentLook, PaymentPage } from './paymentProvider.js'
+import type { AccountProblem, KeyCheck, PaymentAccount, PaymentLook, PaymentPage } from './paymentProvider.js'
 import { pause, type Booking } from './places.js'
 import { complete, dueNow, settleGrant, type StartedResponse } from './responses.js'
 import { newId } from './ids.js'
@@ -106,9 +106,41 @@ export const PAYMENT_LABELS: Record<PaymentState, string> = {
   unpaid: 'Not paid', processing: 'On its way', paid: 'Paid', failed: 'Payment failed', partlyRefunded: 'Partly refunded', refunded: 'Refunded', disputed: 'Disputed', disputeLost: 'Dispute lost',
 }
 
-type NotReady = 'none' | 'address' | AccountProblem
+/** What the service said about the keys, for as long as this server runs. */
+const checked = new WeakMap<PaymentAccount, { at: number; found?: KeyCheck; asking?: Promise<void> }>()
+/**
+ * Whether the service takes the key, and what the key lacks. Undefined when it
+ * can't be reached: that passes, so nobody closes a form because of it. A good
+ * answer counts until a payment page is refused. `fresh` is for whoever is
+ * setting it up.
+ */
+async function checkKey(payload: Payload, account: string, connection: PaymentAccount, fresh = false): Promise<KeyCheck | undefined> {
+  const known = checked.get(connection)
+  if (known?.asking) await known.asking
+  else if (!known || Date.now() - known.at > (fresh ? 5_000 : known.found && !known.found.refused ? Infinity : MINUTE)) {
+    const next: NonNullable<typeof known> = { at: Date.now(), ...(known?.found && { found: known.found }) }
+    next.asking = connection.check(fresh || Boolean(known?.found?.refused)).then((found) => sayKey(payload, account, next, found), (error: unknown) => {
+      payload.logger.warn({ msg: `[payload-forms] could not check the key of the payment account “${account}”: ${safeMessage(error)}` })
+    }).finally(() => { delete next.asking })
+    checked.set(connection, next)
+    await next.asking
+  }
+  return checked.get(connection)?.found
+}
+/** The log hears about it once, not with every visitor. */
+function sayKey(payload: Payload, account: string, known: { found?: KeyCheck }, found: KeyCheck) {
+  const before = known.found
+  known.found = found
+  if (same(before, found) || !(found.refused || found.lacks.length)) return
+  const lacks = found.lacks.length ? `, because it lacks these permissions: ${found.lacks.join(', ')}` : ''
+  payload.logger.error({ msg: found.refused
+    ? `[payload-forms] Stripe refuses the key of the payment account “${account}”${lacks}. Its forms with a payment are closed. Check that the key is complete, and that nobody has deleted, replaced or changed it in Stripe.`
+    : `[payload-forms] the key of the payment account “${account}” may not read everything it should${lacks}. Payments show as paid, but refunds, disputes or failed payments can be missing. Add the permissions to the key in Stripe.` })
+}
+
+type NotReady = 'none' | 'address' | 'refused' | AccountProblem
 /** Whether a form can take money right now, and why not. */
-export async function readyFor({ options }: FormsContext, payload: Payload, form: FormInfo): Promise<{ account: string; connection: PaymentAccount } | NotReady> {
+export async function readyFor({ options }: FormsContext, payload: Payload, form: FormInfo, { fresh }: { fresh?: boolean } = {}): Promise<{ account: string; connection: PaymentAccount } | NotReady> {
   const provider = options.payments
   if (!provider) return 'none'
   try {
@@ -117,7 +149,8 @@ export async function readyFor({ options }: FormsContext, payload: Payload, form
     const connection = await provider.open(account, payload)
     if (typeof connection === 'string') return connection
     // Otherwise nobody could come back after paying.
-    return MAY_BE_LOCAL() || (await originsOf(options, payload, form)).size ? { account, connection } : 'address'
+    if (!MAY_BE_LOCAL() && !(await originsOf(options, payload, form)).size) return 'address'
+    return (await checkKey(payload, account, connection, fresh))?.refused ? 'refused' : { account, connection }
   } catch (error) {
     payload.logger.error({ msg: `[payload-forms] could not find out which payment account form ${form.id} uses: ${safeMessage(error)}` })
     return 'missing'
@@ -128,6 +161,7 @@ export const sayNotReady = (problem: NotReady): string => ({
   none: 'This site can’t take payments yet. Ask your developer to set them up, or remove the payment under Settings.',
   missing: 'Stripe isn’t connected for this form yet. Ask your developer to add its keys, or remove the payment under Settings.',
   live: 'This site has a key for real payments, but only test payments are switched on. Ask your developer.',
+  refused: 'Stripe doesn’t accept this site’s key, so nobody could pay. Ask your developer to check the key and its permissions.',
   address: 'This site doesn’t say what its own address is, so nobody could come back after paying. Ask your developer to set `serverURL`, or `origins` of `stripePayments`.',
 }[problem])
 
@@ -253,6 +287,7 @@ async function look(context: FormsContext, payload: Payload, doc: PaymentDoc): P
   // The site takes real payments now, or has another test account. No money is in play, so the clock may decide.
   if (found.state === 'unknown' && doc.paymentTest && isOwed(doc.payment) && (until ?? 0) < Date.now()) return doc.payment === 'processing' ? GONE : { state: 'expired' }
   if (found.state === 'unknown') throw new Error(`The payment of response ${doc.id} can’t be found with the keys of the account “${doc.paymentAccount}”.`)
+  if (found.state === 'paid' && found.dispute === 'unknown') payload.logger.error({ msg: `[payload-forms] Stripe doesn’t say how the dispute about the payment of response ${doc.id} stands, if there is one, because the key lacks the permission Disputes (Read). Add it to the key in Stripe.` })
   return found
 }
 
@@ -269,7 +304,10 @@ function decide(doc: PaymentDoc, found: PaymentLook | undefined): { data: Partia
   // A bank can take two weeks.
   if (found.state === 'processing') return { data: { payment: 'processing', ...about }, checkAt: Date.now() + DAY }
   if (found.state !== 'paid') return { data: {}, checkAt: null }
-  const { units, currency, refunded, dispute, at } = found
+  const { units, currency, at } = found
+  // What the key may not read stays as we knew it.
+  const refunded = found.refunded ?? toUnits(doc.paymentRefunded ?? 0, currency)
+  const dispute = found.dispute === 'unknown' ? { disputed: 'open', disputeLost: 'lost' }[doc.payment as string] : found.dispute
   const payment: PaymentState = dispute === 'lost' ? 'disputeLost' : dispute ? 'disputed' : refunded >= units && units > 0 ? 'refunded' : refunded ? 'partlyRefunded' : 'paid'
   return {
     data: { payment, paymentAttempt: over, ...about, paymentAmount: fromUnits(units, currency), paymentCurrency: currency, paymentRefunded: refunded ? fromUnits(refunded, currency) : null, paidAt: doc.paidAt ?? at ?? inTime(Date.now()) },
@@ -349,7 +387,7 @@ async function adopt(context: FormsContext, payload: Payload, doc: PaymentDoc, {
   const other = attempt.session && (isPaid(doc.payment) || !attempt.over) ? await connection.close(attempt.session) : undefined
   if (other?.state === 'paid' || other?.state === 'processing') {
     // Once one of them is given back in full, it's settled.
-    const paymentProblem: PaymentTrouble | null = found.state !== 'paid' || found.refunded < found.units
+    const paymentProblem: PaymentTrouble | null = found.state !== 'paid' || (found.refunded ?? 0) < found.units
       ? { kind: 'twice', session, ...(found.reference && { reference: found.reference }), ...(found.link && { link: found.link }), ...(found.state === 'paid' && { amount: fromUnits(found.units, found.currency), currency: found.currency }) } : null
     if (same(sorted(doc.paymentProblem), sorted(paymentProblem))) return false
     if (paymentProblem) payload.logger.error({ msg: `[payload-forms] response ${doc.id} was paid twice. Refund one of the two payments in Stripe: ${doc.paymentReference ?? attempt.session} or ${found.reference ?? session}.` })
@@ -431,6 +469,8 @@ export interface PaymentStatus {
   place?: 'full' | 'missing'
   /** They can't start to pay anymore, because the form is closed or the team canceled their place. */
   closed?: true
+  /** Stripe doesn't take an amount as small as this one. */
+  tooSmall?: true
 }
 function statusOf(doc: PaymentDoc): PaymentStatus {
   const { payment, booking, paymentHold, paymentAttempt } = doc
@@ -459,16 +499,30 @@ async function createPage(context: FormsContext, payload: Payload, doc: PaymentD
   const { localization } = payload.config
   const email = payment?.email !== undefined && !isEncrypted(doc.answers) && isRecord(doc.answers) ? own(doc.answers as Answers, payment.email) : undefined
   const token = tokenOf(payload, doc)
-  return connection.create({
+  const made = await connection.create({
     response: String(doc.id), form: String(doc.form), site: siteOf(payload), key: `payload-forms-${doc.id}-${number}`, number, units, currency: doc.paymentCurrency!,
     description: resolveText(payment?.description, locale, localization ? localization.defaultLocale : undefined).trim().slice(0, 250) || 'Payment',
     ...(typeof email === 'string' && { email }), locale, donation: payment?.donation, expiresAt: until, success: backTo(page, token, true), cancel: backTo(page, token),
   })
+  // From the next visitor on, the form is closed.
+  if ('refused' in made && made.refused === 'key') {
+    checked.delete(connection)
+    await checkKey(payload, doc.paymentAccount!, connection, true)
+  }
+  return made
+}
+
+/** Begins a new attempt, with a new key at the service. How long a place can be kept is up to the form as it is now. */
+async function startOver(context: FormsContext, payload: Payload, doc: PaymentDoc, { number, page, units }: Attempt): Promise<boolean> {
+  const latest = await latestVersion(context, payload, doc.form)
+  const until = untilOf(latest?.definition ?? { pages: [] })
+  return change(context, payload, doc, { payment: 'unpaid', paymentAttempt: { number: number + 1, page, units, at: Date.now(), until }, paymentCheckAt: inTime(until + GRACE) })
 }
 
 /** Gives the address where someone pays for their response. Asked twice, also at the same moment, it is the same one. */
 export async function pay(context: FormsContext, payload: Payload, id: Id, { mayStart }: { /** Whether the form still takes responses. A page that is open can be used either way. */ mayStart: boolean }): Promise<PaymentStatus | undefined> {
   const end = Date.now() + PATIENCE * 2
+  let again = false
   for (let tries = 0; tries === 0 || Date.now() < end; tries++) {
     const doc = await read(context, payload, id)
     if (!doc?.payment || !doc.paymentAttempt || doc.state === 'cancelled') return
@@ -482,11 +536,8 @@ export async function pay(context: FormsContext, payload: Payload, id: Id, { may
     if (Date.now() - (attempt.leaving ?? 0) < LEAVING) { await pause(tries); continue }
     if (attempt.over || !attempt.number) {
       if (!mayStart) return { ...status, closed: true }
-      // How long a place can be kept is up to the form as it is now.
-      const latest = await latestVersion(context, payload, doc.form)
-      const until = untilOf(latest?.definition ?? { pages: [] })
       // Written down before anything is asked for. Who comes at the same moment goes on with this one.
-      await change(context, payload, doc, { payment: 'unpaid', paymentAttempt: { number: attempt.number + 1, page: attempt.page, units: attempt.units, at: Date.now(), until }, paymentCheckAt: inTime(until + GRACE) })
+      await startOver(context, payload, doc, attempt)
       continue
     }
     if (attempt.session) {
@@ -503,10 +554,25 @@ export async function pay(context: FormsContext, payload: Payload, id: Id, { may
       return { ...status, place: 'full' }
     }
     // If an earlier try made a page after all, it has closed by now, and nobody ever got its address.
-    const page = Date.now() >= attempt.until ? 'late' as const : await createPage(context, payload, doc)
-    if (page === 'late') {
-      if (Date.now() - (attempt.at ?? 0) < MINUTE) throw new Error('The payment service says that the page would close too soon or too late. Check the clock of this server.')
-      await change(context, payload, doc, { paymentAttempt: { ...attempt, over: true } }); continue }
+    if (Date.now() >= attempt.until) { await change(context, payload, doc, { paymentAttempt: { ...attempt, over: true } }); continue }
+    const page = await createPage(context, payload, doc)
+    if ('refused' in page) {
+      const { refused, problem } = page
+      if (refused === 'amount') {
+        // Nobody can pay this, so the place is free again.
+        if (!(await change(context, payload, doc, { paymentAttempt: { ...attempt, over: true }, paymentCheckAt: inTime(Date.now()) }))) { await pause(tries); continue }
+        await noteTooSmall(context, payload, doc)
+        await deliverAll(context, payload, (await settlePayment(context, payload, id))?.ready ?? [])
+        const now = await paymentStatus(context, payload, id)
+        return now && { ...now, tooSmall: true }
+      }
+      // That request will never get another answer, so the next one is a new one. A page nobody has the address of does no harm.
+      if (!(await startOver(context, payload, doc, attempt))) { await pause(tries); continue }
+      if (again && refused === 'time') throw new Error(`${problem.message} Check the clock of this server.`)
+      if (again || (refused !== 'time' && refused !== 'service')) throw problem
+      again = true
+      continue
+    }
     if (await change(context, payload, doc, { paymentAttempt: { ...attempt, session: page.id } })) return { ...status, url: page.url }
     await pause(tries)
   }
@@ -602,7 +668,7 @@ export async function keepOrphan(context: FormsContext, payload: Payload, connec
   // Only the site that made the page knows whether its response should be there.
   if (page.site !== siteOf(payload) || await hasNote(payload, slugs.locks, DELETED + page.session)) return
   const found = await connection.look(page.session)
-  if (found.state !== 'paid' || found.refunded >= found.units) return
+  if (found.state !== 'paid' || (found.refunded ?? 0) >= found.units) return
   const what = `${formatMoney(fromUnits(found.units, found.currency), found.currency)} was paid for response ${page.response} to form ${page.form}, which has been deleted. Refund the payment in Stripe if they should have it back: ${found.link ?? page.session}`
   const id = toId(context, payload, page.form)
   const form = id === undefined ? null : await payload.findByID({ collection: slugs.forms, id, draft: false, depth: 0, disableErrors: true, overrideAccess: true }) as unknown as { id: Id; title: string } | null
@@ -647,9 +713,29 @@ export async function noteRefused(context: FormsContext, payload: Payload, accou
   if (doc && Date.parse(doc.paymentCheckAt ?? '') > Date.now()) await change(context, payload, doc, { paymentCheckAt: inTime(Date.now()) })
 }
 export const clearRefused = ({ slugs }: FormsContext, payload: Payload, account: string) => release(payload, slugs.locks, { key: refusedKey(account) })
-/** In English, for the builder. Empty when Stripe's messages come in as they should. */
-export const sayRefused = async ({ slugs }: FormsContext, payload: Payload, account: string): Promise<string | undefined> => (await hasNote(payload, slugs.locks, refusedKey(account))
-  ? 'Stripe’s messages about payments reach this site, but it can’t accept them. Payments show up late until that is fixed. Ask your developer to check the webhook secret and the format of the webhook.' : undefined)
+
+/** Goes away with the next version of the form, or a day after the last time it happened. */
+const smallKey = (form: Id, version: Id) => `small:${form}:${version}`
+/**
+ * The smallest amount depends on the currency of the Stripe account, which
+ * Stripe doesn't tell, and on the rates of the day. So only Stripe can say it.
+ */
+async function noteTooSmall({ slugs }: FormsContext, payload: Payload, { id, form, version, paymentAmount, paymentCurrency }: PaymentDoc): Promise<void> {
+  payload.logger.error({ msg: `[payload-forms] response ${id} to form ${form} can’t be paid, because Stripe doesn’t take an amount as small as ${formatMoney(paymentAmount ?? 0, paymentCurrency ?? '')} on this account. Set a higher price, or a higher smallest amount.` })
+  await claim(payload, slugs.locks, smallKey(form, version))
+}
+
+/** What someone should look into, in English, for the builder. */
+export async function warningsFor(context: FormsContext, payload: Payload, form: Id, { account, connection }: { account: string; connection: PaymentAccount }): Promise<string[]> {
+  const { slugs } = context
+  const latest = await latestVersion(context, payload, form)
+  const lacks = checked.get(connection)?.found?.lacks ?? []
+  return [
+    ...(await hasNote(payload, slugs.locks, refusedKey(account)) ? ['Stripe’s messages about payments reach this site, but it can’t accept them. Payments show up late until that is fixed. Ask your developer to check the webhook secret and the format of the webhook.'] : []),
+    ...(lacks.length ? [`This site can’t see everything about its payments in Stripe, so refunds, disputes or failed payments can be missing in the responses. Ask your developer to give the key these permissions: ${lacks.join(', ')}.`] : []),
+    ...(latest && await hasNote(payload, slugs.locks, smallKey(form, latest.id)) ? ['Someone couldn’t pay, because Stripe doesn’t take an amount this small. Set a higher price here, or a higher smallest amount in the question, and publish the form.'] : []),
+  ]
+}
 
 /** Lets the next tasks close the payment page of a response that someone puts in the trash, and give its place back. */
 export const stopInTrash = ({ slugs }: FormsContext): CollectionAfterChangeHook => async ({ doc, previousDoc, operation, req }) => {

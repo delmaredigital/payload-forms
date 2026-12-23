@@ -274,7 +274,7 @@ export function Inbox({ form, settings: { slugs, actions, encrypted, users, paym
             <table>
               <thead><tr>
                 <th scope="col"><input type="checkbox" aria-label={t('Select all on this page')} checked={all} onChange={() => setPicked(all ? new Set() : new Set(docs.map(({ id }) => id)))} /></th>
-                <th scope="col">{t('Sent')}</th><th scope="col">{stages.length ? t('Stage') : t('Status')}</th>{assigned && <th scope="col">{t('Assigned to')}</th>}{limited && <th scope="col">{t('Place')}</th>}{paid && <th scope="col">{t('Payment')}</th>}
+                <th scope="col">{t('Sent')}</th><th scope="col">{stages.length ? t('Stage') : t('Status')}</th>{assigned && <th scope="col">{t('Assigned to')}</th>}{paid && <th scope="col">{t('Payment')}</th>}{limited && <th scope="col">{t('Place')}</th>}
                 {columns.map(({ question, removed }) => <th key={question.id} scope="col" title={labelOf(question, t)}>{labelOf(question, t)}{removed && <span className="pfb-removed"> {t('(removed)')}</span>}</th>)}
               </tr></thead>
               <tbody>
@@ -289,8 +289,8 @@ export function Inbox({ form, settings: { slugs, actions, encrypted, users, paym
                       <td><button type="button" className="pfb-link" onClick={() => setOpen(doc.id)}>{when(doc.createdAt, t)}</button></td>
                       <td>{sayPlace(stages, doc, t)}</td>
                       {assigned && <td>{doc.assignee === undefined || doc.assignee === null ? '' : personOf(doc.assignee)}</td>}
-                      {limited && <td>{t(sayBooking(doc))}</td>}
                       {paid && <td className="pfb-paid"><PaymentCell response={doc} /></td>}
+                      {limited && <td>{t(sayBooking(doc))}</td>}
                       {columns.map(({ question }) => <td key={question.id}>{doc.withheld?.includes(question.id) ? <span style={{ color: 'var(--mut)' }}>{t('Restricted')}</span> : question.id in answers ? sayAnswer(asked.get(question.id) ?? question, answers[question.id], ops.typesFor(definition ?? versions[0]!.definition, types), t) : ''}</td>)}
                     </tr>
                   )

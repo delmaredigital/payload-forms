@@ -21,6 +21,8 @@ export const paymentTexts: Record<string, string> = {
   payFailedMessage: 'We’ve got your answers, but no money arrived. You can try again.',
   payFullTitle: 'There are no places left',
   payFullMessage: 'Your place was only kept while the payment page was open. You haven’t paid anything.',
+  payTooSmallTitle: 'This amount is too small to pay',
+  payTooSmallMessage: 'We’ve got your answers, but payments as small as {amount} aren’t possible. If you chose the amount, enter a higher one. Otherwise, please contact us.',
   payNoPlaceTitle: 'You’ve paid, but you don’t have a place',
   payNoPlaceMessage: 'We’ve got your answers and your {amount}. We’ll contact you about it.',
   payClosedTitle: 'You can’t pay for this anymore',
