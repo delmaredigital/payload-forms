@@ -111,7 +111,8 @@ describe('coming back', () => {
   it('says not to pay again when it takes long', async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true })
     back(`${TOKEN}.paid`)
-    says.payment = [status()]
+    // Not even the server can find out for now.
+    says.payment = [...Array<object>(10).fill(status()), { ok: false, error: 'unavailable' }]
     render(<PayloadForm form={form()} />)
     await act(() => vi.advanceTimersByTimeAsync(60_000))
     expect(await heading('Your payment hasn’t shown up yet')).toBeTruthy()
@@ -119,6 +120,82 @@ describe('coming back', () => {
     says.payment = [status({ state: 'paid' })]
     await userEvent.setup({ advanceTimers: vi.advanceTimersByTime }).click(button('Check again'))
     expect(await heading('See you soon')).toBeTruthy()
+    expect(asked().at(-1)).toEqual({ token: TOKEN, check: true })
+  })
+
+  it.each<[string, Partial<FormToShow>]>([['open', {}], ['closed', { closed: true }]])('still waits after a reload when the form is %s, until the server knows', async (_, more) => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    const onPaid = vi.fn()
+    back(`${TOKEN}.paid`)
+    says.payment = [status()]
+    const load = () => render(<StrictMode><PayloadForm form={form(undefined, more)} onPaid={onPaid} /></StrictMode>)
+    for (let i = 0; i < 3; i++) {
+      load()
+      await act(() => vi.advanceTimersByTimeAsync(8000))
+      expect(await heading('Checking your payment…')).toBeTruthy()
+      expect(screen.queryByRole('button')).toBeNull()
+      cleanup()
+    }
+    says.payment = [status({ state: 'paid' })]
+    for (let i = 0; i < 2; i++) {
+      load()
+      if (i === 0 || more.closed) expect(await heading('See you soon')).toBeTruthy()
+      else expect(await screen.findByRole('textbox', { name: 'Name' })).toBeTruthy()
+      cleanup()
+    }
+    expect(onPaid).toHaveBeenCalledTimes(1)
+    expect(location.search).toBe(more.closed ? `?x=1&pf-payment=${TOKEN}` : '?x=1')
+  })
+
+  it.each<[string, Partial<FormToShow>, boolean]>([['open', {}, true], ['closed', { closed: true }, true], ['closed, on a shared computer', { closed: true }, false]])('offers to pay in the end when nobody paid, whatever the address says, and the form is %s', async (_, more, remember) => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    back(`${TOKEN}.paid`)
+    says.payment = [status()]
+    const load = () => render(<PayloadForm form={form(undefined, more)} remember={remember} />)
+    load()
+    await act(() => vi.advanceTimersByTimeAsync(20_000))
+    expect(await heading('Checking your payment…')).toBeTruthy()
+    cleanup()
+    load()
+    await act(() => vi.advanceTimersByTimeAsync(40_000))
+    expect(await heading('You haven’t paid yet')).toBeTruthy()
+    expect(button('Pay €25.00')).toBeTruthy()
+    expect(asked().filter(({ check }) => check)).toHaveLength(1)
+    cleanup()
+    // From here on there is nothing to wait for.
+    load()
+    expect(await heading('You haven’t paid yet')).toBeTruthy()
+  })
+
+  it('offers to pay right after a reload when it failed, or when they came back without paying', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    for (const [address, more, title] of [[`${TOKEN}.paid`, { state: 'failed' }, 'Your payment didn’t go through'], [TOKEN, {}, 'You haven’t paid yet']] as const) {
+      back(`${TOKEN}.paid`)
+      says.payment = [status()]
+      render(<PayloadForm form={form()} />)
+      expect(await heading('Checking your payment…')).toBeTruthy()
+      cleanup()
+      if (address === TOKEN) back(TOKEN)
+      says.payment = [status(more)]
+      for (let i = 0; i < 2; i++) {
+        render(<PayloadForm form={form()} />)
+        expect(await heading(title)).toBeTruthy()
+        expect(button('Pay €25.00')).toBeTruthy()
+        cleanup()
+      }
+      sessionStorage.clear()
+    }
+  })
+
+  it('still waits when they look at another page and go back meanwhile', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    back(`${TOKEN}.paid`)
+    says.payment = [status()]
+    render(<PayloadForm form={form()} />)
+    expect(await heading('Checking your payment…')).toBeTruthy()
+    act(() => { dispatchEvent(Object.assign(new Event('pageshow'), { persisted: true })) })
+    await act(() => vi.advanceTimersByTimeAsync(5000))
+    expect(await heading('Checking your payment…')).toBeTruthy()
   })
 
   it('offers to pay, or to change the answers of this tab', async () => {

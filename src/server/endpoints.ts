@@ -16,7 +16,7 @@ import { safeMessage } from './log.js'
 import { newId } from './ids.js'
 import { finishDeletions } from './deletions.js'
 import { alone, startSteps } from './mongo.js'
-import { belongsTo, clearRefused, keepOrphan, noteRefused, pay, PAYMENT_LABELS, paymentStatus, payingLink, readToken, readyFor, RETURN, returnPage, sayNotReady, settleOverdue, settlePayment, startPayment, stopPaying, tokenOf, warningsFor, type PaymentStatus, type Startable } from './payments.js'
+import { belongsTo, checkPayment, clearRefused, keepOrphan, noteRefused, pay, PAYMENT_LABELS, paymentStatus, payingLink, readToken, readyFor, RETURN, returnPage, sayNotReady, settleOverdue, settlePayment, startPayment, stopPaying, tokenOf, warningsFor, type PaymentStatus, type Startable } from './payments.js'
 import { openRegister, placesNow, type Booking, type Full } from './places.js'
 import { cancel, complete, digestOf, findStarted, lookAgain, settleStarted, type Completed, type StartedResponse, type Todo } from './responses.js'
 import { createMemoryStore } from './rateLimit.js'
@@ -561,10 +561,10 @@ export function createEndpoints(context: FormsContext): Endpoint[] {
       if (form === undefined) return refuse(req, 'notFound')
       const body = await readJson(req, 10_000)
       if (!isRecord(body)) return refuse(req, 'badRequest')
-      const act = body.pay === true || body.stop === true
+      const act = body.pay === true || body.stop === true ? 'pay' : body.check === true ? 'check' : undefined
       const visitor = limit?.visitor(req)
       // A page that waits for its payment asks every few seconds.
-      if (limit && visitor && (await limit.store.hit(`${form}:${act ? 'pay' : 'paying'}:${visitor}`, limit.windowSeconds * 1000)) > limit.max * (act ? 1 : 10)) return refuse(req, 'tooManyRequests')
+      if (limit && visitor && (await limit.store.hit(`${form}:${act ?? 'paying'}:${visitor}`, limit.windowSeconds * 1000)) > limit.max * (act ? 1 : 10)) return refuse(req, 'tooManyRequests')
       const id = readToken(payload, form, body.token)
       if (id === undefined) return refuse(req, 'notFound')
       try {
@@ -574,7 +574,7 @@ export function createEndpoints(context: FormsContext): Endpoint[] {
           const allowed = Boolean(live && await mayRespond({ req, form: live.form }))
           // Someone who may not answer right now, for example because they are signed out, keeps what they were promised.
           status = await pay(context, payload, id, { mayStart: allowed && !live!.closed, paused: Boolean(live && (live.paused || (!allowed && !live.closed))) })
-        } else status = await (body.stop === true ? stopPaying : paymentStatus)(context, payload, id)
+        } else status = await (body.stop === true ? stopPaying : body.check === true ? checkPayment : paymentStatus)(context, payload, id)
         return status ? reply(req, { ok: true, payment: status } satisfies PaymentResult, 200) : refuse(req, 'notFound')
       } catch (error) {
         payload.logger.error({ msg: `[payload-forms] could not go on with the payment of response ${id}: ${safeMessage(error)}` })

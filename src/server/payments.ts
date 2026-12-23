@@ -593,6 +593,16 @@ export async function pay(context: FormsContext, payload: Payload, id: Id, { may
   throw new Error(`The payment of response ${id} is being changed by too many at the same moment.`)
 }
 
+/** For someone who says that they paid, while no webhook does: asks the payment service, and stores what it says. */
+export async function checkPayment(context: FormsContext, payload: Payload, id: Id): Promise<PaymentStatus | undefined> {
+  const status = await paymentStatus(context, payload, id)
+  if (status?.state !== 'unpaid') return status
+  const settled = await settlePayment(context, payload, id)
+  if (settled?.news) warnLate(payload, id)
+  await deliverAll(context, payload, settled?.ready ?? [])
+  return paymentStatus(context, payload, id)
+}
+
 /** Closes the payment page, so that nobody can pay for this anymore. Afterwards the payment says how it ended: they may just have paid. */
 export async function stopPaying(context: FormsContext, payload: Payload, id: Id): Promise<PaymentStatus | undefined> {
   for (let tries = 0; tries < 20; tries++) {
@@ -610,6 +620,7 @@ export async function stopPaying(context: FormsContext, payload: Payload, id: Id
   throw new Error(`The payment of response ${id} is being changed by too many at the same moment.`)
 }
 
+const warnLate = (payload: Payload, id: Id) => payload.logger.warn({ msg: `[payload-forms] the payment of response ${id} changed, and no webhook said so in time. Check the webhook endpoint in Stripe.` })
 async function deliverAll(context: FormsContext, payload: Payload, ready: readonly Id[]) {
   for (const id of ready) await deliver(context, payload, id)
 }
@@ -653,7 +664,7 @@ export async function settleOverdue(context: FormsContext, payload: Payload, { f
     try {
       const settled = await settlePayment(context, payload, id)
       ready.push(...settled?.ready ?? [])
-      if (settled?.news) payload.logger.warn({ msg: `[payload-forms] the payment of response ${id} changed, and no webhook said so in time. Check the webhook endpoint in Stripe.` })
+      if (settled?.news) warnLate(payload, id)
     } catch (error) {
       payload.logger.error({ msg: `[payload-forms] could not look after the payment of response ${id}: ${safeMessage(error)}` })
       // So that one that never works doesn't keep the others waiting.

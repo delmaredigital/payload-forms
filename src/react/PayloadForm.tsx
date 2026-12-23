@@ -10,7 +10,7 @@ import type { FieldProps, FormContext } from './fields.js'
 import type { UploadFile } from './FileField.js'
 import { Boundary } from './Boundary.js'
 import { createProgress } from './progress.js'
-import { takeReturn, type PaymentStart, type PaymentToMake } from './returning.js'
+import { endReturn, fromStored, takeReturn, toStored, type PaymentStart, type PaymentToMake } from './returning.js'
 import { DoneAction, Frame, Screen, StepView } from './stage.js'
 import { createTexts, textsFor, type Languages } from './texts.js'
 
@@ -253,24 +253,26 @@ function LiveForm(props: Omit<PayloadFormProps, 'extensions' | 'languages'>) {
     } catch { /* see above */ }
   }, [remember, storageKey])
   const paymentKey = `${storageKey}:payment`
-  const storePayment = useCallback((token?: string) => {
+  const storePayment = useCallback((payment?: PaymentStart) => {
     if (!remember) return
-    try { if (token) sessionStorage.setItem(paymentKey, token); else sessionStorage.removeItem(paymentKey) } catch { /* see above */ }
+    try { if (payment) sessionStorage.setItem(paymentKey, toStored(payment)); else sessionStorage.removeItem(paymentKey) } catch { /* see above */ }
   }, [remember, paymentKey])
   // Before anyone needs it, so that sending the form goes straight on to the payment page.
   const asksForMoney = Boolean(definition.payment)
   useEffect(() => { if (asksForMoney) void loadPayment().catch(() => undefined) }, [asksForMoney])
   useEffect(() => {
     if (isTest || send) return
-    let stored: string | null = null
-    if (remember) try { stored = sessionStorage.getItem(paymentKey) } catch { /* see above */ }
-    const start = takeReturn(form.id, form.closed) ?? (stored ? { token: stored } : undefined)
+    let item: string | null = null
+    if (remember) try { item = sessionStorage.getItem(paymentKey) } catch { /* see above */ }
+    const stored = item ? fromStored(item) : undefined
+    const back = takeReturn(form.id, form.closed)
+    const start = back ?? stored
     if (!start) return void (form.closed && setPlace('closed'))
-    if (start.token === payToken.current && !start.returned) return
+    if (start.token === payToken.current && !back?.returned) return
     payToken.current = start.token
     // Another response than the one from this tab, such as from an email.
-    setKept(start.token === stored)
-    storePayment(start.token)
+    setKept(start.token === stored?.token)
+    storePayment(start)
     setPaying(start)
     setPlace('pay')
   // The address counts, however the page got there.
@@ -382,7 +384,8 @@ function LiveForm(props: Omit<PayloadFormProps, 'extensions' | 'languages'>) {
         go('pay')
       } else if (owed && owed.state !== 'waiting' && result.ok) {
         // Everything stays, in case they come back to change something.
-        storePayment(payToken.current = owed.token)
+        payToken.current = owed.token
+        storePayment(owed)
         setKept(true)
         setPaying({ token: owed.token, status: owed, leaving: true })
         go('pay')
@@ -485,6 +488,7 @@ function LiveForm(props: Omit<PayloadFormProps, 'extensions' | 'languages'>) {
               key={paying.token} start={paying} url={`${serverURL}${path}/${form.id}/payment`} context={context} messages={messages} done={thanks} waiting={waitingNote()}
               pretend={isTest ? () => { forget(); go('done') } : undefined}
               onChange={kept && !form.closed ? () => { storePayment(); payToken.current = ''; key.current = ''; sentAs.current = ''; store(values); void load.current().catch(() => undefined); go(0) } : undefined}
+              onKnown={() => { storePayment({ token: paying.token }); endReturn(paying) }}
               onGone={() => { storePayment(); setPaying(undefined); go(form.closed ? 'closed' : isFull(live) ? 'full' : definition.welcome ? 'welcome' : 0) }}
               onSettled={({ state, amount, currency, test }) => { forget(); if (state === 'paid' && paying.returned && !thanked.current) { thanked.current = true; onPaid?.({ amount, currency, test: Boolean(test) }) } }}
             />

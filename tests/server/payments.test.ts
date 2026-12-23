@@ -863,6 +863,52 @@ describe('what a visitor can ask', () => {
     expect((await one(id, other)).booking).toBe('canceled')
   }, 20_000)
 
+  it('lets someone close a form with a date in the past while the key is refused, and not open it again', async () => {
+    const keys: StripePaymentsOptions['keys'] = vi.fn(() => undefined)
+    const own = { secretKey: 'sk_test_date', webhookSecret: 'whsec_sk_test_date' }
+    vi.mocked(keys).mockReturnValue(own)
+    const other = await paidSite({ payments: stripePayments({ account: () => 'a', keys, apiURL: stripe.url }) })
+    const { id } = await other.createForm({ definition: course({ amount: 25 }) })
+    const update = (data: object) => other.payload.update({ collection: 'forms', id, data: { ...data, _status: 'published' }, overrideAccess: true } as never)
+    const inDays = (days: number) => new Date(Date.now() + days * 86_400_000).toISOString()
+    stripe.refused.add(own.secretKey)
+    // An answer about the key counts for a few seconds.
+    later(1)
+    try {
+      await expect(update({ closesAt: inDays(1) })).rejects.toMatchObject({ status: 400 })
+      await update({ closesAt: inDays(-1) })
+      expect((await other.request('GET', `/forms/${id}/live`)).body).toEqual({ ok: false, error: 'closed' })
+      for (const closesAt of [null, inDays(1)]) await expect(update({ closesAt })).rejects.toMatchObject({ status: 400 })
+      expect((await other.request('GET', `/forms/${id}/live`)).body).toEqual({ ok: false, error: 'closed' })
+    } finally { stripe.refused.delete(own.secretKey) }
+    vi.setSystemTime(Date.now() + 60_000)
+    await update({ closesAt: null })
+    expect((await other.request('GET', `/forms/${id}/live`)).body.ok).not.toBe(false)
+  }, 20_000)
+
+  it('asks Stripe when someone says they paid and no event has come, and not once it knows', async () => {
+    const warn = vi.spyOn(site.payload.logger, 'warn')
+    const { id } = await site.createForm({ definition: course({ amount: 25, email: 'email' }), followUps: [email('thanks')] })
+    const { url, token } = (await send(id)).body.payment
+    expect((await ask(id, token, { check: true })).payment).toMatchObject({ state: 'unpaid' })
+    expect(warn).not.toHaveBeenCalled()
+    await stripe.pay(sessionIn(url))
+    expect((await ask(id, token)).payment).toMatchObject({ state: 'unpaid' })
+    const answers = await Promise.all([1, 2, 3].map(() => ask(id, token, { check: true })))
+    expect(answers.map(({ payment }) => payment.state)).toEqual(['paid', 'paid', 'paid'])
+    expect(warn.mock.calls.flat().map((given) => (given as { msg: string }).msg).join()).toContain('no webhook said so in time')
+    await vi.waitFor(() => expect(subjects()).toEqual(['thanks']))
+    const before = stripe.requests.length
+    expect((await ask(id, token, { check: true })).payment).toMatchObject({ state: 'paid' })
+    expect(stripe.requests).toHaveLength(before)
+    // A page that has closed: they can pay on a new one.
+    const other = (await send(id)).body.payment
+    await stripe.expire(sessionIn(other.url))
+    expect((await ask(id, other.token, { check: true })).payment).toMatchObject({ state: 'unpaid' })
+    expect((await ask(id, other.token, { pay: true })).payment.url).not.toBe(other.url)
+    warn.mockRestore()
+  }, 20_000)
+
   it('only leads back to this site, without what the link answered', async () => {
     const definition = course({ amount: 25 })
     definition.pages[0]!.questions[1]!.link = 'people'

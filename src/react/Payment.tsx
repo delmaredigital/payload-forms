@@ -17,7 +17,7 @@ function leave(url: string) {
 
 /** How long to wait before asking again, in seconds. After that, there is a button. */
 const WAITS = [1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 8, 8, 10, 10, 15, 15, 20, 20, 30, 30, 60, 60]
-/** When to say that it takes longer. */
+/** When to say that it takes longer. From then on, the server asks the payment service itself. */
 const SLOW = 10
 
 export interface PaymentViewProps {
@@ -32,6 +32,8 @@ export interface PaymentViewProps {
   waiting: ReactNode
   /** Goes back to the answers. Not when this tab no longer has them. */
   onChange?: () => void
+  /** They said that they paid, and now the server knows whether it's true. */
+  onKnown: () => void
   /** The server knows nothing about it. */
   onGone: () => void
   /** There is nothing left to wait for. */
@@ -54,17 +56,17 @@ function Pretend({ start: { status }, context, pretend }: Pick<PaymentViewProps,
   return <div role="status"><Screen screen={{}} title={texts('payPretendTitle', { amount })} message={texts('payPretendMessage')} context={context} focusRef={root} action={<button type="button" className="pf__button" onClick={pretend}>{texts('next')}</button>} /></div>
 }
 
-function Paying({ start, url, context, done, waiting, onChange, onGone, onSettled }: Omit<PaymentViewProps, 'messages' | 'pretend'>) {
+function Paying({ start, url, context, done, waiting, onChange, onKnown, onGone, onSettled }: Omit<PaymentViewProps, 'messages' | 'pretend'>) {
   const { texts, locale } = context
   const [status, setStatus] = useState(start.status)
   const [mode, setMode] = useState<'leaving' | 'checking' | 'slow' | 'failed' | 'idle'>(start.leaving && start.status?.url ? 'leaving' : start.status && !start.returned ? 'idle' : 'checking')
   const [busy, setBusy] = useState(false)
   const [notice, setNotice] = useState('')
   const root = useRef<HTMLDivElement>(null)
-  const told = useRef({ onGone, onSettled })
-  told.current = { onGone, onSettled }
+  const told = useRef({ onKnown, onGone, onSettled })
+  told.current = { onKnown, onGone, onSettled }
 
-  const ask = useCallback(async (more: { pay?: true; stop?: true } = {}): Promise<PaymentToMake | 'gone'> => {
+  const ask = useCallback(async (more: { pay?: true; stop?: true; check?: true } = {}): Promise<PaymentToMake | 'gone'> => {
     const response = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ token: start.token, ...more }) })
     const result = (await response.json()) as { ok: boolean; error?: string; payment?: PaymentToMake }
     if (result.ok && result.payment) return { ...result.payment, token: start.token }
@@ -81,7 +83,8 @@ function Paying({ start, url, context, done, waiting, onChange, onGone, onSettle
 
   /** Counts up to look again. */
   const [round, look] = useState(0)
-  /** Whether they said at the payment page that they paid. Then it's only a matter of time. */
+  const from = useRef(0)
+  /** Whether they come from the payment page, which says that they paid. It isn't proof, so we wait until the server knows. */
   const expected = useRef(Boolean(start.returned))
   useEffect(() => {
     if (round === 0 && mode !== 'checking') return
@@ -89,26 +92,29 @@ function Paying({ start, url, context, done, waiting, onChange, onGone, onSettle
     let timer: ReturnType<typeof setTimeout> | undefined
     const next = async (tries: number) => {
       try {
-        const found = await ask()
-        if (stopped || !take(found)) return
-        if (found.state !== 'unpaid' || !expected.current) return setMode('idle')
-        if (tries >= SLOW) setMode('slow')
-      } catch {
+        const check = expected.current && tries >= SLOW
+        const found = await ask(check ? { check } : {})
         if (stopped) return
-        if (tries >= SLOW || !expected.current) setMode('failed')
+        if (expected.current && (found === 'gone' || found.state !== 'unpaid' || check)) { expected.current = false; told.current.onKnown() }
+        if (!take(found)) return
+        if (!expected.current) return setMode('idle')
+      } catch (error) {
+        if (stopped) return
+        // Either the server couldn't find out, or we couldn't reach it.
+        if (tries >= SLOW || !expected.current) setMode(expected.current && !(error instanceof TypeError) ? 'slow' : 'failed')
       }
       if (expected.current && tries < WAITS.length) timer = setTimeout(() => void next(tries + 1), WAITS[tries]! * 1000)
     }
-    void next(0)
+    void next(from.current)
     return () => { stopped = true; clearTimeout(timer) }
   // Only when someone asks for it.
   }, [round, ask, take])
-  const checkAgain = () => { setMode('checking'); look((count) => count + 1) }
+  const checkAgain = () => { from.current = SLOW; setMode('checking'); look((count) => count + 1) }
 
   useEffect(() => {
     if (start.leaving && start.status?.url) leave(start.status.url)
     // They pressed "Back" on the payment page, and the browser shows this page as they left it.
-    const back = (event: PageTransitionEvent) => { if (event.persisted) { expected.current = false; setBusy(false); setMode('checking'); look((count) => count + 1) } }
+    const back = (event: PageTransitionEvent) => { if (event.persisted) { from.current = 0; setBusy(false); setMode('checking'); look((count) => count + 1) } }
     addEventListener('pageshow', back)
     return () => removeEventListener('pageshow', back)
   }, [start])

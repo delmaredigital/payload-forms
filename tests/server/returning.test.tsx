@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
-import { cleanup, render, screen } from '@testing-library/react'
+import { act, cleanup, render, screen } from '@testing-library/react'
 import { renderToString } from 'react-dom/server'
-import { afterAll, afterEach, beforeAll, expect, it, vi } from 'vitest'
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 import { getLiveForm, type FormDefinition } from '../../src/index.js'
 import { FormLoader } from '../../src/react/FormLoader.js'
 import { PayloadForm } from '../../src/react/PayloadForm.js'
@@ -17,13 +17,15 @@ import { fakeStripe, type FakeStripe } from './fakeStripe.js'
 const KEY = 'sk_test_returning'
 let stripe: FakeStripe
 let site: Site
+/** Stripe's events are still on their way. */
+let late = false
 beforeAll(async () => {
   // jsdom brings its own, which isn't what Node's crypto gives.
   globalThis.Uint8Array = Object.getPrototypeOf(Buffer) as typeof Uint8Array
   stripe = await fakeStripe()
   site = await createSite({ submissions: { rateLimit: false }, payments: stripePayments({ secretKey: KEY, webhookSecret: `whsec_${KEY}`, apiURL: stripe.url }) })
   for (const level of ['error', 'warn'] as const) site.payload.logger[level] = (() => undefined) as never
-  stripe.listen(async (event) => { await site.request('POST', '/forms/payments/webhook', undefined, { raw: event.body, headers: { 'stripe-signature': event.signature } }) })
+  stripe.listen(async (event) => { if (!late) await site.request('POST', '/forms/payments/webhook', undefined, { raw: event.body, headers: { 'stripe-signature': event.signature } }) })
   // The browser asks the site.
   vi.stubGlobal('fetch', async (url: string, init: { method?: string; body?: string } = {}) => {
     const { status, body } = await site.request(init.method ?? 'GET', String(url).replace('/api', ''), init.body && JSON.parse(init.body))
@@ -31,7 +33,7 @@ beforeAll(async () => {
   })
 })
 afterAll(async () => { vi.unstubAllGlobals(); await stripe.close() })
-afterEach(() => { cleanup(); sessionStorage.clear(); history.replaceState(null, '', '/') })
+afterEach(() => { late = false; vi.useRealTimers(); cleanup(); sessionStorage.clear(); history.replaceState(null, '', '/') })
 
 const definition: FormDefinition = {
   payment: { amount: 25, currency: 'EUR', description: 'Bread course' }, confirmation: { title: 'See you soon' }, places: { max: 5 },
@@ -50,7 +52,7 @@ async function leave(way: string, pays = true) {
   const session = stripe.session(body.payment.url.split('/').at(-1))
   if (pays) await stripe.pay(session.id)
   const update = (data: object) => site.payload.update({ collection: 'forms', id, data, overrideAccess: true } as never)
-  await update(WAYS[way]!)
+  if (way !== 'open') await update(WAYS[way]!)
   if (way.startsWith('without')) await update({ _status: 'draft' })
   const back = new URL(String(pays ? session.params.success_url : session.params.cancel_url))
   history.replaceState(null, '', back.pathname + back.search)
@@ -83,6 +85,43 @@ for (const [name, show] of [['the page from the documentation', page], ['FormLoa
     expect(screen.queryByRole('button', { name: 'Change my answers' })).toBeNull()
   })
 }
+
+describe.each(['open', ...Object.keys(WAYS)])('while Stripe’s event is late, a form that is %s', (way) => {
+  const wait = (seconds: number) => act(() => vi.advanceTimersByTimeAsync(seconds * 1000))
+  const requests = () => stripe.requests.filter(({ method, path }) => method === 'GET' && path.startsWith('/v1/checkout/sessions/')).length
+  it('still waits after a reload, and finds out from Stripe', async () => {
+    late = true
+    const id = await leave(way)
+    const before = requests()
+    vi.useFakeTimers({ shouldAdvanceTime: true, toFake: ['setTimeout', 'clearTimeout'] })
+    for (let i = 0; i < 2; i++) {
+      render(await page(id))
+      expect(await screen.findByRole('heading', { name: 'Checking your payment…' })).toBeTruthy()
+      await wait(3)
+      expect(screen.queryByRole('button')).toBeNull()
+      cleanup()
+    }
+    expect(requests()).toBe(before)
+    render(await page(id))
+    await wait(35)
+    vi.useRealTimers()
+    expect(await screen.findByRole('heading', { name: 'See you soon' })).toBeTruthy()
+    const [{ payment }] = (await site.payload.find({ collection: 'form-responses', where: { form: { equals: id } }, overrideAccess: true })).docs as never as [{ payment: string }]
+    expect(payment).toBe('paid')
+  }, 30_000)
+
+  it('believes Stripe, not the address, when nobody paid', async () => {
+    const id = await leave(way, false)
+    history.replaceState(null, '', location.href + '.paid')
+    vi.useFakeTimers({ shouldAdvanceTime: true, toFake: ['setTimeout', 'clearTimeout'] })
+    render(await page(id))
+    expect(await screen.findByRole('heading', { name: 'Checking your payment…' })).toBeTruthy()
+    await wait(35)
+    vi.useRealTimers()
+    expect(await screen.findByRole('heading', { name: 'You haven’t paid yet' })).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Pay €25.00' })).toBeTruthy()
+  }, 30_000)
+})
 
 it.each(Object.keys(WAYS))('a form that is %s stays closed for everyone else', async (way) => {
   const id = await leave(way)
