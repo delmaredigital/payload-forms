@@ -1,5 +1,5 @@
 import { commitTransaction, headersWithCors, initTransaction, killTransaction, type Endpoint, type Payload, type PayloadRequest, type Where } from 'payload'
-import { checkAnswers, checkFile, checksOf, evaluateForm, extensionData, fileType, FORM_POOL, getSteps, misfits, missingTypes, outdated, placeLimits, readAnswers, readStages, isPriceOpen, paymentDue, PAYMENT_STATES, priceBasis, ruleHolds, sayStage, validateDefinition, validateFollowUps, type AnswerError, type Evaluation, type FileSettings, type FormDefinition } from '../core/index.js'
+import { checkAnswers, checkFile, checksOf, evaluateForm, extensionData, fileType, FORM_POOL, getSteps, misfits, missingTypes, outdated, placeLimits, readAnswers, readStages, hiddenBehindPrice, paymentDue, PAYMENT_STATES, priceBasis, ruleHolds, sayStage, validateDefinition, validateFollowUps, type AnswerError, type Evaluation, type FileSettings, type FormDefinition } from '../core/index.js'
 import { isRecord, own } from '../core/util.js'
 import { findLive, followUpsOf, forVisitors, latestVersion, toId, toIdOf, type FormLookup, type VersionDoc } from './live.js'
 import type { FormsContext, SaveArgs, VerifyArgs } from './options.js'
@@ -165,7 +165,7 @@ export function createEndpoints(context: FormsContext): Endpoint[] {
       const version = await usableVersion(req, form.id, latest, body.version as number)
       if (!version) return refuse(req, 'formChanged')
       // The browser says which version it shows. Nobody may pay an older price that way, or none.
-      if (version !== latest && priceBasis(version.definition) !== priceBasis(latest.definition)) return refuse(req, 'formChanged')
+      if (version !== latest && priceBasis(version.definition, types) !== priceBasis(latest.definition, types)) return refuse(req, 'formChanged')
 
       const { seen, errors: wrong } = evaluate(version, body.answers)
       if (Object.keys(wrong).length) return refuse(req, 'invalidAnswers', wrong)
@@ -175,8 +175,9 @@ export function createEndpoints(context: FormsContext): Endpoint[] {
       // The other copy of the same request may have used the files a moment ago.
       if (errors) return await repeated() ?? refuse(req, 'invalidAnswers', errors)
 
-      if (isPriceOpen(version.definition)) {
-        payload.logger.error({ msg: `[payload-forms] the price of form ${form.id} comes from a hidden question, which anyone can answer with a link. It takes no responses until someone changes that and publishes it again.` })
+      const open = hiddenBehindPrice(version.definition, types)
+      if (open.length) {
+        payload.logger.error({ msg: `[payload-forms] the price of form ${form.id} depends on hidden questions, which anyone can fill in with a link: ${open.map(({ id }) => id).join(', ')}. It takes no responses until someone changes that and publishes it again.` })
         return refuse(req, 'unavailable')
       }
       const due = paymentDue(version.definition, answers)
@@ -647,6 +648,8 @@ export function createResponseEndpoints(context: FormsContext): Endpoint[] {
         if (!result.ok) return reply(req, { ...result, errors: [{ message: result.error === 'full' ? 'It’s full.' : 'Someone else changed this response in the meantime. Try again.' }] }, 409)
         const { ready, booking } = result
         for (const one of ready) await deliver(context, payload, one)
+        // They may have pressed Pay between the two. From here on they can't, so this closes the last page there can be.
+        if (options.payments && booking === 'canceled') await stopPaying(context, payload, id).catch((error: unknown) => payload.logger.error({ msg: `[payload-forms] could not close the payment page of response ${id}, whose place was canceled: ${safeMessage(error)}` }))
         return reply(req, { ok: true, booking }, 200)
       } catch (error) {
         payload.logger.error({ msg: `[payload-forms] could not change the place of response ${id}: ${safeMessage(error)}` })

@@ -875,7 +875,7 @@ export const es: Dictionary = {
     'The payment is not valid.': 'Los datos del pago no son válidos.',
     'Choose a currency that people can pay in.': 'Elija una moneda en la que se pueda pagar.',
     'The price can’t come from an answer that only some people may see, because everyone who sees responses sees what was paid.': 'El precio no puede salir de una respuesta confidencial, porque quien ve los envíos ve también lo que se pagó.',
-    'The price can’t be calculated with a hidden question, because anyone could change it with a link.': 'El precio no puede calcularse con una pregunta oculta, porque cualquiera podría cambiarlo con un enlace.',
+    'The price depends on the hidden question “{question}”, which anyone can fill in with a link. Show that question to visitors, or take it out of the price and out of the rules it depends on.': 'El precio depende de la pregunta oculta «{question}», que cualquiera puede rellenar con un enlace. Muestre esa pregunta a los visitantes, o quítela del precio y de las reglas de las que depende.',
     'The price can’t come from a hidden question, because visitors have to see what they pay.': 'El precio no puede salir de una pregunta oculta, porque los visitantes tienen que ver lo que pagan.',
     'The question that says how much to pay is gone. Choose another one.': 'La pregunta que indica cuánto se paga ya no existe. Elija otra.',
     'The payment and the calculation it comes from need the same currency.': 'El pago y el cálculo del que procede necesitan la misma moneda.',
@@ -898,6 +898,7 @@ export const es: Dictionary = {
     'This site doesn’t say what its own address is, so nobody could come back after paying. Ask your developer to set `serverURL`, or `origins` of `stripePayments`.': 'Este sitio web no indica su propia dirección, así que nadie podría volver después de pagar. Pida a su equipo de desarrollo que configure `serverURL` u `origins` de `stripePayments`.',
     'A payment for this response is on its way. Delete it once the payment has arrived or failed.': 'Hay un pago en camino para este envío. Elimínelo cuando el pago haya llegado o fallado.',
     'The payment page of this response couldn’t be closed, so someone could still pay there. Try again.': 'No se pudo cerrar la página de pago de este envío, así que todavía se podría pagar allí. Inténtelo de nuevo.',
+    'Someone is paying for this response right now. Try again in a moment.': 'Alguien está pagando ahora mismo por esta respuesta. Inténtelo de nuevo en un momento.',
     'This response was paid a moment ago. Reload the page to see it.': 'Este envío acaba de pagarse. Vuelva a cargar la página para verlo.',
     // Places
     'The places are not valid.': 'Los datos de las plazas no son válidos.',

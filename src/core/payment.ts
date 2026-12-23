@@ -1,6 +1,7 @@
 import { CALCULATION, round, sourcesOf } from './calculation.js'
-import type { AnswerError, Answers, FormDefinition, LocalizedText, Question, QuestionType } from './types.js'
-import { isRecord, localeTag, own, stableStringify } from './util.js'
+import { defaultQuestionTypes } from './questionTypes.js'
+import type { AnswerError, Answers, FormDefinition, LocalizedText, Question, QuestionType, QuestionTypes, Rule } from './types.js'
+import { isRecord, localeTag, own, resolveText, stableStringify } from './util.js'
 
 /*
  * What someone pays when they send a form. Everything here only works out the
@@ -71,29 +72,39 @@ export function formatMoney(amount: number, currency: string, locale?: string): 
   } catch { return `${amount} ${currency}` }
 }
 
-type Asked = Pick<Question, 'type' | 'settings' | 'hidden'>
-/** Every question whose answer the price is worked out from, also through other calculations. */
-function behindPrice({ amountFrom, times }: Pick<Payment, 'amountFrom' | 'times'>, questionOf: (id: string) => Asked | undefined): Map<string, Asked> {
-  const found = new Map<string, Asked>()
-  const visit = (id: string | undefined) => {
-    const question = id === undefined || found.has(id) ? undefined : questionOf(id)
-    if (!question) return
-    found.set(id!, question)
+/** A question with the rule of its page, in the order of the form. */
+export type Asked = ReadonlyMap<string, { question: Question; page?: Rule }>
+const askedIn = (pages: FormDefinition['pages']): Asked => new Map(pages.flatMap(({ questions, showWhen: page }) => questions.map((question) => [question.id, { question, page }] as const)))
+const lookedAt = (rule: Rule | undefined): string[] => (Array.isArray(rule?.conditions) ? rule.conditions.map((condition) => condition?.question) : [])
+
+/**
+ * The questions the price comes from: what is added up, also through other calculations. With `types`, everything
+ * else that decides it too: what shows or hides those questions and their pages, at any depth.
+ */
+function behindPrice({ amountFrom, times }: Pick<Payment, 'amountFrom' | 'times'>, asked: Asked, types?: QuestionTypes): Map<string, Question> {
+  const found = new Map<string, Question>()
+  const visit = (id: string) => {
+    const at = found.has(id) ? undefined : asked.get(id)
+    if (!at) return
+    const { question, page } = at
+    found.set(id, question)
     sourcesOf(question).forEach(visit)
+    if (!types) return
+    [...lookedAt(question.showWhen), ...lookedAt(page)].forEach(visit)
+    // An extension can work something out from any answer, and only its own code knows which.
+    if (question.type !== CALCULATION && types.get(question.type)?.compute) for (const before of asked.keys()) { if (before === id) break; visit(before) }
   }
-  visit(amountFrom)
-  if (amountFrom === undefined) visit(times)
+  const start = amountFrom ?? times
+  if (start !== undefined) visit(start)
   return found
 }
-/** The questions that decide the price, by their id. */
-export function pricedBy({ payment, pages }: Pick<FormDefinition, 'payment' | 'pages'>): ReadonlyMap<string, Asked> {
-  if (!payment) return new Map()
-  const all = new Map(pages.flatMap(({ questions }) => questions.map((question) => [question.id, question] as const)))
-  return behindPrice(payment, (id) => all.get(id))
-}
-/** A link can answer a hidden question, so it must not decide a price. A calculation always works itself out. */
-const canBeLinked = (questions: ReadonlyMap<string, Asked>) => [...questions.values()].some(({ type, hidden }) => hidden && type !== CALCULATION)
-export const isPriceOpen = (definition: Pick<FormDefinition, 'payment' | 'pages'>): boolean => canBeLinked(pricedBy(definition))
+/** The questions whose answers are added up to the price, by their id. */
+export const pricedBy = ({ payment, pages }: Pick<FormDefinition, 'payment' | 'pages'>): ReadonlyMap<string, Question> => (payment ? behindPrice(payment, askedIn(pages)) : new Map())
+/** A link can answer a hidden question, so none may decide a price. What the form works out itself is as safe as what it comes from. */
+const linkable = (payment: Pick<Payment, 'amountFrom' | 'times'>, asked: Asked, types: QuestionTypes): Question[] =>
+  [...behindPrice(payment, asked, types).values()].filter(({ type, hidden }) => hidden && !types.get(type)?.compute)
+/** The hidden questions that anyone could change the price with. */
+export const hiddenBehindPrice = ({ payment, pages }: Pick<FormDefinition, 'payment' | 'pages'>, types: QuestionTypes = defaultQuestionTypes): Question[] => (payment ? linkable(payment, askedIn(pages), types) : [])
 
 export interface Due { amount: number; currency: string }
 /** What these answers cost, why that can't be paid, or undefined when there is nothing to pay. Expects checked answers. */
@@ -119,24 +130,16 @@ export function paymentDue({ payment }: Pick<FormDefinition, 'payment'>, answers
  * Everything that decides what someone pays, also what shows or hides the questions it comes from. Two versions
  * of a form with the same one ask the same price for the same answers.
  */
-export function priceBasis({ payment, pages }: Pick<FormDefinition, 'payment' | 'pages'>): string {
+export function priceBasis({ payment, pages }: Pick<FormDefinition, 'payment' | 'pages'>, types: QuestionTypes = defaultQuestionTypes): string {
   if (!payment) return ''
-  const places = new Map(pages.flatMap((page) => page.questions.map((question) => [question.id, { question, page: page.showWhen }] as const)))
-  const found: Record<string, unknown> = {}
-  const visit = (id: string | undefined) => {
-    if (id === undefined || Object.hasOwn(found, id)) return
-    const place = places.get(id)
-    found[id] = place ?? null
-    if (place) [...sourcesOf(place.question), ...[place.question.showWhen, place.page].flatMap((rule) => rule?.conditions.map(({ question }) => question) ?? [])].forEach(visit)
-  }
-  visit(payment.amountFrom)
-  visit(payment.times)
+  const asked = askedIn(pages)
+  const found = Object.fromEntries([...behindPrice(payment, asked, types).keys()].map((id) => [id, asked.get(id)]))
   return stableStringify({ payment, found })
 }
 
-interface Source { type: QuestionType; settings: Record<string, unknown>; restricted: boolean; hidden: boolean }
+interface Source { type: QuestionType; settings: Record<string, unknown>; restricted: boolean; question: Question; page?: Rule }
 /** Everything that keeps a payment from working, with the place it belongs to. `checkText` says what is wrong with a text. */
-export function paymentProblems(input: unknown, questions: ReadonlyMap<string, Source>, checkText: (value: unknown) => string | undefined): [key: string, message: string][] {
+export function paymentProblems(input: unknown, questions: ReadonlyMap<string, Source>, types: QuestionTypes, checkText: (value: unknown) => string | undefined): [key: string, message: string][] {
   if (!isRecord(input)) return [['', 'The payment is not valid.']]
   const problems: [string, string][] = []
   const { amount, times, amountFrom, currency, description, email, donation, holdMinutes } = input
@@ -148,8 +151,12 @@ export function paymentProblems(input: unknown, questions: ReadonlyMap<string, S
     const source = typeof id === 'string' ? questions.get(id) : undefined
     if (!source || source.type.kind !== 'number' || source.type.name === 'rating') return void problems.push([key, gone])
     if (source.restricted) problems.push([key, 'The price can’t come from an answer that only some people may see, because everyone who sees responses sees what was paid.'])
-    if (source.hidden) problems.push([key, 'The price can’t come from a hidden question, because visitors have to see what they pay.'])
-    else if (canBeLinked(behindPrice({ amountFrom: id as string }, (one) => { const found = questions.get(one); return found && { ...found, type: found.type.name } }))) problems.push([key, 'The price can’t be calculated with a hidden question, because anyone could change it with a link.'])
+    const open = linkable({ amountFrom: id as string }, questions, types)
+    for (const { id: hidden, label } of open) {
+      const question = (typeof label === 'string' || isRecord(label) ? String(resolveText(label, 'en')) : '').trim() || hidden
+      problems.push([key, `The price depends on the hidden question “${question}”, which anyone can fill in with a link. Show that question to visitors, or take it out of the price and out of the rules it depends on.`])
+    }
+    if (source.question.hidden && !open.length) problems.push([key, 'The price can’t come from a hidden question, because visitors have to see what they pay.'])
     return source
   }
   if (amountFrom !== undefined) {

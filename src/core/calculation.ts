@@ -39,7 +39,7 @@ export const canCalculate = (kind: AnswerKind | undefined): boolean => kind !== 
 const partsOf = (settings: CalculationSettings | undefined) => (Array.isArray(settings?.parts) ? settings.parts : [])
 /** The earlier questions a calculation uses. */
 export const sourcesOf = ({ type, settings }: Pick<Question, 'type' | 'settings'>): string[] =>
-  (type === CALCULATION ? [...new Set(partsOf(settings).flatMap(({ question, times }) => (times ? [question, times] : [question])))] : [])
+  (type === CALCULATION ? [...new Set(partsOf(settings).filter(isRecord as unknown as (part: CalculationPart) => boolean).flatMap(({ question, times }) => (times ? [question, times] : [question])))] : [])
 
 const digits = ({ decimals, currency }: CalculationSettings) => {
   if (decimals !== undefined || !currency) return decimals ?? 2

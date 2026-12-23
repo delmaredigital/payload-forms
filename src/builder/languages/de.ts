@@ -876,7 +876,7 @@ export const de: Dictionary = {
     'The payment is not valid.': 'Die Angaben zur Zahlung sind ungültig.',
     'Choose a currency that people can pay in.': 'Wählen Sie eine Währung, in der bezahlt werden kann.',
     'The price can’t come from an answer that only some people may see, because everyone who sees responses sees what was paid.': 'Der Preis darf nicht aus einer vertraulichen Antwort stammen, weil alle, die Einsendungen sehen, auch den bezahlten Betrag sehen.',
-    'The price can’t be calculated with a hidden question, because anyone could change it with a link.': 'Der Preis darf nicht mit einer verborgenen Frage berechnet werden, weil ihn sonst jeder mit einem Link ändern könnte.',
+    'The price depends on the hidden question “{question}”, which anyone can fill in with a link. Show that question to visitors, or take it out of the price and out of the rules it depends on.': 'Der Preis hängt von der verborgenen Frage „{question}“ ab, die jeder mit einem Link ausfüllen kann. Zeigen Sie diese Frage den Besuchern, oder nehmen Sie sie aus dem Preis und aus den Regeln heraus, von denen er abhängt.',
     'The price can’t come from a hidden question, because visitors have to see what they pay.': 'Der Preis darf nicht aus einer verborgenen Frage stammen, weil Besucher sehen müssen, was sie bezahlen.',
     'The question that says how much to pay is gone. Choose another one.': 'Die Frage, aus der sich der Betrag ergibt, gibt es nicht mehr. Wählen Sie eine andere.',
     'The payment and the calculation it comes from need the same currency.': 'Die Zahlung und die Berechnung, aus der sie sich ergibt, brauchen dieselbe Währung.',
@@ -899,6 +899,7 @@ export const de: Dictionary = {
     'This site doesn’t say what its own address is, so nobody could come back after paying. Ask your developer to set `serverURL`, or `origins` of `stripePayments`.': 'Auf dieser Website ist ihre eigene Adresse nicht festgelegt, deshalb könnte nach dem Bezahlen niemand zurückkehren. Bitten Sie Ihr Entwicklungsteam, `serverURL` oder `origins` von `stripePayments` einzustellen.',
     'A payment for this response is on its way. Delete it once the payment has arrived or failed.': 'Eine Zahlung für diese Einsendung ist unterwegs. Löschen Sie sie, sobald die Zahlung angekommen oder fehlgeschlagen ist.',
     'The payment page of this response couldn’t be closed, so someone could still pay there. Try again.': 'Die Bezahlseite dieser Einsendung konnte nicht geschlossen werden, dort könnte also noch bezahlt werden. Versuchen Sie es noch einmal.',
+    'Someone is paying for this response right now. Try again in a moment.': 'Gerade bezahlt jemand für diese Antwort. Versuchen Sie es gleich noch einmal.',
     'This response was paid a moment ago. Reload the page to see it.': 'Diese Einsendung wurde gerade eben bezahlt. Laden Sie die Seite neu, um es zu sehen.',
     // Places
     'The places are not valid.': 'Die Angaben zu den Plätzen sind ungültig.',

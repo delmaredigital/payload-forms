@@ -6,7 +6,7 @@ import { checkText, defaultQuestionTypes, isPlaces, LIMITS } from './questionTyp
 import { paymentProblems } from './payment.js'
 import { placeLimits } from './places.js'
 import { canLink, isLinkName } from './prefill.js'
-import type { Choice, FormDefinition, Question, QuestionType, QuestionTypes } from './types.js'
+import type { Choice, FormDefinition, Question, QuestionType, QuestionTypes, Rule } from './types.js'
 import { isId, isRecord, RESERVED_IDS } from './util.js'
 
 export interface DefinitionIssue {
@@ -41,7 +41,7 @@ export function validateDefinition(input: unknown, types: QuestionTypes = defaul
   }
 
   // Questions seen so far: a rule may only look back.
-  const earlier = new Map<string, { type: QuestionType; settings: Record<string, unknown>; restricted: boolean; hidden: boolean }>()
+  const earlier = new Map<string, { type: QuestionType; settings: Record<string, unknown>; restricted: boolean; question: Question; page?: Rule }>()
   const ids = new Set<string>()
   const links = new Set<string>()
   const claim = (id: unknown, path: Path, what: string) => {
@@ -158,7 +158,7 @@ export function validateDefinition(input: unknown, types: QuestionTypes = defaul
       const problem = issues.length === before ? type.checkSettings?.(settings) : undefined
       if (problem) report([...at, 'settings'], `${problem}.`, id)
       if (question.type === CALCULATION && !problem && issues.length === before) for (const message of calculationProblems(settings, question.restricted === true, earlier)) report([...at, 'settings', 'parts'], message, id)
-      if (isId(id)) earlier.set(id, { type, settings, restricted: question.restricted === true, hidden: question.hidden === true })
+      if (isId(id)) earlier.set(id, { type, settings, restricted: question.restricted === true, question: question as unknown as Question, page: page.showWhen as Rule | undefined })
     })
   })
   if (count > LIMITS.questions) report(['pages'], `A form can have up to ${LIMITS.questions} questions.`)
@@ -166,7 +166,7 @@ export function validateDefinition(input: unknown, types: QuestionTypes = defaul
 
   if (input.payment !== undefined) {
     // An issue somewhere else can make a question look as if it were gone.
-    for (const [key, message] of paymentProblems(input.payment, earlier, (value) => checkText(value, 250))) report(['payment', ...(key ? [key] : [])], message, 'payment')
+    for (const [key, message] of paymentProblems(input.payment, earlier, types, (value) => checkText(value, 250))) report(['payment', ...(key ? [key] : [])], message, 'payment')
   }
   const { places } = input
   if (places === undefined) return issues

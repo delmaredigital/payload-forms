@@ -122,15 +122,22 @@ describe('a payment', () => {
 })
 
 describe('a price that a link could change', () => {
-  it('is refused when publishing, and nobody pays it when it was stored before', async () => {
+  const code = { id: 'code', type: 'shortText', label: 'Code', link: 'code', hidden: true } as const
+  const showWhen = { match: 'all', conditions: [{ question: 'code', operator: 'is', value: 'x' }] } as const
+  const changes: Record<string, (form: FormDefinition) => void> = {
+    'a hidden question in the calculation': (form) => { Object.assign(form.pages[0]!.questions[1]!, { hidden: true, link: 'people' }) },
+    'the rule of a question': (form) => { form.pages[0]!.questions.unshift(code as never); Object.assign(form.pages[0]!.questions[2]!, { showWhen }) },
+    'the rule of a page': (form) => { form.pages.unshift({ id: 'first', questions: [code as never, { id: 'name', type: 'shortText', label: 'Name' }] }); Object.assign(form.pages[1]!, { showWhen }) },
+  }
+  it.each(Object.keys(changes))('by %s is refused when publishing, and nobody pays it when it was stored before', async (how) => {
     const definition = course({ amountFrom: 'sum' })
-    const hidden = structuredClone(definition)
-    hidden.pages[0]!.questions[1]!.hidden = true
-    await expect(site.createForm({ definition: hidden })).rejects.toMatchObject({ data: { errors: [{ message: expect.stringContaining('can’t be calculated with a hidden question') }] } })
+    const open = structuredClone(definition)
+    changes[how]!(open)
+    await expect(site.createForm({ definition: open })).rejects.toMatchObject({ data: { errors: [{ message: expect.stringContaining('The price depends on the hidden question') }] } })
     const { id } = await site.createForm({ definition })
-    await site.payload.db.updateMany({ collection: 'form-versions', where: { form: { equals: id } }, data: { definition: hidden } } as never)
-    expect((await send(id, { people: 1 })).body).toEqual({ ok: false, error: 'unavailable' })
-    expect([await all(id), errors.join()]).toEqual([[], expect.stringContaining('comes from a hidden question')])
+    await site.payload.db.updateMany({ collection: 'form-versions', where: { form: { equals: id } }, data: { definition: open } } as never)
+    expect((await send(id, { people: 1, code: 'x' })).body).toEqual({ ok: false, error: 'unavailable' })
+    expect([await all(id), errors.join()]).toEqual([[], expect.stringContaining('depends on hidden questions')])
   })
 })
 

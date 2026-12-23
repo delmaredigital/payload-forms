@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { errorMessage, evaluateForm, formatMoney, isPriceOpen, paymentDue, paymentLimits, validateDefinition, validateFollowUps, writeEmail, type EmailFollowUp, type FormDefinition, type Payment, type Question } from '../../src/core/index.js'
+import { createQuestionTypes, errorMessage, evaluateForm, formatMoney, hiddenBehindPrice, paymentDue, paymentLimits, validateDefinition, validateFollowUps, writeEmail, type EmailFollowUp, type FormDefinition, type Payment, type Question } from '../../src/core/index.js'
 import { fromUnits, toUnits } from '../../src/core/payment.js'
 
 const people: Question = { id: 'people', type: 'number', label: 'People', settings: { min: 1, integer: true } }
@@ -79,10 +79,10 @@ describe('publishing a form with a payment', () => {
     ['a question that is gone', { amountFrom: 'gone' }, undefined, 'The question that says how much to pay is gone.'],
     ['another kind of question', { amountFrom: 'email' }, undefined, 'The question that says how much to pay is gone.'],
     ['a calculation in another currency', { amountFrom: 'sum', currency: 'USD' }, undefined, 'need the same currency'],
-    ['a hidden question, which a link can fill in', { amountFrom: 'gift' }, [{ ...gift, hidden: true, link: 'gift' }], 'can’t come from a hidden question'],
-    ['a hidden question in a calculation', { amountFrom: 'sum' }, [{ ...people, hidden: true, link: 'people' }, sum()], 'can’t be calculated with a hidden question'],
-    ['a hidden question that a calculation multiplies by', { amountFrom: 'sum' }, [gift, { ...people, hidden: true }, sum({ parts: [{ question: 'gift', times: 'people' }] })], 'can’t be calculated with a hidden question'],
-    ['a hidden question deep inside', { amountFrom: 'sum' }, [{ ...people, hidden: true }, { ...sum(), id: 'a' }, { ...sum({ parts: [{ question: 'a' }] }), id: 'b' }, sum({ parts: [{ question: 'b' }] })], 'can’t be calculated with a hidden question'],
+    ['a hidden question, which a link can fill in', { amountFrom: 'gift' }, [{ ...gift, hidden: true, link: 'gift' }], 'depends on the hidden question “Gift”'],
+    ['a hidden question in a calculation', { amountFrom: 'sum' }, [{ ...people, hidden: true, link: 'people' }, sum()], 'depends on the hidden question “People”'],
+    ['a hidden question that a calculation multiplies by', { amountFrom: 'sum' }, [gift, { ...people, hidden: true }, sum({ parts: [{ question: 'gift', times: 'people' }] })], 'depends on the hidden question “People”'],
+    ['a hidden question deep inside', { amountFrom: 'sum' }, [{ ...people, hidden: true }, { ...sum(), id: 'a' }, { ...sum({ parts: [{ question: 'a' }] }), id: 'b' }, sum({ parts: [{ question: 'b' }] })], 'depends on the hidden question “People”'],
     ['a restricted question', { amountFrom: 'gift' }, [{ ...gift, restricted: true }], 'only some people may see'],
     ['half a person', { amount: 25, times: 'people' }, [{ ...people, settings: { min: 1 } }], 'whole number of 1 or more'],
     ['nobody', { amount: 25, times: 'people' }, [{ ...people, settings: { integer: true } }], 'whole number of 1 or more'],
@@ -97,15 +97,107 @@ describe('publishing a form with a payment', () => {
 })
 
 describe('a price that a link could change', () => {
-  it('is found also in a form that was stored before', () => {
-    const hidden = { ...people, hidden: true }
-    expect(isPriceOpen(form({ amountFrom: 'sum' }))).toBe(false)
-    expect(isPriceOpen(form({ amountFrom: 'sum' }, [hidden, sum()]))).toBe(true)
-    expect(isPriceOpen(form({ amount: 5, times: 'people' }, [hidden]))).toBe(true)
-    expect(isPriceOpen(form({ amount: 5 }, [hidden]))).toBe(false)
-    // A hidden subtotal is still worked out by the form.
-    const subtotal = [people, { ...sum(), id: 'a', hidden: true }, sum({ parts: [{ question: 'a' }] })]
-    expect([isPriceOpen(form({ amountFrom: 'sum' }, subtotal)), problems({ amountFrom: 'sum', currency: 'EUR' }, [people, { ...sum(), id: 'a', hidden: true }, sum({ currency: 'EUR', parts: [{ question: 'a' }] })])]).toEqual([false, []])
+  const code: Question = { id: 'code', type: 'shortText', label: { de: 'Kennwort', en: 'Code' }, link: 'code', hidden: true }
+  const when = (question: string, value: string | number = 'x') => ({ match: 'all' as const, conditions: [{ question, operator: 'is' as const, value }] })
+  const of = (payment: object, ...pages: { showWhen?: object; questions: Question[] }[]): FormDefinition => ({ pages: pages.map((page, index) => ({ id: `p${index}`, ...page })) as never, payment: { currency: 'EUR', description: 'Course', ...payment } as Payment })
+  const total = (parts: object[], more: object = {}): Question => ({ id: 'sum', type: 'calculation', label: 'Total', settings: { parts }, ...more })
+  const bare: Question = { id: 'people', type: 'number', label: 'People', settings: { min: 1, integer: true } }
+  const extra: Question = { id: 'extra', type: 'radio', label: 'Extra', settings: { choices: [{ id: 'a', label: 'A' }, { id: 'b', label: 'B' }] } }
+  const found = (form: FormDefinition) => {
+    const open = hiddenBehindPrice(form).map(({ id }) => id)
+    // Publishing and sending go by the same thing.
+    const messages = validateDefinition(form)
+    expect(messages.map(({ id, path }) => [id, path[0]])).toEqual(open.map(() => ['payment', 'payment']))
+    if (open.includes('code')) expect(messages.map(({ message }) => message)).toContain('The price depends on the hidden question “Code”, which anyone can fill in with a link. Show that question to visitors, or take it out of the price and out of the rules it depends on.')
+    return open
+  }
+  it.each<[string, FormDefinition]>([
+    ['the rule of the amount itself', of({ amountFrom: 'gift' }, { questions: [code, { ...gift, showWhen: when('code') }] })],
+    ['the rule of the question it is multiplied by', of({ amount: 5, times: 'people' }, { questions: [code, { ...bare, showWhen: when('code') }] })],
+    ['the rule of a question in the calculation', of({ amountFrom: 'sum' }, { questions: [code, { ...bare, showWhen: when('code') }, total([{ question: 'people', each: 10 }])] })],
+    ['the rule of its page', of({ amountFrom: 'sum' }, { questions: [code, gift] }, { showWhen: when('code'), questions: [bare] }, { questions: [total([{ question: 'gift' }, { question: 'people' }])] })],
+    ['the rule of the calculation', of({ amountFrom: 'sum' }, { questions: [code, bare, total([{ question: 'people' }], { showWhen: when('code') })] })],
+    ['a rule about a question with such a rule', of({ amountFrom: 'sum' }, { questions: [code, { ...extra, showWhen: when('code') }, { ...bare, showWhen: when('extra', 'a') }, total([{ question: 'people' }])] })],
+    ['a rule about a question on a page with such a rule', of({ amountFrom: 'sum' }, { questions: [code] }, { showWhen: when('code'), questions: [extra] }, { showWhen: when('extra', 'a'), questions: [bare] }, { questions: [total([{ question: 'people' }])] })],
+    ['a rule about a hidden calculation that comes from it', of({ amountFrom: 'sum' }, { questions: [{ ...code, type: 'number' }, total([{ question: 'code' }], { id: 'level', hidden: true }), { ...bare, showWhen: when('level', 1) }, total([{ question: 'people' }])] })],
+  ])('is refused because of %s', (_, form) => expect(found(form)).toEqual(['code']))
+  it('names every question it depends on', () => {
+    expect(found(of({ amountFrom: 'sum' }, { questions: [code, { ...gift, hidden: true, link: 'gift' }, { ...bare, showWhen: when('code') }, total([{ question: 'people', times: 'gift' }])] })).sort()).toEqual(['code', 'gift'])
+  })
+  it('isn’t seen where there is none', () => {
+    // A hidden question that decides something else, one that visitors see, a hidden subtotal, and a rule about it.
+    expect(found(of({ amountFrom: 'sum' }, { questions: [code, { ...extra, showWhen: when('code') }, { ...gift, link: 'gift' }, total([{ question: 'gift' }], { id: 'level', hidden: true }), { ...bare, showWhen: when('level', 5) }, total([{ question: 'level' }, { question: 'people' }])] }))).toEqual([])
+    expect(found(of({ amount: 25 }, { showWhen: undefined, questions: [code, { ...bare, showWhen: when('code') }] }))).toEqual([])
+  })
+  it('counts everything before what only an extension can work out', () => {
+    const types = createQuestionTypes([{ name: 'x/price', kind: 'number', compute: (_, answers) => (answers.code === 'x' ? 1 : 50), parse: (value) => ({ value: value as number }) }])
+    const form = of({ amountFrom: 'own' }, { questions: [code, { id: 'own', type: 'x/price', label: 'Price' }, { ...code, id: 'later', link: 'later' }] })
+    expect(hiddenBehindPrice(form, types).map(({ id }) => id)).toEqual(['code'])
+    expect(validateDefinition(form, types).map(({ message }) => message).join()).toContain('“Code”')
+  })
+  it('leaves negative numbers alone that only a rule looks at', () => {
+    const form = of({ amountFrom: 'sum' }, { questions: [gift, { ...bare, showWhen: when('gift', -5) }, total([{ question: 'people', each: 10 }])] })
+    expect(evaluateForm(form, { gift: -5, people: 2 })).toMatchObject({ errors: {}, answers: { sum: 20 } })
+  })
+  it('doesn’t trip over a form that isn’t one', () => {
+    const broken = of({ amountFrom: 'sum' }, { questions: [{ ...code, label: null as never, showWhen: { conditions: [null, 5] } as never }, total([null as never, 7 as never, { question: 'code' }])] })
+    expect(validateDefinition(broken).length).toBeGreaterThan(0)
+  })
+
+  it('never changes with a hidden answer once it can be published, whatever the form', () => {
+    let seed = 20261223
+    const random = () => { seed = (seed * 1103515245 + 12345) % 2147483648; return seed / 2147483648 }
+    const pick = <T,>(list: readonly T[]): T => list[Math.floor(random() * list.length)]!
+    const chance = (part: number) => random() < part
+    const value = ({ type }: Question) => (chance(0.2) ? undefined : type === 'number' ? pick([0, 1, 2, 3]) : type === 'radio' ? pick(['a', 'b']) : pick(['x', 'y']))
+    const make = (): FormDefinition => {
+      const all: Question[] = []
+      const rule = () => {
+        const sources = all.slice()
+        if (!sources.length || !chance(0.4)) return {}
+        const conditions = Array.from({ length: chance(0.3) ? 2 : 1 }, () => { const one = pick(sources); return chance(0.3) ? { question: one.id, operator: pick(['answered', 'notAnswered']) } : { question: one.id, operator: pick(['is', 'isNot']), value: one.type === 'number' || one.type === 'calculation' ? pick([0, 1, 2, 3]) : one.type === 'radio' ? pick(['a', 'b']) : 'x' } })
+        return { showWhen: { match: pick(['all', 'any']), conditions } as never }
+      }
+      const pages = Array.from({ length: 1 + Math.floor(random() * 4) }, (_, page) => {
+        const own = rule()
+        return { id: `page${page}`, ...own, questions: Array.from({ length: 1 + Math.floor(random() * 4) }, () => {
+          const id = `q${all.length}`
+          const sources = all.filter(({ type }) => type !== 'shortText')
+          const numbers = sources.filter(({ type }) => type !== 'radio')
+          const kind = sources.length && chance(0.4) ? 'calculation' : pick(['number', 'radio', 'shortText'])
+          const question = {
+            id, type: kind, label: id.toUpperCase(), ...rule(),
+            ...(chance(0.3) && { hidden: true, ...(kind !== 'calculation' && { link: id }) }),
+            ...(kind === 'radio' && { settings: extra.settings }),
+            ...(kind === 'calculation' && { settings: { start: pick([0, 5]), parts: Array.from({ length: 1 + Math.floor(random() * 2) }, () => { const one = pick(sources); return { question: one.id, ...(one.type === 'radio' ? { values: { a: 5, b: 9 } } : { each: pick([1, 10]) }), ...(numbers.length && chance(0.3) && { times: pick(numbers).id }) } }) } }),
+          } as Question
+          all.push(question)
+          return question
+        }) }
+      })
+      const last = all.filter(({ type, hidden }) => !hidden && (type === 'number' || type === 'calculation')).at(-1)
+      return { pages: pages as never, payment: { currency: 'JPY', description: 'x', ...(last ? { amountFrom: last.id } : { amount: 100 }) } }
+    }
+    const count = { published: 0, withHidden: 0, refused: 0, refusedRightly: 0 }
+    for (let round = 0; round < 6000; round++) {
+      const form = make()
+      const questions = form.pages.flatMap((page) => page.questions)
+      const hidden = questions.filter((question) => question.hidden && question.type !== 'calculation')
+      const refused = validateDefinition(form).some(({ message }) => message.includes('depends on the hidden question'))
+      expect(refused).toBe(hiddenBehindPrice(form).length > 0)
+      const answers = Object.fromEntries(questions.map((question) => [question.id, value(question)]))
+      const amounts = new Set(Array.from({ length: 8 }, () => {
+        const { answers: checked } = evaluateForm(form, { ...answers, ...Object.fromEntries(hidden.map((question) => [question.id, value(question)])) })
+        return JSON.stringify(paymentDue(form, checked)) ?? 'nothing'
+      }))
+      if (refused) { count.refused++; if (amounts.size > 1) count.refusedRightly++; continue }
+      count.published++
+      if (hidden.length) count.withHidden++
+      expect([...amounts], JSON.stringify(form)).toHaveLength(1)
+    }
+    // Enough of each kind for this to mean something.
+    expect(count.withHidden).toBeGreaterThan(500)
+    expect(count.refusedRightly).toBeGreaterThan(300)
   })
 })
 

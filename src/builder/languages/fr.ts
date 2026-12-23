@@ -876,7 +876,7 @@ export const fr: Dictionary = {
     'The payment is not valid.': 'Les indications sur le paiement ne sont pas valides.',
     'Choose a currency that people can pay in.': 'Choisissez une devise dans laquelle il est possible de payer.',
     'The price can’t come from an answer that only some people may see, because everyone who sees responses sees what was paid.': 'Le prix ne peut pas venir d’une réponse confidentielle, car toute personne qui voit les envois voit aussi ce qui a été payé.',
-    'The price can’t be calculated with a hidden question, because anyone could change it with a link.': 'Le prix ne peut pas être calculé avec une question masquée, car n’importe qui pourrait le modifier avec un lien.',
+    'The price depends on the hidden question “{question}”, which anyone can fill in with a link. Show that question to visitors, or take it out of the price and out of the rules it depends on.': 'Le prix dépend de la question masquée « {question} », que n’importe qui peut remplir avec un lien. Affichez cette question aux visiteurs, ou retirez-la du prix et des règles dont il dépend.',
     'The price can’t come from a hidden question, because visitors have to see what they pay.': 'Le prix ne peut pas venir d’une question masquée, car les visiteurs doivent voir ce qu’ils paient.',
     'The question that says how much to pay is gone. Choose another one.': 'La question qui indique le montant à payer n’existe plus. Choisissez-en une autre.',
     'The payment and the calculation it comes from need the same currency.': 'Le paiement et le calcul dont il vient doivent être dans la même devise.',
@@ -899,6 +899,7 @@ export const fr: Dictionary = {
     'This site doesn’t say what its own address is, so nobody could come back after paying. Ask your developer to set `serverURL`, or `origins` of `stripePayments`.': 'Ce site n’indique pas sa propre adresse : personne ne pourrait donc y revenir après avoir payé. Demandez à votre équipe de développement de définir `serverURL` ou `origins` de `stripePayments`.',
     'A payment for this response is on its way. Delete it once the payment has arrived or failed.': 'Un paiement pour cet envoi est en cours. Supprimez-le une fois que le paiement est arrivé ou a échoué.',
     'The payment page of this response couldn’t be closed, so someone could still pay there. Try again.': 'La page de paiement de cet envoi n’a pas pu être fermée : quelqu’un pourrait encore y payer. Réessayez.',
+    'Someone is paying for this response right now. Try again in a moment.': 'Quelqu’un est en train de payer pour cette réponse. Réessayez dans un instant.',
     'This response was paid a moment ago. Reload the page to see it.': 'Cet envoi vient d’être payé. Rechargez la page pour le voir.',
     // Places
     'The places are not valid.': 'Les indications sur les places ne sont pas valides.',

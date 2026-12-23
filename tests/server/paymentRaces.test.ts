@@ -248,6 +248,33 @@ describe('the last place', () => {
   }, TIME)
 })
 
+describe('a place that the team cancels', () => {
+  it('can’t be paid for afterwards, also when someone presses Pay at that moment', async () => {
+    const { id } = await site.createForm({ definition: course(5_000) })
+    const wrong: string[] = []
+    let [overlaps, canceled] = [0, 0]
+    const fast = slowly()
+    online()
+    try {
+      await rounds(async () => {
+        const first = await send(id)
+        const response = responseOf(first.token)
+        await stripe.expire(sessionIn(first.url))
+        const [given, reply] = await Promise.all([ask(id, first.token, { pay: true }), wait(Math.random() * 200).then(() => site.request('POST', `/form-responses/${response}/place`, { booking: 'canceled' }, as()))])
+        overlaps++
+        // A page whose address nobody got can't be paid on.
+        const open = Boolean(given?.url) && stripe.session(sessionIn(given!.url!)).status === 'open'
+        const doc = await get(response)
+        if (reply.status === 200) canceled++
+        const pay = await ask(id, first.token, { pay: true })
+        if (reply.status === 200 && (doc.booking !== 'canceled' || open || pay?.url)) wrong.push(`${reply.status}, ${doc.booking}/${doc.paymentHold}, open: ${open}, again: ${Boolean(pay?.url)}`)
+      })
+    } finally { fast() }
+    console.info(`Canceled places during Pay: ${overlaps}, went through: ${canceled}, wrong: ${wrong.length}`)
+    expect(wrong).toEqual([])
+  }, TIME)
+})
+
 describe('a response that is deleted', () => {
   it('can’t be paid for afterwards', async () => {
     const { id } = await site.createForm({ definition: course(5_000) })
