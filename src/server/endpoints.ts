@@ -1,13 +1,16 @@
 import { commitTransaction, headersWithCors, initTransaction, killTransaction, type Endpoint, type Payload, type PayloadRequest, type Where } from 'payload'
-import { checkAnswers, checkFile, checksOf, evaluateForm, extensionData, fileType, FORM_POOL, misfits, missingTypes, outdated, placeLimits, readAnswers, readStages, ruleHolds, sayStage, validateDefinition, validateFollowUps, type AnswerError, type FileSettings, type FormDefinition } from '../core/index.js'
+import { checkAnswers, checkFile, checksOf, evaluateForm, extensionData, fileType, FORM_POOL, getSteps, misfits, missingTypes, outdated, placeLimits, readAnswers, readStages, ruleHolds, sayStage, validateDefinition, validateFollowUps, type AnswerError, type Evaluation, type FileSettings, type FormDefinition } from '../core/index.js'
 import { isRecord, own } from '../core/util.js'
 import { findLive, followUpsOf, forVisitors, latestVersion, toId, type FormLookup, type VersionDoc } from './live.js'
 import type { FormsContext, SaveArgs, VerifyArgs } from './options.js'
 import { art } from './art.js'
 import { changeBooking } from './bookings.js'
 import { columns, heading, responseRow, row } from './csv.js'
+import { addCounts, isCounted } from './counts.js'
 import { deleteExpired, deliver, deliverDue, planFollowUps } from './followUps.js'
+import { readBytes, readJson, reply } from './http.js'
 import { contentFits, deleteAbandonedFiles, findFiles, maxFileBytes, storeFile, tooManyWaiting } from './files.js'
+import { createInsightsEndpoints } from './insights.js'
 import { safeMessage } from './log.js'
 import { newId } from './ids.js'
 import { openRegister, placesNow, type Booking, type Full } from './places.js'
@@ -197,9 +200,18 @@ export function createEndpoints(context: FormsContext): Endpoint[] {
           return refuse(req, 'unavailable')
         }
       }
+      await countSent(payload, live, version, seen)
       await followUp(payload, live, done.ready)
       return accept(req, done.booking)
     },
+  }
+
+  /** So that the last page isn't where they stopped. A response counts with or without it. */
+  async function countSent(payload: Payload, { form }: NonNullable<FormLookup>, { number, definition }: VersionDoc, seen: Evaluation) {
+    if (!isCounted(context, form).insights) return
+    const last = getSteps(definition, seen).at(-1)?.page.id
+    await addCounts(context, payload, form.id, number, ['sent', ...(last ? [`passed:${last}` as const] : [])])
+      .catch((error: unknown) => payload.logger.error({ msg: `[payload-forms] could not count a response to form ${form.id}: ${safeMessage(error)}` }))
   }
 
   /** Everything after a response is stored. The visitor waits for it only briefly. */
@@ -421,7 +433,7 @@ export function createEndpoints(context: FormsContext): Endpoint[] {
     },
   }
 
-  return [picture, read, submit, test, places, exportCsv, ...(options.uploads ? [upload] : [])]
+  return [picture, read, submit, test, places, exportCsv, ...(options.uploads ? [upload] : []), ...(options.insights === false ? [] : createInsightsEndpoints(context, { limit, mayRespond, usableVersion }))]
 }
 
 const PLACE: Record<string, string> = { confirmed: 'Has a place', waiting: 'Waiting', canceled: 'Canceled' }
@@ -430,8 +442,6 @@ const bookingFilter = (booking: unknown): Where[] =>
   booking === 'waiting' || booking === 'canceled' ? [{ booking: { equals: booking } }] : booking === 'confirmed' ? [{ or: [{ booking: { exists: false } }, { booking: { equals: 'confirmed' } }] }] : []
 /** Responses read at once for an export. */
 const BATCH = 200
-const reply = (req: PayloadRequest, body: object, status: number) =>
-  Response.json(body, { status, headers: headersWithCors({ headers: new Headers({ 'Cache-Control': 'no-store' }), req }) })
 
 export function createResponseEndpoints(context: FormsContext): Endpoint[] {
   const { slugs } = context
@@ -501,31 +511,3 @@ function visitorAddress(proxies: number) {
 
 const toLocale = (value: unknown) =>
   typeof value === 'string' && /^[A-Za-z]{2,3}([-_][A-Za-z0-9]{2,8}){0,3}$/.test(value) ? value : undefined
-
-/** Reads the body up to a limit, whatever its Content-Length says. */
-async function readBytes(req: PayloadRequest, maxBytes: number): Promise<Buffer | 'tooLarge'> {
-  const reader = req.body?.getReader()
-  if (!reader) return Buffer.alloc(0)
-  const chunks: Uint8Array[] = []
-  let size = 0
-  for (;;) {
-    const { done, value } = await reader.read()
-    if (done) break
-    size += value.byteLength
-    if (size > maxBytes) {
-      await reader.cancel()
-      return 'tooLarge'
-    }
-    chunks.push(value)
-  }
-  return Buffer.concat(chunks)
-}
-async function readJson(req: PayloadRequest, maxBytes: number): Promise<unknown> {
-  const bytes = await readBytes(req, maxBytes)
-  if (bytes === 'tooLarge') return bytes
-  try {
-    return JSON.parse(bytes.toString('utf8'))
-  } catch {
-    return undefined
-  }
-}

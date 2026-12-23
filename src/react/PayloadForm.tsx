@@ -8,6 +8,7 @@ import {
 import { SiteExtensions, SiteLanguages, withVisitorExtensions, type VisitorExtension } from './extensions.js'
 import type { FieldProps, FormContext } from './fields.js'
 import type { UploadFile } from './FileField.js'
+import { createProgress } from './progress.js'
 import { DoneAction, Frame, Screen, StepView } from './stage.js'
 import { createTexts, textsFor, type Languages } from './texts.js'
 
@@ -20,6 +21,8 @@ export interface FormToShow {
   checks?: Record<string, string[]>
   /** What is full, and how many places are left if the form shows it. `form` is the form itself, `question:choice` a choice. */
   places?: { full: string[]; left?: Record<string, number> }
+  /** The form tells the server how far visitors get, as plain numbers. */
+  insights?: true
 }
 export interface SendBody { version: number; key: string; answers: Answers; locale?: string; token?: string; trap?: string }
 export type SendResult = { ok: true; booking?: 'confirmed' | 'waiting' } | { ok: false; error: string; answers?: Record<string, AnswerError>; /** Shown to the visitor instead of the usual text. */ message?: string }
@@ -259,9 +262,15 @@ function LiveForm(props: Omit<PayloadFormProps, 'extensions' | 'languages'>) {
     setNotice('')
     focusNext.current = 'step'
   }
+  const [progress] = useState(createProgress)
+  // With a `send` of its own, nobody here would know who sent the form. The builder's test has one.
+  const tell = (news: Parameters<typeof progress>[2]) => { if (live.insights && !send && !isTest) progress(`${serverURL}${path}/${form.id}/progress`, live.version, news) }
+  const reached = place === 'welcome' ? place : typeof place === 'number' ? step?.page.id : undefined
+  useEffect(() => tell({ page: reached }), [reached])
   const answer = (id: string, value: unknown) => {
     // What is on its way can't be changed anymore, and a change would be lost when it arrives.
     if (busy.current) return
+    tell({ started: true })
     const now = typeof value === 'function' ? (value as (current: unknown) => unknown)(newest.current[id]) : value
     const next = { ...newest.current, [id]: now }
     if (now === undefined || now === '') delete next[id]
@@ -341,6 +350,8 @@ function LiveForm(props: Omit<PayloadFormProps, 'extensions' | 'languages'>) {
   const advance = async (event: FormEvent) => {
     event.preventDefault()
     if (busy.current || !step) return
+    // Not every form has something that must be answered.
+    tell({ started: true })
     const errorsIn = ({ errors }: Evaluation) => Object.fromEntries(step.questions.flatMap(({ id }) => (errors[id] ? [[id, errors[id]]] : [])))
     let now = seen
     let found = errorsIn(now)

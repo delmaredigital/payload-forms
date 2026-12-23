@@ -12,7 +12,7 @@ import { FormLoader, FormsProvider, PayloadForm, type VisitorExtension } from '.
 let doc: any
 let sent: [string, string, any][]
 const push = vi.fn()
-const settings = { slugs: { forms: 'forms', versions: 'form-versions', responses: 'form-responses', deliveries: 'form-deliveries', files: 'form-files', locks: 'form-locks', places: 'form-places' }, actions: [{ name: 'people/save', label: 'Add to people', hidden: true }], encrypted: false, uploads: false, restricted: false, extensions: [{ name: 'people', version: 1, admin: true }] as { name: string; version: number; admin?: boolean }[] }
+const settings = { slugs: { forms: 'forms', versions: 'form-versions', responses: 'form-responses', deliveries: 'form-deliveries', files: 'form-files', locks: 'form-locks', places: 'form-places', counts: 'form-counts' }, actions: [{ name: 'people/save', label: 'Add to people', hidden: true }], encrypted: false, uploads: false, restricted: false, extensions: [{ name: 'people', version: 1, admin: true }] as { name: string; version: number; admin?: boolean }[] }
 vi.mock('@payloadcms/ui', () => ({
   DefaultEditView: () => null, SetStepNav: () => null, useAuth: () => ({ user: { email: 'me@example.com' } }), useDocumentDrawerContext: () => undefined, useListDrawer: () => [() => null, () => null, {}],
   useConfig: () => ({ config: { collections: [], serverURL: '', routes: { api: '/api', admin: '/admin' } }, getEntityConfig: () => ({ admin: { custom: { payloadForms: settings } } }) }),

@@ -8,7 +8,7 @@ vi.mock('@payloadcms/ui', () => ({}))
 const { Inbox } = await import('../../src/admin/Responses.js')
 const { createRequest } = await import('../../src/admin/request.js')
 
-const slugs = { forms: 'forms', versions: 'form-versions', responses: 'form-responses', deliveries: 'form-deliveries', files: 'form-files', locks: 'form-locks', places: 'form-places' }
+const slugs = { forms: 'forms', versions: 'form-versions', responses: 'form-responses', deliveries: 'form-deliveries', files: 'form-files', locks: 'form-locks', places: 'form-places', counts: 'form-counts' }
 const definition = { places: { max: 1, waitingList: true }, pages: [{ id: 'p', questions: [{ id: 'name', type: 'shortText', label: 'Name' }, { id: 'day', type: 'radio', label: 'Day', settings: { choices: [{ id: 'mon', label: 'Monday', places: { max: 5 } }] } }] }] }
 let bookings: Record<number, string>
 let sent: any[]

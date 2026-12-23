@@ -1,6 +1,7 @@
 import type { Payload, PayloadRequest, Where } from 'payload'
 import type { PlacesNow } from './places.js'
 import { checksOf, misfits, missingTypes, outdated, type FormDefinition } from '../core/index.js'
+import { isCounted } from './counts.js'
 import { maxFileBytes } from './files.js'
 import { formMatches } from './access.js'
 import type { FormInfo, FormsContext, LiveForm } from './options.js'
@@ -65,7 +66,7 @@ export const followUpsOf = ({ followUps, automatic }: Pick<VersionDoc, 'followUp
 export function forVisitors(context: FormsContext, { form, latest }: NonNullable<FormLookup>, places?: PlacesNow): LiveForm {
   // Those that depend on a rule are left to the server, because the rule is nobody else's business.
   const checks = checksOf(followUpsOf(latest), context.options.followUps?.actions ?? [])
-  return { id: form.id, version: latest.number, definition: latest.definition, maxFileBytes: maxFileBytes(context), ...(Object.keys(checks).length > 0 && { checks }), ...(places && { places: { full: places.full, ...(latest.definition.places?.showLeft && { left: Object.fromEntries(places.left) }) } }) }
+  return { id: form.id, version: latest.number, definition: latest.definition, maxFileBytes: maxFileBytes(context), ...isCounted(context, form), ...(Object.keys(checks).length > 0 && { checks }), ...(places && { places: { full: places.full, ...(latest.definition.places?.showLeft && { left: Object.fromEntries(places.left) }) } }) }
 }
 
 /** An id from a URL, in the one form the database uses, or undefined when it can't be an id. */

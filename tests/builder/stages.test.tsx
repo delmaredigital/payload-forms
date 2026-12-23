@@ -11,7 +11,7 @@ const { Inbox } = await import('../../src/admin/Responses.js')
 const { createRequest } = await import('../../src/admin/request.js')
 
 const definition = { pages: [{ id: 'p', questions: [{ id: 'name', type: 'shortText', label: 'Name' }] }] }
-const slugs = { forms: 'forms', versions: 'form-versions', responses: 'form-responses', deliveries: 'form-deliveries', files: 'form-files', locks: 'form-locks', places: 'form-places' }
+const slugs = { forms: 'forms', versions: 'form-versions', responses: 'form-responses', deliveries: 'form-deliveries', files: 'form-files', locks: 'form-locks', places: 'form-places', counts: 'form-counts' }
 let docs: any[]
 let stages: object[]
 let changes: [string, any][]
