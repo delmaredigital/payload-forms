@@ -45,10 +45,10 @@ export function TextRow({ label, value, onChange, hint, error, placeholder, line
 }
 
 /** Empty means "no limit". Nothing is passed on while the number isn't finished. */
-export function NumberRow({ label, value, onChange, ...rest }: { label: string; value: number | undefined; onChange: (value: number | undefined) => void } & Pick<InputHTMLAttributes<HTMLInputElement>, 'min' | 'max' | 'step' | 'placeholder'>) {
+export function NumberRow({ label, value, onChange, hint, ...rest }: { label: string; value: number | undefined; onChange: (value: number | undefined) => void; hint?: string } & Pick<InputHTMLAttributes<HTMLInputElement>, 'min' | 'max' | 'step' | 'placeholder'>) {
   return (
-    <Row label={label}>
-      {(id) => <input {...rest} id={id} className="pfb-input" type="number" value={value ?? ''} onChange={(event) => { if (event.target.value === '') onChange(undefined); else if (Number.isFinite(event.target.valueAsNumber)) onChange(event.target.valueAsNumber) }} />}
+    <Row label={label} hint={hint}>
+      {(id, describedBy) => <input {...rest} id={id} aria-describedby={describedBy} className="pfb-input" type="number" value={value ?? ''} onChange={(event) => { if (event.target.value === '') onChange(undefined); else if (Number.isFinite(event.target.valueAsNumber)) onChange(event.target.valueAsNumber) }} />}
     </Row>
   )
 }

@@ -1,6 +1,6 @@
 import {
-  createQuestionTypes, defaultQuestionTypes, OPERATORS,
-  type Choice, type Condition, type FormDefinition, type LocalizedText, type Page, type Question, type QuestionType, type QuestionTypes, type Rule,
+  createQuestionTypes, defaultQuestionTypes, OPERATORS, placeLimits,
+  type Choice, type Condition, type FormDefinition, type LocalizedText, type Page, type Places, type Question, type QuestionType, type QuestionTypes, type Rule,
 } from '../core/index.js'
 import { valueFits } from '../core/validate.js'
 
@@ -136,7 +136,7 @@ export function duplicateQuestion(definition: FormDefinition, id: string): { def
 
 export function removeQuestion(definition: FormDefinition, id: string, types: QuestionTypes): FormDefinition {
   const pages = definition.pages.map((page) => ({ ...page, questions: page.questions.filter((question) => question.id !== id) }))
-  return pruneRules({ ...definition, pages }, types, new Set([id]))
+  return prunePlaces(pruneRules({ ...definition, pages }, types, new Set([id])), types)
 }
 
 /** Keeps what the new type also understands, such as the choices of a dropdown that becomes a list. */
@@ -147,10 +147,10 @@ export function changeType(definition: FormDefinition, id: string, type: string,
   const fresh = { ...startQuestion(type, '', choiceLabels).settings, ...structuredClone(start) }
   const settings = { ...fresh, ...Object.fromEntries(Object.entries(question.settings ?? {}).filter(([key, value]) => next.settings?.[key] && !next.settings[key]!(value))) }
   const bothMissing = next.checkSettings?.(settings)
-  return pruneRules(updateQuestion(definition, id, {
+  return prunePlaces(pruneRules(updateQuestion(definition, id, {
     type, settings: Object.keys(settings).length && !bothMissing ? settings : Object.keys(fresh).length ? fresh : undefined,
     ...(next.kind === 'none' && { required: undefined, restricted: undefined }),
-  }), types, new Set([id]))
+  }), types, new Set([id])), types)
 }
 
 /** A move that would put a rule before the question it depends on. */
@@ -220,15 +220,34 @@ export function duplicatePage(definition: FormDefinition, id: string): { definit
   return { definition: { ...definition, pages: insert(definition.pages, copy, at + 1) }, id: copy.id }
 }
 export const removePage = (definition: FormDefinition, id: string, types: QuestionTypes): FormDefinition =>
-  definition.pages.length > 1 ? pruneRules({ ...definition, pages: definition.pages.filter((page) => page.id !== id) }, types, new Set(findPage(definition, id)?.questions.map((question) => question.id))) : definition
+  definition.pages.length > 1 ? prunePlaces(pruneRules({ ...definition, pages: definition.pages.filter((page) => page.id !== id) }, types, new Set(findPage(definition, id)?.questions.map((question) => question.id))), types) : definition
 
 /* Choices */
 
 export function setChoices(definition: FormDefinition, id: string, choices: Choice[], types: QuestionTypes): FormDefinition {
-  const next = updateSettings(definition, id, { choices })
+  const next = prunePlaces(updateSettings(definition, id, { choices }), types)
   const before = (findQuestion(definition, id)?.question.settings?.choices ?? []) as Choice[]
   // Only a missing choice can break a rule. A new name can't.
   return before.every((choice) => choices.some((other) => other.id === choice.id)) ? next : pruneRules(next, types, new Set([id]))
+}
+
+/* Places */
+
+/** Removes what no longer means anything: the question that was counted, and all of it once nothing can be full. */
+export function prunePlaces(definition: FormDefinition, types: QuestionTypes): FormDefinition {
+  const { places } = definition
+  if (!places) return definition
+  if (!placeLimits(definition).size) return patch(definition, { places: undefined })
+  const counted = places.countBy && findQuestion(definition, places.countBy)?.question
+  return places.countBy && (!counted || types.get(counted.type)?.kind !== 'number') ? { ...definition, places: patch(places, { countBy: undefined }) } : definition
+}
+
+export function setPlaces(definition: FormDefinition, changes: Partial<Places>, types: QuestionTypes): FormDefinition {
+  const next = { ...definition, places: patch(definition.places ?? {}, changes) }
+  const counted = changes.countBy ? findQuestion(definition, changes.countBy)?.question : undefined
+  const min = counted?.settings?.min
+  // Nobody can take half a place, or none.
+  return prunePlaces(counted ? updateSettings(next, counted.id, { integer: true, min: typeof min === 'number' && min >= 1 ? min : 1 }) : next, types)
 }
 
 /* Text in several languages */

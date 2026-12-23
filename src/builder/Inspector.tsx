@@ -1,5 +1,5 @@
-import { useEffect, useLayoutEffect, useRef, type ClipboardEvent, type KeyboardEvent } from 'react'
-import { extensionData, isSafeUrl, MAX_FILES, videoSource, type Choice, type Confirmation, type FileKind, type FormImage, type Question } from '../core/index.js'
+import { useEffect, useLayoutEffect, useRef, useState, type ClipboardEvent, type KeyboardEvent } from 'react'
+import { extensionData, isSafeUrl, LIMITS, MAX_FILES, videoSource, type Choice, type Confirmation, type FileKind, type FormImage, type Question } from '../core/index.js'
 import { PanelBoundary } from '../extend/context.js'
 import { useEditor } from './editor.js'
 import { infoFor, startChoices, typeInfo } from './meta.js'
@@ -11,6 +11,8 @@ import { Check, IconButton, NumberRow, Row, SelectRow, TextRow } from './ui.js'
 function Choices({ question }: { question: Question }) {
   const { types, edit, read, write } = useEditor()
   const choices = (question.settings?.choices ?? []) as Choice[]
+  const [wantsPlaces, setWantsPlaces] = useState(false)
+  const limited = wantsPlaces || choices.some(({ places }) => places)
   const list = useRef<HTMLDivElement>(null)
   const focus = useRef<string | undefined>(undefined)
   // By id, because this can also run before the new choice is on the screen.
@@ -67,6 +69,15 @@ function Choices({ question }: { question: Question }) {
                 onKeyDown={(event) => onKeyDown(event, index)} onPaste={(event) => onPaste(event, index)}
                 onChange={(event) => set(choices.with(index, { ...choice, label: write(choice.label, event.target.value) }), `choice:${choice.id}`)}
               />
+              {limited && (
+                <input
+                  className="pfb-input pfb-choice__places" type="number" min={1} max={LIMITS.places} placeholder="No limit" aria-label={`Places for choice ${index + 1}`} value={choice.places?.max ?? ''}
+                  onChange={({ target }) => {
+                    const max = target.value === '' ? undefined : target.valueAsNumber
+                    if (max === undefined || (Number.isInteger(max) && max >= 1 && max <= LIMITS.places)) set(choices.with(index, ops.patch(choice, { places: max === undefined ? undefined : { max } })), `places:${choice.id}`)
+                  }}
+                />
+              )}
               <IconButton icon="up" label={`Move choice ${index + 1} up`} disabled={index === 0} onClick={() => swap(index, -1)} />
               <IconButton icon="close" label={`Remove choice ${index + 1}`} disabled={choices.length < 2} onClick={() => drop(index)} />
             </div>
@@ -74,6 +85,10 @@ function Choices({ question }: { question: Question }) {
         })}
       </div>
       <button type="button" className="pfb-link" onClick={() => insert(choices.length)}>Add a choice</button>
+      <Check
+        label="Choices can be full" checked={limited} hint={limited ? 'Say how many places each one has. More about this is under Settings.' : undefined}
+        onChange={(on) => { setWantsPlaces(on); if (!on) set(choices.map((choice) => ops.patch(choice, { places: undefined }))) }}
+      />
     </div>
   )
 }

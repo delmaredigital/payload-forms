@@ -95,6 +95,7 @@ textarea.pfb-input{resize:vertical;field-sizing:content;max-height:320px}
 .pfb-choices{display:flex;flex-direction:column;gap:6px}
 .pfb-choice{display:flex;align-items:flex-start;gap:4px}
 .pfb-choice .pfb-input{flex:1;min-width:0;resize:none}
+.pfb-choice .pfb-choice__places{flex:0 0 84px}
 .pfb-rule{margin-top:12px;padding:12px;border-radius:6px;background:var(--blue-soft);display:flex;flex-direction:column;gap:8px}
 .pfb-rule .pfb-link{color:var(--blue)}
 .pfb-rule__list{display:flex;flex-direction:column;padding:2px 12px;border-radius:4px;background:var(--input);border:1px solid var(--line)}

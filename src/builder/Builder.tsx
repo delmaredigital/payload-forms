@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { checkExtensions, checksOf, createQuestionTypes, evaluateForm, extensionData, validateDefinition, validateFollowUps, type ActionInfo, type AnswerCheck, type Answers, type Evaluation, type FormDefinition, type FormImage, type QuestionType } from '../core/index.js'
+import { checkExtensions, checksOf, createQuestionTypes, evaluateForm, extensionData, placeLimits, validateDefinition, validateFollowUps, type ActionInfo, type AnswerCheck, type Answers, type Evaluation, type FormDefinition, type FormImage, type QuestionType } from '../core/index.js'
 import { PanelBoundary } from '../extend/context.js'
 import type { AdminExtension, OutlinePanelProps } from '../extend/types.js'
 import { Boundary } from '../react/Boundary.js'
@@ -16,6 +16,7 @@ import { Inspector } from './Inspector.js'
 import { plain } from './meta.js'
 import * as ops from './ops.js'
 import { Outline } from './Outline.js'
+import { PlacesSettings } from './Places.js'
 import { builderStyles } from './styles.js'
 import { TestPanel } from './TestPanel.js'
 import { Check, Confirm, IconButton, Menu, NumberRow, Row, Segments, Select } from './ui.js'
@@ -223,7 +224,7 @@ export function Builder(props: BuilderProps) {
     } finally { setPublishing(false) }
   }
   const nameOfProblem = (id?: string) => {
-    if (id === 'followUps') return 'Settings'
+    if (id === 'followUps' || id === 'places') return 'Settings'
     if (id === 'welcome' || id === 'confirmation') return id === 'welcome' ? 'Welcome page' : 'Thank-you page'
     const place = id ? ops.findQuestion(definition, id) : undefined
     const page = id ? ops.findPage(definition, id) : undefined
@@ -281,7 +282,7 @@ export function Builder(props: BuilderProps) {
           <div role="alert"><ul className="pfb-problems" aria-label="Fix these before publishing">
             {problems.map(({ message, id }, index) => {
               const name = nameOfProblem(id)
-              return <li key={index}><span>{message}</span>{id && name && <button type="button" className="pfb-link" onClick={() => { if (id === 'followUps') setMode('settings'); else { select(id); setMode('build') } }}>{name}</button>}</li>
+              return <li key={index}><span>{message}</span>{id && name && <button type="button" className="pfb-link" onClick={() => { if (id === 'followUps' || id === 'places') setMode('settings'); else { select(id); setMode('build') } }}>{name}</button>}</li>
             })}
           </ul></div>
         )}
@@ -297,8 +298,10 @@ export function Builder(props: BuilderProps) {
                     {(id, describedBy) => <input id={id} aria-describedby={describedBy} className="pfb-input" style={{ maxWidth: 260 }} type="datetime-local" value={toLocalInput(draft.closesAt)} onChange={(event) => change({ closesAt: event.target.value ? new Date(event.target.value).toISOString() : null }, 'closesAt')} />}
                   </Row>
                   <div style={{ maxWidth: 260 }}><NumberRow label="Delete responses after (days)" min={1} max={3650} placeholder="Never" value={draft.keepDays ?? undefined} onChange={(days) => { if (days === undefined || (Number.isInteger(days) && days > 0)) change({ keepDays: days ?? null }, 'keepDays') }} /></div>
+                  {draft.keepDays && placeLimits(definition).size > 0 ? <p className="pfb-note">A deleted response gives its place back. Keep responses until the event is over.</p> : null}
                 </div>
               </section>
+              <PlacesSettings />
               <section>
                 <h2>After someone sends it</h2>
                 <FollowUps followUps={draft.followUps ?? []} actions={props.actions ?? []} me={props.me} title={draft.title} onChange={(followUps, tag) => { if (!props.readOnly) change({ followUps }, tag) }} />
