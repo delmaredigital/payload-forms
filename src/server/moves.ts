@@ -1,5 +1,5 @@
 import { APIError, type CollectionBeforeChangeHook, type CollectionBeforeOperationHook, type CollectionSlug, type FlattenedField, type PayloadRequest, type Where } from 'payload'
-import { stableStringify } from '../core/util.js'
+import { isRecord, stableStringify } from '../core/util.js'
 import { addedFields, byOwner, fieldsIn, formMatches, isAdminUser, isLocalized, locate, mayDeleteResponses, pathOf, pathsOf, valueAt } from './access.js'
 import { latestVersion } from './live.js'
 import type { FormsContext } from './options.js'
@@ -13,8 +13,8 @@ export async function hasResponses({ slugs, options }: FormsContext, req: Payloa
 }
 
 /** The form itself, and not its latest draft. It decides who sees what belongs to it. */
-export const storedForm = async ({ slugs }: FormsContext, req: PayloadRequest, id: number | string) =>
-  await req.payload.findByID({ collection: slugs.forms, id, draft: false, depth: 0, disableErrors: true, showHiddenFields: true, trash: true, req, overrideAccess: true }) as unknown as Record<string, unknown> | null
+export const storedForm = async ({ slugs }: FormsContext, req: PayloadRequest, id: number | string, more: { fallbackLocale?: false } = {}) =>
+  await req.payload.findByID({ ...more, collection: slugs.forms, id, draft: false, depth: 0, disableErrors: true, showHiddenFields: true, trash: true, req, overrideAccess: true }) as unknown as Record<string, unknown> | null
 
 /** A form could belong to someone in one language and to someone else in another, and a change says nothing about the rest. */
 export function refuseLocalized(req: PayloadRequest, paths: readonly string[], fields: readonly FlattenedField[]) {
@@ -51,7 +51,7 @@ export const keepInReach = (context: FormsContext): CollectionBeforeChangeHook =
   const manage = await (context.options.access?.manage ?? isAdminUser)({ req })
   if (operation !== 'update') {
     // Whether it is theirs is asked once it exists. See `afterChange`.
-    refuseLocalized(req, [manage, await access.create({ req, data }), await access.update({ req })].flatMap((query) => (typeof query === 'object' ? fieldsIn(query) : [])), flattenedFields)
+    refuseLocalized(req, [manage, await access.create({ req, data }), await access.update({ req })].flatMap((query) => (isRecord(query) ? fieldsIn(query as Where) : [])), flattenedFields)
     return data
   }
   const id = originalDoc.id as number | string
@@ -64,10 +64,11 @@ export const keepInReach = (context: FormsContext): CollectionBeforeChangeHook =
   if (!allowed && !req.context.payloadFormsRestores) allowed = await access.update({ req, id, data: changesTo(originalDoc, result) })
   if (!allowed) throw new APIError('You can’t make this change to the form.', 403, null, true)
   // `access.manage` decides who gets the responses, also when a site lets more people edit its forms.
-  const queries = [manage, allowed].filter((query) => typeof query === 'object')
-  // Someone who builds forms and never sees what is sent gets no query that says which fields decide. It could be any that the site added,
+  const queries = [manage, allowed].filter((query): query is Where => isRecord(query))
+  // For someone who can't see what is sent to this form, no query says which fields decide who can. It could be any that the site added,
   // or who made the form. Payload never changes that by itself.
-  const added = manage ? [] : ['createdBy', ...addedFields({ flattenedFields }, context.fields.get(context.slugs.forms))]
+  const sees = isRecord(manage) ? await formMatches(context, req, id, byOwner(manage as Where)) : manage
+  const added = sees ? [] : ['createdBy', ...addedFields({ flattenedFields }, context.fields.get(context.slugs.forms))]
   const others = pathsOf(flattenedFields.filter(({ name }) => added.includes(name)))
   if (!queries.length && !others.length) return data
   const where: Where = { and: queries }
@@ -86,7 +87,10 @@ export const keepInReach = (context: FormsContext): CollectionBeforeChangeHook =
   } else {
     // Those who move responses have to be allowed to see them, here and there. `others`
     // are only there for someone who isn't.
-    if (changedIn(others, data, stored, flattenedFields).length || !(await meets({ ...change, data: stored, before: stored }, byOwner(where)))) {
+    let given = changedIn(others, data, stored, flattenedFields)
+    // What isn't translated can come with the text of another language, or without. Neither is a change.
+    if (given.length && req.payload.config.localization) given = changedIn(given, data, await storedForm(context, req, id, { fallbackLocale: false }), flattenedFields)
+    if (given.length || !(await meets({ ...change, data: stored, before: stored }, byOwner(where)))) {
       throw new APIError('This form has responses, so only someone who has access to them now can move it.', 403, null, true)
     }
     if (await meets(change, byOwner(where))) return data

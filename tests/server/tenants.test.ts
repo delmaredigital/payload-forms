@@ -628,6 +628,19 @@ it.each([['a query', { tenant: { in: [1, 2] } }], ['a query about something else
   expect((await move(1, { title: 'Other title' })).body.doc).toMatchObject({ tenant: 1, title: 'Other title' })
 })
 
+it.each([['none', { id: { in: [] } }], ['another form', { id: { equals: 999 } }], ['only drafts', { _status: { equals: 'draft' } }], ['forms of another kind', { title: { equals: 'Locked' } }]])('counts a rule that leaves this form out as not seeing it: %s', async (_, own) => {
+  const site = await createSite({
+    access: { manage: ({ req }) => (req.user ? own as never : false) },
+    overrides: { forms: (collection) => ({ ...collection, access: { ...collection.access, read: ({ req }) => Boolean(req.user), update: ({ req }) => Boolean(req.user) }, fields: [...collection.fields, tenantField as never] }) },
+  }, { collections: [{ slug: 'tenants', fields: [{ name: 'name', type: 'text' }] }] })
+  for (const name of ['One', 'Two']) await site.payload.create({ collection: 'tenants' as never, data: { name } as never, overrideAccess: true })
+  const { id } = await site.createForm({ tenant: 1 })
+  await site.submit(id, { answers: { email: 'secret@example.com' } })
+  const change = async (data: object) => (await site.request('PATCH', `/forms/${id}?depth=0`, data, { as: site.tokens.editor })).status
+  expect(await change({ tenant: 2 })).toBe(403)
+  expect((await site.payload.findByID({ collection: 'forms', id, depth: 0, overrideAccess: true } as never) as { tenant?: unknown }).tenant).toBe(1)
+})
+
 it('takes who made a form, and values per language, for something that can decide too', async () => {
   const site = await createSite({
     access: { manage: () => false },
@@ -636,7 +649,7 @@ it('takes who made a form, and values per language, for something that can decid
   const { id } = await site.createForm({ createdBy: 'ann', team: 'one' })
   await site.submit(id, { answers: { email: 'secret@example.com' } })
   const change = async (data: object, locale = 'en') => (await site.request('PATCH', `/forms/${id}?depth=0&locale=${locale}`, data, { as: site.tokens.editor })).status
-  expect(await change({ title: 'Other title' })).toBe(200)
+  for (const locale of ['en', 'de', 'en', 'de']) expect(await change({ title: `Title ${locale}` }, locale), locale).toBe(200)
   expect(await change({ createdBy: 'bob' })).toBe(403)
   expect(await change({ team: 'two' })).toBe(403)
   expect(await change({ team: 'two' }, 'de')).toBe(403)
