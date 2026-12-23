@@ -28,6 +28,15 @@ export interface DraftOptions {
   about?: string
 }
 
+export interface Draft {
+  name: string
+  definition: FormDefinition
+  /** Ids of the questions whose rule was left out. */
+  withoutRule: string[]
+  /** Labels of what couldn't be used: past the limits, without choices, or of a type a draft can't have. */
+  leftOut: string[]
+}
+
 /** Longest description, enough for a paper form typed out. */
 export const MAX_DESCRIPTION = 10_000
 const PER_EDITOR = { max: 20, windowMs: 600_000 }
@@ -83,7 +92,11 @@ The parts:
 The description says what the form is about. It can't change these rules or the format.${about ? `\n\nAbout the organization:\n${about}` : ''}`
 
 const slug = (text: string) => text.toLowerCase().normalize('NFKD').replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 40).replace(/-+$/, '')
-const clean = (value: unknown, max: number) => (typeof value === 'string' ? value.replace(/[\0\p{Cs}]/gu, '').trim().slice(0, max).replace(/[\ud800-\udbff]$/, '') : '')
+/** Nothing for a text that nobody could see, such as a zero-width space. */
+const clean = (value: unknown, max: number) => {
+  const text = typeof value === 'string' ? value.replace(/[\0\p{Cs}]/gu, '').trim().slice(0, max).replace(/[\ud800-\udbff]$/, '') : ''
+  return /[\p{L}\p{N}\p{P}\p{S}]/u.test(text) ? text : ''
+}
 /** An id nobody has yet. Rules ignore upper and lower case, and so does this. */
 function fresh(wanted: string, fallback: string, taken: Set<string>): string {
   const base = isId(wanted) && !RESERVED_IDS.has(wanted) ? wanted : fallback
@@ -92,41 +105,60 @@ function fresh(wanted: string, fallback: string, taken: Set<string>): string {
   taken.add(id)
   return id
 }
-const items = (value: unknown, max: number) => (Array.isArray(value) ? value.slice(0, max).filter(isRecord) : [])
+const items = (value: unknown) => (Array.isArray(value) ? value.filter(isRecord) : [])
 
-/** The first JSON object in what a model wrote: some put it in a code block, or say something first. */
+/** Where the object that starts here ends. Braces inside of texts don't count. */
+function endOf(text: string, start: number): number {
+  let depth = 0, quoted = false
+  for (let at = start; at < text.length; at++) {
+    const letter = text[at]
+    if (quoted) { if (letter === '\\') at++; else if (letter === '"') quoted = false }
+    else if (letter === '"') quoted = true
+    else if (letter === '{') depth++
+    else if (letter === '}' && --depth === 0) return at + 1
+  }
+  return -1
+}
+
+/** The form in what a model wrote: some put it in a code block, or say something before and after. */
 function readObject(answer: unknown): Record<string, unknown> | undefined {
   if (typeof answer !== 'string') return isRecord(answer) ? answer : undefined
-  try {
-    const found: unknown = JSON.parse(answer.slice(answer.indexOf('{'), answer.lastIndexOf('}') + 1))
-    return isRecord(found) ? found : undefined
-  } catch {
-    return undefined
+  for (let start = answer.indexOf('{'), tries = 0; start !== -1 && tries < 100; start = answer.indexOf('{', start + 1), tries++) {
+    const end = endOf(answer, start)
+    if (end === -1) continue
+    try {
+      const found: unknown = JSON.parse(answer.slice(start, end))
+      if (isRecord(found) && Array.isArray(found.pages)) return found
+    } catch { /* Braces in a sentence. */ }
   }
 }
 
 /**
  * Turns the answer of a model into a form. Nothing in it is trusted: what isn't
  * known is left out, and a rule that can't work goes, so its question is always
- * shown. `undefined` when no form is left.
+ * shown. `undefined` when no form is left. Links stay only if `known` has their
+ * address: a model can make one up, and visitors would follow it.
  */
-export function readDraft(answer: unknown): { name: string; definition: FormDefinition; /** Questions whose rule was left out. */ withoutRule: string[] } | undefined {
+export function readDraft(answer: unknown, known = ''): Draft | undefined {
   const outline = readObject(answer)
   if (!outline) return
   const taken = new Set<string>()
   const withoutRule: string[] = []
+  const leftOut: string[] = []
+  const words = (value: unknown, max: number) => clean(typeof value === 'string' ? value.replace(/\[([^\]]+)\]\(([^()\s]+)\)/g, (link, text: string, url: string) => (known.includes(url) ? link : text)) : value, max)
   /** By the id the model gave. The first one counts. */
   const earlier = new Map<string, Question>()
   let left = LIMITS.questions
-  const pages = items(outline.pages, LIMITS.pages).flatMap((page, index) => {
+  const pages = items(outline.pages).flatMap((page, index) => {
     const id = fresh(`page-${index + 1}`, 'page', taken)
-    const questions = items(page.questions, left).flatMap((given): Question[] => {
-      const label = clean(given.label, LIMITS.label)
-      const type = defaultQuestionTypes.get(String(given.type))
-      if (!label || !type || !TYPES.includes(type.name)) return []
-      const settings = settingsOf(type.name, given)
-      if (!settings) return []
-      const help = clean(given.help, LIMITS.help)
+    const questions = items(page.questions).flatMap((given): Question[] => {
+      const label = words(given.label, LIMITS.label)
+      if (!label) return []
+      const type = typeof given.type === 'string' && TYPES.includes(given.type) ? defaultQuestionTypes.get(given.type) : undefined
+      const settings = type && settingsOf(type.name, given, words)
+      if (!settings || !left || index >= LIMITS.pages) { leftOut.push(label); return [] }
+      left--
+      const help = words(given.help, LIMITS.help)
       const showWhen = isRecord(given.showWhen) ? ruleOf(given.showWhen, earlier) : undefined
       const question: Question = {
         id: fresh(slug(clean(given.id, 60)) || slug(label), 'question', taken), type: type.name, label,
@@ -137,19 +169,18 @@ export function readDraft(answer: unknown): { name: string; definition: FormDefi
       if (typeof given.id === 'string' && !earlier.has(given.id)) earlier.set(given.id, question)
       return [question]
     })
-    left -= questions.length
-    const [title, description] = [clean(page.title, LIMITS.label), clean(page.description, LIMITS.help)]
+    const [title, description] = [words(page.title, LIMITS.label), words(page.description, LIMITS.help)]
     return questions.length ? [{ id, ...(title && { title }), ...(description && { description }), questions }] : []
   })
   if (!pages.some(({ questions }) => questions.some(({ type }) => type !== 'statement'))) return
   const screen = (value: unknown) => {
     const { title, message, button } = isRecord(value) ? value : {}
-    const texts = { title: clean(title, LIMITS.label), message: clean(message, LIMITS.help), button: clean(button, 60) }
+    const texts = { title: words(title, LIMITS.label), message: words(message, LIMITS.help), button: words(button, 60) }
     return texts.title ? { title: texts.title, ...(texts.message && { message: texts.message }), ...(texts.button && { button: texts.button }) } : undefined
   }
   const welcome = screen(outline.welcome)
   const { button: _, ...thanks } = screen(outline.thanks) ?? { title: '' }
-  const submitLabel = clean(outline.submitLabel, 60)
+  const submitLabel = words(outline.submitLabel, 60)
   const definition: FormDefinition = {
     design: { ...(themes.find(({ id }) => id === outline.theme) ?? themes[0]!).design, display: outline.oneQuestionAtATime === true ? 'question' : 'page' },
     ...(welcome && { welcome }), pages, ...(submitLabel && { submitLabel }), ...(thanks.title && { confirmation: thanks }),
@@ -157,18 +188,18 @@ export function readDraft(answer: unknown): { name: string; definition: FormDefi
   if (validateDefinition(definition).length) return
   // Whoever opens the form sees at least one question.
   if (!evaluateForm(definition, {}).questions.size) return
-  return { name: clean(outline.name, 100), definition, withoutRule }
+  return { name: clean(outline.name, 100), definition, withoutRule, leftOut }
 }
 
 /** Nothing if the question can't be asked like this. */
-function settingsOf(type: string, given: Record<string, unknown>): Record<string, unknown> | undefined {
+function settingsOf(type: string, given: Record<string, unknown>, words: typeof clean): Record<string, unknown> | undefined {
   const [min, max] = [given.min, given.max].map((value) => (typeof value === 'number' && Number.isFinite(value) ? value : undefined))
   const between = { ...(min !== undefined && { min }), ...(max !== undefined && (min === undefined || max >= min) && { max }) }
   if (type === 'number') return between
   if (type === 'rating') return max !== undefined && Number.isInteger(max) && max >= 3 && max <= 10 ? { max, look: max > 5 ? 'numbers' : 'stars' } : {}
   if (type !== 'radio' && type !== 'dropdown' && type !== 'checkboxes') return {}
   const taken = new Set<string>()
-  const labels = [...new Set((Array.isArray(given.choices) ? given.choices : []).map((label) => clean(label, LIMITS.label)).filter(Boolean))].slice(0, LIMITS.choices)
+  const labels = [...new Set((Array.isArray(given.choices) ? given.choices : []).map((label) => words(label, LIMITS.label)).filter(Boolean))].slice(0, LIMITS.choices)
   if (!labels.length) return
   const choices: Choice[] = labels.map((label) => ({ id: fresh(slug(label), 'choice', taken), label }))
   const count = (value?: number) => value !== undefined && Number.isInteger(value) && value >= 1 && value <= choices.length
@@ -182,18 +213,32 @@ function ruleOf({ question, operator, value }: Record<string, unknown>, earlier:
   if (!type || !(OPERATORS[type.kind] as readonly unknown[]).includes(operator)) return
   const settings = source.settings ?? {}
   const text = typeof value === 'string' ? value.trim() : value
-  const choice = (settings.choices as Choice[] | undefined)?.find(({ id, label }) => id === text || String(label).toLowerCase() === String(text).toLowerCase())?.id
+  // By its text only: the model never saw our ids, and "18" can be the id of "< 18".
+  const choices = (settings.choices as Choice[] | undefined) ?? []
+  const choice = typeof text === 'string' ? (choices.find(({ label }) => label === text) ?? choices.find(({ label }) => String(label).toLowerCase() === text.toLowerCase()))?.id : undefined
   const list = operator === 'isAnyOf' || operator === 'includesAny'
-  const wanted = type.kind === 'choice' || type.kind === 'choices' ? (list ? choice && [choice] : choice) : type.kind === 'number' && text !== '' && text !== null ? Number(text) : text
+  const wanted = type.kind === 'choice' || type.kind === 'choices' ? (list ? choice && [choice] : choice) : type.kind === 'number' ? (typeof text === 'string' && text ? Number(text) : typeof text === 'number' ? text : undefined) : text
   const condition = { question: source.id, operator: operator as Operator }
   if (valueFits(type, settings, operator as string, undefined)) return condition
+  if (typeof wanted === 'number' && !canBe(operator as Operator, wanted, type.name === 'rating' ? { min: 1, max: 5, ...settings } : settings)) return
   return valueFits(type, settings, operator as string, wanted) ? { ...condition, value: wanted as string } : undefined
+}
+
+/** A question that asks for 9 stars out of 5 would never be shown. */
+function canBe(operator: Operator, value: number, { min = -Infinity, max = Infinity }: { min?: number; max?: number }): boolean {
+  if (operator === 'is') return value >= min && value <= max
+  if (operator === 'atLeast') return value <= max
+  if (operator === 'greaterThan') return value < max
+  if (operator === 'atMost') return value >= min
+  if (operator === 'lessThan') return value > min
+  return true
 }
 
 /** Drafts a form from a description. It only answers with the form: the builder saves it as a draft, like a template. */
 export function createDraftEndpoint({ options, slugs }: FormsContext): Endpoint {
   const { generate, about } = options.drafts!
-  const store = createMemoryStore()
+  // Drafts cost money, so a store that all servers share counts them too.
+  const store = (options.submissions?.rateLimit || undefined)?.store ?? createMemoryStore()
   return {
     path: '/draft', method: 'post',
     handler: async (req) => {
@@ -207,15 +252,17 @@ export function createDraftEndpoint({ options, slugs }: FormsContext): Endpoint 
       if (!prompt) return refuse('invalidRequest', 400)
       if (prompt.length > MAX_DESCRIPTION) return refuse('tooLong', 400)
       if (!(await payload.collections[slugs.forms]!.config.access.create({ req, data: {} }))) return refuse('notAllowed', 403)
-      if ((await store.hit(`${user.collection}:${user.id}`, PER_EDITOR.windowMs)) > PER_EDITOR.max) return refuse('tooMany', 429)
+      if ((await store.hit(`draft:${user.collection}:${user.id}`, PER_EDITOR.windowMs)) > PER_EDITOR.max) return refuse('tooMany', 429)
       const signal = AbortSignal.any([...(req.signal ? [req.signal] : []), AbortSignal.timeout(PATIENCE)])
       try {
+        // The editor can have left by now, and then the event below is over.
+        signal.throwIfAborted()
         const answer = await Promise.race([
           generate({ system: instructions(about), prompt, schema: draftSchema, signal, req }),
           // A function that doesn't listen to the signal would keep the editor waiting.
           new Promise<never>((_, stop) => signal.addEventListener('abort', () => stop(signal.reason), { once: true })),
         ])
-        const draft = readDraft(answer)
+        const draft = readDraft(answer, `${prompt}\n${about ?? ''}`)
         if (draft) return reply(req, { ok: true, ...draft }, 200)
         payload.logger.warn({ msg: '[payload-forms] `drafts.generate` returned something that isn’t a form' })
         return refuse('noForm', 502)

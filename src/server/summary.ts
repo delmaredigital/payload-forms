@@ -14,7 +14,7 @@ export interface QuestionSummary {
   dates?: { first: string; last: string }
 }
 
-interface Tally { kind: string; asked: number; answered: number; picks: Map<string, number>; numbers: Map<number, number>; dates?: { first: string; last: string } }
+interface Tally { kind: string; scale: boolean; asked: number; answered: number; picks: Map<string, number>; numbers: Map<number, number>; dates?: { first: string; last: string } }
 const plusOne = <Key>(map: Map<Key, number>, key: Key) => void map.set(key, (map.get(key) ?? 0) + 1)
 
 /** Adds up responses one at a time, so they never have to be in memory together. */
@@ -27,8 +27,10 @@ export function createSummary(versions: readonly { id: number | string; definiti
     asked.set(id, definition.pages.flatMap(({ questions }) => questions).flatMap((question) => {
       const kind = types.get(question.type)?.kind ?? 'other'
       if (kind === 'none') return []
-      if (!tallies.has(question.id)) tallies.set(question.id, { kind, asked: 0, answered: 0, picks: new Map(), numbers: new Map() })
-      return tallies.get(question.id)!.kind === kind ? [question.id] : []
+      if (!tallies.has(question.id)) tallies.set(question.id, { kind, scale: question.type === 'rating', asked: 0, answered: 0, picks: new Map(), numbers: new Map() })
+      // A dropdown can become a list of choices. But 1,000 people aren't 1,000 stars.
+      const tally = tallies.get(question.id)!
+      return tally.kind === kind && tally.scale === (question.type === 'rating') ? [question.id] : []
     }))
   }
   return {

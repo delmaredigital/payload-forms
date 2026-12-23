@@ -1,5 +1,5 @@
 import type { AnswerKind, Answers, Choice, FormDefinition, LocalizedText, Question, QuestionType, QuestionTypes } from './types.js'
-import { isRecord, own, resolveText } from './util.js'
+import { isRecord, localeTag, own, resolveText } from './util.js'
 
 /*
  * A total that the form works out from earlier answers: a price, or the points
@@ -74,7 +74,7 @@ function format(value: number, settings: CalculationSettings, locale?: string): 
   const { currency, decimals } = settings
   const options: Intl.NumberFormatOptions = { ...(currency ? { style: 'currency', currency } : {}), ...(decimals !== undefined ? { minimumFractionDigits: decimals, maximumFractionDigits: decimals } : currency ? {} : { maximumFractionDigits: 2 }) }
   const unit = resolveText(settings.unit, locale)
-  return `${new Intl.NumberFormat(locale, options).format(value)}${unit ? ` ${unit}` : ''}`
+  return `${new Intl.NumberFormat(localeTag(locale), options).format(value)}${unit ? ` ${unit}` : ''}`
 }
 
 const amount = (value: unknown) => (typeof value === 'number' && Math.abs(value) <= MAX ? undefined : 'must be a number')

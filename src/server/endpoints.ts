@@ -19,6 +19,7 @@ import { alone, startSteps } from './mongo.js'
 import { openRegister, placesNow, type Booking, type Full } from './places.js'
 import { cancel, complete, digestOf, findStarted, lookAgain, settleStarted, type Completed, type StartedResponse, type Todo } from './responses.js'
 import { createMemoryStore } from './rateLimit.js'
+import { inTurn } from './turns.js'
 import { assertTogether, forSaving, savesTogether, Starts } from './together.js'
 import { restrictedIn, withResults } from './restricted.js'
 import { planAutomatic } from './extensions.js'
@@ -165,17 +166,16 @@ export function createEndpoints(context: FormsContext): Endpoint[] {
       const limited = placeLimits((await latestVersion(context, payload, form.id) ?? latest).definition).size > 0
       const todo: Todo = { files, ...(hidden && { restricted: hidden }), followUps: planFollowUps(version, seen) }
       const created: StartedResponse = { id: newId(), form: form.id, todo, state: files.length || todo.followUps.length || limited ? 'open' : null }
-      let done: Completed | undefined
       // The response and what has to happen next are stored together, where the database has transactions.
-      if (limited) await openRegister(context, payload, form.id)
       const starts = new Starts(payload)
-      for (;;) {
+      const store = async (): Promise<Response | { done: Exclude<Completed, { refused: unknown }>; day: string }> => {
+        if (limited) await openRegister(context, payload, form.id)
         let own = false
         try {
           own = savesTogether(options) ? await initTransaction(req) : await startSteps(req)
           if (!own && savesTogether(options)) throw new Error('`save` needs a transaction, and the database started none.')
           const texts = options.responses?.encrypt ? [] : readAnswers(version.definition, answers, types, locale).filter(({ id, answer }) => !restricted.includes(id) && typeof answer !== 'boolean').map(({ text }) => text)
-          await payload.create({
+          const stored = await payload.create({
             collection: slugs.responses, depth: 0,
             data: {
               id: created.id, form: form.id, version: version.id, answers, key, digest, locale, status: 'new', restricted, ...(created.state && { state: created.state, todo }),
@@ -184,7 +184,7 @@ export function createEndpoints(context: FormsContext): Endpoint[] {
             // Nobody may create responses directly. This is the checked way in.
             overrideAccess: true, req, ...alone(payload),
           })
-          done = await complete(context, payload, created, own ? { req } : {})
+          const done = await complete(context, payload, created, own ? { req } : {})
           if ('refused' in done) {
             // Full, or someone sent the same file with other answers a moment ago.
             if (own) await killTransaction(req)
@@ -200,14 +200,12 @@ export function createEndpoints(context: FormsContext): Endpoint[] {
             return refuse(req, 'invalidAnswers', wrong)
           }
           if (own) await commitTransaction(req)
-          break
+          return { done, day: String(stored.createdAt).slice(0, 10) }
         } catch (error) {
           if (own) await killTransaction(req)
           if (own && await starts.again(error)) {
             // It may have been another copy of this request that was faster.
-            const faster = await repeated().catch(() => undefined)
-            if (faster) return faster
-            continue
+            return await repeated().catch(() => undefined) ?? store()
           }
           payload.logger.error({ msg: `[payload-forms] could not save a response to form ${form.id}: ${safeMessage(error)}` })
           try {
@@ -219,17 +217,21 @@ export function createEndpoints(context: FormsContext): Endpoint[] {
           }
         }
       }
-      await countSent(payload, live, version, seen)
+      const result = await inTurn(payload, store)
+      if (result instanceof Response) return result
+      const { done, day } = result
+      // The visitor doesn't wait long for a number.
+      await Promise.race([countSent(payload, live, version, body.counted === true ? seen : undefined, day), new Promise((resolve) => setTimeout(resolve, 1000).unref())])
       await followUp(payload, live, done.ready)
       return accept(req, done.booking)
     },
   }
 
-  /** So that the last page isn't where they stopped. A response counts with or without it. */
-  async function countSent(payload: Payload, { form }: NonNullable<FormLookup>, { number, definition }: VersionDoc, seen: Evaluation) {
+  /** So that the last page isn't where they stopped, unless their browser never said that they got there. A response counts with or without it. */
+  async function countSent(payload: Payload, { form }: NonNullable<FormLookup>, { number, definition }: VersionDoc, seen: Evaluation | undefined, day: string) {
     if (!isCounted(context, form).insights) return
-    const last = getSteps(definition, seen).at(-1)?.page.id
-    await addCounts(context, payload, form.id, number, ['sent', ...(last ? [`passed:${last}` as const] : [])])
+    const last = seen && getSteps(definition, seen).at(-1)?.page.id
+    await addCounts(context, payload, form.id, number, ['sent', ...(last ? [`passed:${last}` as const] : [])], day)
       .catch((error: unknown) => payload.logger.error({ msg: `[payload-forms] could not count a response to form ${form.id}: ${safeMessage(error)}` }))
   }
 

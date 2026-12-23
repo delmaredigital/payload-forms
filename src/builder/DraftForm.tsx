@@ -1,7 +1,7 @@
 import { useEffect, useId, useRef, useState, type ReactNode } from 'react'
 import type { FormDefinition } from '../core/index.js'
 
-export type DraftResult = { ok: true; name: string; definition: FormDefinition; withoutRule: string[] } | { ok: false; error?: string }
+export type DraftResult = { ok: true; name: string; definition: FormDefinition; withoutRule: string[]; leftOut?: string[] } | { ok: false; error?: string }
 
 export interface DraftFormProps {
   draft: (description: string, signal: AbortSignal) => Promise<DraftResult>
@@ -10,6 +10,10 @@ export interface DraftFormProps {
   /** The form is being created. */
   busy?: boolean
 }
+
+const LONGEST = 10_000
+/** The first few, so a long list can't push the button off the screen. */
+const named = (labels: string[]) => labels.slice(0, 5).map((label) => `“${label}”`).join(', ') + (labels.length > 5 ? ` and ${labels.length - 5} more` : '')
 
 const PROBLEMS: Record<string, string> = {
   noForm: 'That didn’t turn into a form. Say what it’s for and what you need to know, then try again.',
@@ -43,17 +47,20 @@ export function DraftForm({ draft, onUse, cover, busy }: DraftFormProps) {
   }
   const cancel = () => { stop.current?.abort(); setAsking(false) }
 
-  const questions = found?.definition.pages.flatMap((page) => page.questions).filter(({ type }) => type !== 'statement') ?? []
+  const everything = found?.definition.pages.flatMap((page) => page.questions) ?? []
+  const questions = everything.filter(({ type }) => type !== 'statement')
   const count = (number: number, one: string, more: string) => `${number} ${number === 1 ? one : more}`
-  const always = questions.filter(({ id }) => found?.withoutRule.includes(id)).map(({ label }) => `“${String(label)}”`)
+  const always = everything.filter(({ id }) => found?.withoutRule.includes(id)).map(({ label }) => String(label))
+  const { length } = description.trim()
   return (
     <section className="pfb-draft" aria-labelledby={`${id}-label`}>
       <form onSubmit={(event) => { event.preventDefault(); void ask() }}>
         <label id={`${id}-label`} htmlFor={id}>Describe the form you need</label>
-        <textarea id={id} className="pfb-input" value={description} maxLength={10_000} readOnly={asking} aria-describedby={`${id}-hint`} placeholder="A sign-up for our spring cleanup on April 10. We need to know who’s coming, which shift, and whether they bring tools." onChange={(event) => setDescription(event.target.value)} />
+        <textarea id={id} className="pfb-input" value={description} readOnly={asking} aria-describedby={`${id}-hint`} placeholder="A sign-up for our spring cleanup on April 10. We need to know who’s coming, which shift, and whether they bring tools." onChange={(event) => setDescription(event.target.value)} />
         <p id={`${id}-hint`} className="pfb-hint">You can also paste the text of an old form. AI writes a draft, so read it through before you publish it.</p>
+        {length > LONGEST * 0.9 && <p className={length > LONGEST ? 'pfb-problem' : 'pfb-hint'} role="status">{length > LONGEST ? PROBLEMS.tooLong : ''} {length.toLocaleString('en')} of {LONGEST.toLocaleString('en')} characters</p>}
         <div className="pfb-buttons">
-          <button type="submit" className={`pfb-button${found ? '' : ' pfb-button--main'}`} disabled={asking || busy || !description.trim()}>{asking ? 'Writing a draft…' : found ? 'Write another draft' : 'Write a draft'}</button>
+          <button type="submit" className={`pfb-button${found ? '' : ' pfb-button--main'}`} disabled={asking || busy || !length || length > LONGEST}>{asking ? 'Writing a draft…' : found ? 'Write another draft' : 'Write a draft'}</button>
           {asking && <button type="button" className="pfb-button" onClick={cancel}>Cancel</button>}
         </div>
         <div role="status">{asking && <p className="pfb-hint">This can take a minute.</p>}{found && !asking && <p className="pfb-hint">The draft is ready.</p>}</div>
@@ -62,7 +69,8 @@ export function DraftForm({ draft, onUse, cover, busy }: DraftFormProps) {
       {found && (
         <div className="pfb-draft__result">
           <span className="pfb-card">{cover(found.definition)}<b>{found.name || 'Untitled form'}</b><span className="pfb-card__text">{count(questions.length, 'question', 'questions')} on {count(found.definition.pages.length, 'page', 'pages')}</span></span>
-          {always.length > 0 && <p className="pfb-hint">Always shown for now, because the rule didn’t work: {always.join(', ')}. You can add one in the builder.</p>}
+          {always.length > 0 && <p className="pfb-hint">Always shown for now, because the rule didn’t work: {named(always)}. You can add one in the builder.</p>}
+          {found.leftOut && found.leftOut.length > 0 && <p className="pfb-hint">Not in the draft, because it couldn’t be set up: {named(found.leftOut)}. You can add it in the builder.</p>}
           <div className="pfb-buttons"><button type="button" className="pfb-button pfb-button--main" disabled={busy || asking} onClick={() => onUse(found.name, found.definition)}>Use this draft</button></div>
         </div>
       )}

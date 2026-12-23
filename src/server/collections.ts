@@ -25,6 +25,7 @@ const nobody: Access = () => false
 export function createCollections(context: FormsContext): CollectionConfig[] {
   const { options, slugs, types } = context
   const manage = options.access?.manage ?? isAdminUser
+  // `insights.ts` recognizes the one for reading by what it says.
   const accepted = (access: Access): Access => async (args) => {
     const allowed = await access(args)
     if (!allowed) return false

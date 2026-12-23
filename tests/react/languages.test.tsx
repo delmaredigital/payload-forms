@@ -58,3 +58,19 @@ it('says in the same language that a form isn’t there', async () => {
   render(<FormsProvider languages={languages}><FormLoader id={3} locale="de" /></FormsProvider>)
   await waitFor(() => expect(screen.getByRole('status').textContent).toBe('Dieses Formular ist geschlossen'))
 })
+
+const fields = { id: 8, version: 1, definition: { pages: [{ id: 'p', questions: [
+  { id: 'where', type: 'address', label: { en: 'Where', de: 'Wo' } }, { id: 'day', type: 'date', label: 'Day', settings: { min: '2026-05-31' } }, { id: 'n', type: 'number', label: 'N', settings: { max: 1.5 } },
+] }] } }
+it.each([['de_AT', 'de-AT', 'Wo'], ['DE_de', 'de-DE', 'Wo'], ['', undefined, 'Where'], ['not a locale', undefined, 'Where']])('takes the locale %j without a crash', (locale, lang, label) => {
+  const { container } = render(<FormsProvider languages={languages}><PayloadForm form={fields} locale={locale} /></FormsProvider>)
+  expect(container.querySelector('.pf')!.getAttribute('lang') ?? undefined).toBe(lang)
+  expect(screen.getByRole('group', { name: new RegExp(label) })).toBeTruthy()
+})
+
+it('writes limits the way the language does', async () => {
+  const { errorMessage } = await import('../../src/core/index.js')
+  expect(errorMessage({ code: 'tooEarly', limit: '2026-05-31' }, de, 'de')).toMatch(/31\. Mai 2026/)
+  expect(errorMessage({ code: 'tooLarge', limit: 1.5 }, fr, 'fr')).toMatch(/1,5/)
+  expect(errorMessage({ code: 'fileType', limit: 'PDF, JPG' }, de, 'de')).toMatch(/PDF, JPG/)
+})

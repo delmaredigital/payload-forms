@@ -2,6 +2,7 @@ import type { CollectionConfig, Payload, PayloadRequest } from 'payload'
 import { idField } from './ids.js'
 import { alone } from './mongo.js'
 import type { FormsContext, LiveForm } from './options.js'
+import { inTurn } from './turns.js'
 import { updateIf } from './updateIf.js'
 
 /*
@@ -29,9 +30,8 @@ export const isCounted = ({ options }: FormsContext, form: { doc: Readonly<Recor
   (options.insights !== false && form.doc.template !== true ? { insights: true } : {})
 
 /** Adds one to each. The database does the adding, so nobody gets lost when many come at once. */
-export async function addCounts(context: FormsContext, payload: Payload, form: Id, version: number, counted: readonly Counted[]): Promise<void> {
+export const addCounts = (context: FormsContext, payload: Payload, form: Id, version: number, counted: readonly Counted[], day = dayOf()): Promise<void> => inTurn(payload, async () => {
   const collection = context.slugs.counts
-  const day = dayOf()
   for (const what of counted) {
     const id = [form, version, day, what].join(':')
     const add = () => updateIf(payload, collection, { id: { equals: id } }, { total: { $inc: 1 } })
@@ -46,7 +46,7 @@ export async function addCounts(context: FormsContext, payload: Payload, form: I
     // Once a day for each form, so sites without a cron job don't keep them forever.
     if (what === 'opened') await deleteOldCounts(context, payload, form)
   }
-}
+})
 
 export async function deleteOldCounts({ slugs, options }: FormsContext, payload: Payload, form?: Id): Promise<void> {
   if (options.insights === false) return

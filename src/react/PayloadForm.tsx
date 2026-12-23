@@ -24,7 +24,7 @@ export interface FormToShow {
   /** The form tells the server how far visitors get, as plain numbers. */
   insights?: true
 }
-export interface SendBody { version: number; key: string; answers: Answers; locale?: string; token?: string; trap?: string }
+export interface SendBody { version: number; key: string; answers: Answers; locale?: string; token?: string; trap?: string; /** This visit is in the form's insights. */ counted?: true }
 export type SendResult = { ok: true; booking?: 'confirmed' | 'waiting' } | { ok: false; error: string; answers?: Record<string, AnswerError>; /** Shown to the visitor instead of the usual text. */ message?: string }
 
 export interface PayloadFormProps {
@@ -279,7 +279,7 @@ function LiveForm(props: Omit<PayloadFormProps, 'extensions' | 'languages'>) {
   }
   const [progress] = useState(createProgress)
   // With a `send` of its own, nobody here would know who sent the form. The builder's test has one.
-  const tell = (news: Parameters<typeof progress>[2]) => { if (live.insights && !send && !isTest) progress(`${serverURL}${path}/${form.id}/progress`, live.version, news) }
+  const tell = (news: Parameters<typeof progress.tell>[3]) => { if (live.insights && !send && !isTest) progress.tell(`${serverURL}${path}/${form.id}/progress`, live.version, ['welcome', ...definition.pages.map(({ id }) => id)], news) }
   const reached = place === 'welcome' ? place : typeof place === 'number' ? step?.page.id : undefined
   useEffect(() => tell({ page: reached }), [reached])
   const answer = (id: string, value: unknown) => {
@@ -332,7 +332,7 @@ function LiveForm(props: Omit<PayloadFormProps, 'extensions' | 'languages'>) {
       const token = await getToken?.('response')
       const result = await (send ?? post)({
         version: live.version, key: key.current, answers, ...(locale && { locale }), ...(token && { token }),
-        ...(trapRef.current?.value && { trap: trapRef.current.value }),
+        ...(trapRef.current?.value && { trap: trapRef.current.value }), ...(!send && progress.isCounted() && { counted: true as const }),
       })
       if (result.ok) {
         key.current = ''

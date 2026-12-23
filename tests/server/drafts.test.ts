@@ -51,7 +51,32 @@ describe('readDraft', () => {
     const ids = draft.definition.pages[0]!.questions.map(({ id }) => id)
     expect(ids).toEqual(['question', 'question-2', 'proto', 'question-3', 'later', 'color', 'shade', 'why', 'stars', 'back'])
     expect(draft.withoutRule).toEqual(['later', 'shade'])
+    expect(draft.leftOut).toEqual(['No choices', 'A picture', 'Unknown'])
     expect(draft.definition.pages[0]!.questions[7]!.showWhen!.conditions[0]!.value).toEqual(['red'])
+  })
+
+  it('finds the form between sentences with braces', () => {
+    expect(readDraft(`Use {name} here. ${JSON.stringify({ ...good, name: 'A } in "it"' })} And {that} is all.`)?.name).toBe('A } in "it"')
+  })
+
+  it('goes by the text of a choice, and never by an id the model hasn’t seen', () => {
+    const draft = readDraft(outline([question('age', 'radio', 'Age', { choices: ['< 18', '18', '> 18'] }), question('van', 'shortText', 'Van?', { showWhen: { question: 'age', operator: 'is', value: '18' } })]))!
+    const [age, van] = draft.definition.pages[0]!.questions
+    expect(van!.showWhen!.conditions[0]!.value).toBe((age!.settings!.choices as { id: string }[])[1]!.id)
+  })
+
+  it.each([['rating', { max: 11 }, 'atLeast', '9'], ['rating', { max: 5 }, 'is', '0'], ['number', { min: 1, max: 5 }, 'greaterThan', '5'], ['number', { min: 3 }, 'lessThan', '3'], ['number', {}, 'is', []], ['number', {}, 'is', { toString: 1 }]])('drops a rule that could never be true: %s %j %s %s', (type, limits, operator, value) => {
+    expect(readDraft(outline([question('n', type, 'How many?', limits), question('why', 'shortText', 'Why?', { showWhen: { question: 'n', operator, value } })]))!.withoutRule).toEqual(['why'])
+  })
+
+  it('keeps only links the editor gave, and no label that nobody can see', () => {
+    const given = outline([question('a', 'checkbox', 'I accept the [terms](https://example.com/terms)', { help: 'Or [ask](https://made-up.example)' }), question('b', 'shortText', '\u200b')])
+    const [a, ...rest] = readDraft(given, 'Our terms are at https://example.com/terms.')!.definition.pages[0]!.questions
+    expect([a!.label, a!.help, rest]).toEqual(['I accept the [terms](https://example.com/terms)', 'Or ask', []])
+  })
+
+  it('survives odd types', () => {
+    expect(readDraft(outline([question('a', { toString: 1 } as never, 'Odd'), question('b', 'shortText', 'Fine')]))).toMatchObject({ leftOut: ['Odd'] })
   })
 
   it.each([undefined, null, '', 'Sorry, I can’t.', '{"pages":', [], {}, { pages: [] }, outline([]), outline([question('a', 'statement', 'Only a heading')]), { pages: { length: 3 } }])('is nothing for %j', (answer) => {
@@ -62,6 +87,7 @@ describe('readDraft', () => {
     const many = readDraft(outline([], { pages: Array.from({ length: 80 }, () => ({ questions: Array.from({ length: 9 }, () => question('q', 'shortText', 'x'.repeat(5000))) })) }))!
     expect(validateDefinition(many.definition)).toEqual([])
     expect(many.definition.pages.flatMap(({ questions }) => questions)).toHaveLength(200)
+    expect(many.leftOut).toHaveLength(80 * 9 - 200)
   })
 })
 
@@ -88,7 +114,7 @@ describe('the route', () => {
     expect(args.system).toContain('We are a parish in Ohio.')
     // What the editor typed is a description, and never part of the rules.
     expect(args.system).not.toContain('A cleanup in spring')
-    expect((await site.payload.count({ collection: 'forms' as never })).totalDocs).toBe(0)
+    expect((await site.payload.count({ collection: 'forms', overrideAccess: true } as never)).totalDocs).toBe(0)
     const { definition } = body
     expect((await site.createForm({ definition })).id).toBeDefined()
   })

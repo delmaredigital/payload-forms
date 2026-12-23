@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useState } from 'react'
 import { checkFile, errorMessage, fileEndings, isRecord, isUploading, type AnswerError, type FileAnswer, type FileSettings, type Question } from '../core/index.js'
+import { localeTag } from '../core/util.js'
 import type { FieldProps } from './fields.js'
 
 export type UploadFile = (file: File, question: Question) => Promise<{ file: string } | { error: AnswerError }>
@@ -13,7 +14,7 @@ const entriesOf = (value: unknown): Entry[] => (Array.isArray(value) ? value.fil
 const keyOf = (entry: Entry) => ('pending' in entry ? entry.pending : String(entry.id))
 const sizeText = (bytes: number, locale?: string) => {
   const [size, unit] = bytes < 1e6 ? [Math.max(bytes / 1e3, 1), 'kilobyte'] : [bytes / 1e6, 'megabyte']
-  return new Intl.NumberFormat(locale, { style: 'unit', unit, maximumFractionDigits: size < 10 && unit === 'megabyte' ? 1 : 0 }).format(size).replace(' ', '\u00a0')
+  return new Intl.NumberFormat(localeTag(locale), { style: 'unit', unit, maximumFractionDigits: size < 10 && unit === 'megabyte' ? 1 : 0 }).format(size).replace(' ', '\u00a0')
 }
 
 /** Files are sent as soon as they are chosen, so sending the form stays quick. */
@@ -33,11 +34,11 @@ export function FileField({ question, value, onChange, controlProps, context }: 
   useEffect(() => { if (cutOff) change((list) => list.filter((entry) => !('pending' in entry) || running.has(entry.pending))) }, [cutOff])
 
   const add = (files: File[]) => {
-    const say = (name: string, error: AnswerError) => setProblems((all) => [...all, `${name}: ${errorMessage(error, context.messages)}`])
+    const say = (name: string, error: AnswerError) => setProblems((all) => [...all, `${name}: ${errorMessage(error, context.messages, context.locale)}`])
     setProblems([])
     // One file at most: choosing another one replaces it.
     const room = max === 1 ? 1 : max - entries.length
-    if (files.length > room) setProblems([errorMessage({ code: 'tooManyFiles', limit: max }, context.messages)])
+    if (files.length > room) setProblems([errorMessage({ code: 'tooManyFiles', limit: max }, context.messages, context.locale)])
     for (const file of files.slice(0, Math.max(room, 0))) {
       const problem = checkFile(file, settings, maxFileBytes)
       if (problem) { say(file.name, problem); continue }
