@@ -65,6 +65,7 @@ export function Canvas() {
           step={{ page, questions: page.questions }} values={{}} errors={{}} onAnswer={() => {}} context={context}
           wrap={(question, field) => (
             <div key={question.id} className="pfb-q" data-half={question.width === 'half'} data-on={question.id === selected} data-source={sources.has(question.id)}>
+              {question.hidden && <div className="pfb-tag">Hidden from visitors. A link answers it.</div>}
               {question.showWhen && <div className="pfb-tag">Shows when {sayRule(question.showWhen, words)}</div>}
               {sources.has(question.id) && <div className="pfb-tag">This answer decides</div>}
               <div inert>{field}</div>

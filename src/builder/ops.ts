@@ -1,5 +1,5 @@
 import {
-  createQuestionTypes, defaultQuestionTypes, OPERATORS, placeLimits,
+  canLink, createQuestionTypes, defaultQuestionTypes, isLinkName, linkedQuestions, OPERATORS, placeLimits,
   type Choice, type Condition, type FormDefinition, type LocalizedText, type Page, type Places, type Question, type QuestionType, type QuestionTypes, type Rule,
 } from '../core/index.js'
 import { valueFits } from '../core/validate.js'
@@ -130,8 +130,24 @@ export function addQuestion(definition: FormDefinition, question: Question, page
 export function duplicateQuestion(definition: FormDefinition, id: string): { definition: FormDefinition; id: string } {
   const place = findQuestion(definition, id)
   if (!place) return { definition, id }
-  const copy = { ...structuredClone(place.question), id: newId('q') }
+  // A name in links belongs to one question, and without one it can't be hidden.
+  const copy = patch(structuredClone(place.question), { id: newId('q'), link: undefined, hidden: undefined })
   return { definition: addQuestion(definition, copy, place.page.id, place.index + 1), id: copy.id }
+}
+
+/** A name for links from what the question asks: "Which course?" becomes `which-course`. */
+export function freeLinkName(definition: FormDefinition, label: string): string {
+  const words = label.normalize('NFKD').replace(/\p{M}/gu, '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^[^a-z]+/, '').slice(0, 30).replace(/-+$/, '')
+  const base = isLinkName(words) ? words : 'answer'
+  const taken = new Set(linkedQuestions(definition).map(({ link }) => link.toLowerCase()))
+  let name = base
+  for (let count = 2; taken.has(name); count++) name = `${base}-${count}`
+  return name
+}
+export function linkProblem(definition: FormDefinition, { id, link }: Question): string | undefined {
+  if (!link) return 'It needs a name.'
+  if (!isLinkName(link)) return 'Start with a letter, and use only letters, numbers, - and _.'
+  if (linkedQuestions(definition).some((other) => other.id !== id && other.link.toLowerCase() === link.toLowerCase())) return 'Another question has this name.'
 }
 
 export function removeQuestion(definition: FormDefinition, id: string, types: QuestionTypes): FormDefinition {
@@ -150,6 +166,7 @@ export function changeType(definition: FormDefinition, id: string, type: string,
   return prunePlaces(pruneRules(updateQuestion(definition, id, {
     type, settings: Object.keys(settings).length && !bothMissing ? settings : Object.keys(fresh).length ? fresh : undefined,
     ...(next.kind === 'none' && { required: undefined, restricted: undefined }),
+    ...(!canLink(next.kind) && { link: undefined, hidden: undefined }),
   }), types, new Set([id])), types)
 }
 

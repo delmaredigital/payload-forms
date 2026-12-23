@@ -5,6 +5,7 @@ import { useEditor } from './editor.js'
 import { infoFor, startChoices, typeInfo } from './meta.js'
 import * as ops from './ops.js'
 import { ImagePicker } from './ImagePicker.js'
+import { LinkSettings } from './Links.js'
 import { RuleEditor } from './RuleEditor.js'
 import { Check, IconButton, NumberRow, Row, SelectRow, TextRow } from './ui.js'
 
@@ -222,10 +223,11 @@ function QuestionPanel({ place }: { place: ops.Place }) {
       </div>
       <TextRow label={LABELS[question.type] ?? 'Question'} lines={2} inputRef={labelInput as never} value={label.value} placeholder={label.hint} error={!label.value.trim() && !label.hint ? 'This can’t be empty.' : undefined} onChange={(value) => set({ label: write(question.label, value) }, 'label')} />
       <TextRow label={HELP[question.type] ?? 'Help text'} lines={question.type === 'statement' ? 4 : 1} value={help.value} placeholder={help.hint || 'Optional'} onChange={(value) => set({ help: write(question.help, value) || undefined }, 'help')} hint={question.type === 'statement' ? 'Use **bold**, *italic* and [a link](https://example.com).' : undefined} />
-      {kind !== 'none' && <Check label="Visitors must answer this" checked={question.required === true} onChange={(on) => set({ required: on || undefined })} />}
+      {kind !== 'none' && !question.hidden && <Check label="Visitors must answer this" checked={question.required === true} onChange={(on) => set({ required: on || undefined })} />}
       <TypeSettings question={question} />
       <Check label="Half the width" checked={question.width === 'half'} onChange={(on) => set({ width: on ? 'half' : undefined })} hint="Two in a row sit side by side where there’s room." />
       {kind !== 'none' && (canRestrict || question.restricted) && <Check label="Only some people may see the answer" checked={question.restricted === true} onChange={(on) => edit((form) => ops.setRestricted(form, id, on, types))} hint="For responses sent after you publish. Emails show ••• in its place. Services the form is connected to still get it." />}
+      <LinkSettings question={question} />
       <QuestionPanels question={question} />
       {known && <SelectRow label="Kind of question" value={question.type} options={[...types.keys()].map((name) => ({ value: name, label: infoFor(name, typeOptions).label }))} onChange={(type) => edit((form) => ops.changeType(form, id, type, types, startChoices, typeOptions[type]?.settings))} />}
       <hr />

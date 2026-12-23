@@ -11,6 +11,7 @@ export {
 } from './design.js'
 export { checkFile, FILE_KINDS, fileEnding, fileEndings, fileType, isUploading, MAX_FILES, type FileAnswer, type FileKind, type FileSettings } from './files.js'
 export { countPlaces, FORM_POOL, placeLimits, placesFor, placesLeft, poolOf, tooFullFor, type Places, type PlacesTaken } from './places.js'
+export { answersFrom, canLink, givenIn, isLinkName, linkedQuestions, linkWith, withoutHidden, type Given } from './prefill.js'
 export { getSteps, type Step } from './steps.js'
 export {
   answersIn, answerText, checksOf, fitsInput, FOLLOW_UPS_FOR, hideAnswers, isEmail, placeholdersIn, readAnswers, ruleHolds, validateFollowUps, writeEmail,

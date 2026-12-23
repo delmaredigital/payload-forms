@@ -17,7 +17,7 @@ const isContent = ({ type }: Question) => type === 'statement' || type === 'imag
 export function getSteps(definition: FormDefinition, seen: Pick<Evaluation, 'pages' | 'questions'>): Step[] {
   return definition.pages.flatMap((page): Step[] => {
     if (!seen.pages.has(page.id)) return []
-    const questions = page.questions.filter(({ id }) => seen.questions.has(id))
+    const questions = page.questions.filter(({ id, hidden }) => seen.questions.has(id) && !hidden)
     if (!questions.length) return []
     if (definition.design?.display !== 'question') return [{ page, questions }]
     const steps: Question[][] = []

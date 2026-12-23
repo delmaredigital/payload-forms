@@ -51,6 +51,10 @@ export interface Question {
   settings?: Record<string, unknown>
   /** Only people who `access.readRestricted` lets through see the answer. Counts for responses sent from then on. */
   restricted?: boolean
+  /** The name a link uses to answer this question: `course` for `/register?course=bread`. */
+  link?: string
+  /** Never shown. The answer comes from the link or from your page, so it needs a `link`. Anyone can change a link. */
+  hidden?: boolean
   /** What extensions keep on this question, by the name of the extension. Visitors can read it. */
   extensions?: Record<string, unknown>
   /** Why its settings couldn't be brought up to date. Only on published versions as they are read, never stored. @internal */

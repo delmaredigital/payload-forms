@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { checkExtensions, checksOf, createQuestionTypes, evaluateForm, extensionData, placeLimits, validateDefinition, validateFollowUps, type ActionInfo, type AnswerCheck, type Answers, type Evaluation, type FormDefinition, type FormImage, type QuestionType } from '../core/index.js'
+import { checkExtensions, checksOf, createQuestionTypes, evaluateForm, extensionData, placeLimits, validateDefinition, validateFollowUps, type ActionInfo, type AnswerCheck, type Answers, type Evaluation, type FormDefinition, type FormImage, type Given, type QuestionType } from '../core/index.js'
 import { PanelBoundary } from '../extend/context.js'
 import type { AdminExtension, OutlinePanelProps } from '../extend/types.js'
 import { Boundary } from '../react/Boundary.js'
@@ -13,6 +13,7 @@ import { DesignPanel, DesignStage, Device, DEVICES, Themes } from './Design.js'
 import { EditorContext, type Editor, type Selection, type TypeOptions } from './editor.js'
 import { FollowUps } from './FollowUps.js'
 import { Inspector } from './Inspector.js'
+import { LinkMaker } from './Links.js'
 import { plain } from './meta.js'
 import * as ops from './ops.js'
 import { Outline } from './Outline.js'
@@ -104,6 +105,8 @@ export function Builder(props: BuilderProps) {
   const [full, setFull] = useState(false)
   const [device, setDevice] = useState('desktop')
   const [attempt, setAttempt] = useState(0)
+  /** What the link says, while testing. */
+  const [given, setGiven] = useState<Given>({})
   const [seen, setSeen] = useState<Evaluation>()
 
   const root = useRef<HTMLDivElement>(null)
@@ -302,6 +305,7 @@ export function Builder(props: BuilderProps) {
                 </div>
               </section>
               <PlacesSettings />
+              <LinkMaker liveURL={props.liveURL} />
               <section>
                 <h2>After someone sends it</h2>
                 <FollowUps followUps={draft.followUps ?? []} actions={props.actions ?? []} me={props.me} title={draft.title} onChange={(followUps, tag) => { if (!props.readOnly) change({ followUps }, tag) }} />
@@ -336,8 +340,8 @@ export function Builder(props: BuilderProps) {
                 <div className="pfb-stage__tools" style={{ justifyContent: 'flex-end' }}><Segments label="Screen size" value={device} options={DEVICES} onChange={setDevice} /></div>
                 <Device device={device}>
                   <PayloadForm
-                    key={attempt} form={{ id: 'test', version: 1, definition, checks: checksOf(draft.followUps, props.actions ?? []) }} answerChecks={answerChecks} locale={locale} fallbackLocale={defaultLocale} questionTypes={allTypes} components={components} fonts={stacks} messages={messages}
-                    serverURL={origin} remember={false} isTest send={sendTest} upload={async () => ({ file: 'test' + Math.random().toString(36).slice(2) })} onChange={(_, evaluation) => setSeen(evaluation)}
+                    key={`${attempt}:${JSON.stringify(given)}`} form={{ id: 'test', version: 1, definition, checks: checksOf(draft.followUps, props.actions ?? []) }} answerChecks={answerChecks} locale={locale} fallbackLocale={defaultLocale} questionTypes={allTypes} components={components} fonts={stacks} messages={messages}
+                    serverURL={origin} remember={false} isTest fill={given} send={sendTest} upload={async () => ({ file: 'test' + Math.random().toString(36).slice(2) })} onChange={(_, evaluation) => setSeen(evaluation)}
                   />
                 </Device>
                 </>
@@ -346,7 +350,7 @@ export function Builder(props: BuilderProps) {
             <aside ref={panel} className={`pfb-panel${mode === 'build' ? ' pfb-panel--early' : ''}`} aria-label={mode === 'test' ? 'What’s happening' : 'Settings'}>
               {mode === 'build' && <Inspector />}
               {mode === 'design' && <DesignPanel page={pageOfSelected} />}
-              {mode === 'test' && seen && <TestPanel seen={seen} onRestart={() => start('test')} />}
+              {mode === 'test' && seen && <TestPanel seen={seen} given={given} onGiven={setGiven} onRestart={() => start('test')} />}
             </aside>
           </div>
         )}

@@ -138,6 +138,10 @@ textarea.pfb-input{resize:vertical;field-sizing:content;max-height:320px}
 .pfb-log__top span:last-child{flex:none;font-weight:600;color:var(--mut)}
 .pfb-log[data-rule=true] .pfb-log__top span:last-child{color:var(--blue)}
 .pfb-log p{margin-top:2px;color:var(--mut)}
+.pfb-copy{display:flex;gap:8px}
+.pfb-copy .pfb-input{flex:1;min-width:0}
+.pfb-fieldset{border:0;margin:0;padding:0;min-width:0}
+.pfb-sr{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
 .pfb-stored{margin:0}
 .pfb-stored div{display:grid;grid-template-columns:1fr 1fr;gap:12px;padding:8px 0;border-bottom:1px solid var(--line)}
 .pfb-stored dt{color:var(--mut);min-width:0}

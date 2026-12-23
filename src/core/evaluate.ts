@@ -91,6 +91,8 @@ export function evaluateForm(definition: FormDefinition, input: unknown, types: 
     const parsed = type.parse(value, question.settings ?? {})
     const problem = 'error' in parsed ? ownError(extensionOf(question.type), parsed.error) : check?.(question, parsed.value)
     if (problem || 'error' in parsed) {
+      // Nobody could correct it, so it counts as not answered.
+      if (question.hidden) return
       errors[question.id] = problem!
       invalid.add(question.id)
       return
