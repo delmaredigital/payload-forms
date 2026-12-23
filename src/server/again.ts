@@ -1,5 +1,5 @@
 import { addDataAndFileToRequest, APIError, type Endpoint, type PayloadHandler, type PayloadRequest } from 'payload'
-import { isConflict, isMongo, sayConflict } from './mongo.js'
+import { canStartOver, isMongo, sayConflict } from './mongo.js'
 import { Starts, Undone } from './together.js'
 
 /*
@@ -34,8 +34,9 @@ async function isUnclear(reply: Response): Promise<boolean> {
 }
 
 async function untilSaved(req: PayloadRequest, save: PayloadHandler): Promise<Response> {
-  // Someone is looking at a button. Hardly anything takes more than a second.
-  const starts = new Starts(req.payload, 5_000)
+  // Someone is looking at a button. Hardly anything takes more than a second. With many at once, Payload hides what
+  // the matter was: the database only says that it gave up on the transaction, and that can happen a few times.
+  const starts = new Starts(req.payload, 5_000, 10)
   // What was sent can be read only once. Without a body, Payload takes what is there.
   await addDataAndFileToRequest(req)
   Object.defineProperty(req, 'body', { value: null, configurable: true })
@@ -49,7 +50,7 @@ async function untilSaved(req: PayloadRequest, save: PayloadHandler): Promise<Re
     } catch (error) {
       if (await starts.again(error)) continue
       // Those of the plugin say themselves what is going on.
-      throw isConflict(error) && !(error instanceof APIError) ? sayConflict('Someone else changed this at the same moment. Try again.') : error
+      throw canStartOver(error) && !(error instanceof APIError) ? sayConflict('Someone else changed this at the same moment. Try again.') : error
     }
   }
 }
