@@ -464,6 +464,17 @@ describe('what a rule on forms means for what belongs to them', () => {
     }
   })
 
+  it('a rule can look at what is sent', async () => {
+    const site = await createSite({ overrides: { forms: (collection) => ({ ...collection, access: { ...collection.access, update: ({ data }) => Boolean(data) && data!.keepDays === undefined && data!.title !== 'No' } }) } })
+    const { id } = await site.createForm({ keepDays: 30 })
+    const change = async (data: object, query = '') => (await site.request('PATCH', `/forms/${id}?depth=0${query}`, data, { as: site.tokens.editor })).status
+    for (const query of ['', '&draft=true']) {
+      expect(await change({ title: 'New', _status: query ? 'draft' : 'published' }, query)).toBe(200)
+      expect(await change({ title: 'No' }, query)).toBe(403)
+      expect(await change({ keepDays: 40 }, query)).toBe(403)
+    }
+  })
+
   it('nor without a user, where a site lets in requests with a key', async () => {
     const key = ({ req }: { req: { headers: Headers } }) => req.headers.get('x-key') === 'yes'
     const site = await createSite({ overrides: { forms: (collection) => ({ ...collection, access: { ...collection.access, update: key, delete: () => false } }) } })

@@ -10,7 +10,7 @@ import { fileCollection } from './files.js'
 import { hideRestricted, keepRestricted, noFilters, readFiles, restrictedFields, restrictedIn } from './restricted.js'
 import { upgradeDefinition, upgradeHooks, upgradeSettings } from './versions.js'
 import { latestVersion, type VersionDoc } from './live.js'
-import { keepInReach, keepResponses, noteRestore, refuseShorter } from './moves.js'
+import { keepInReach, keepResponses, noteRequest, refuseShorter } from './moves.js'
 import { claim, lockCollection, release } from './locks.js'
 import type { BuilderSettings, FormsContext } from './options.js'
 
@@ -111,7 +111,7 @@ export function createCollections(context: FormsContext): CollectionConfig[] {
     ],
     endpoints: createEndpoints(context),
     hooks: {
-      beforeOperation: [noteRestore],
+      beforeOperation: [noteRequest],
       beforeChange: [
         keepInReach(context),
         keepRestricted(context),
