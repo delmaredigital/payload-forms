@@ -23,9 +23,23 @@ A visual form builder plugin for [Payload CMS](https://payloadcms.com). Editors 
 - **React component and Puck block** to show forms
 - **Extensions** that add question types, actions, settings and panels as one package
 
-| Design | Test mode | Responses |
-|---|---|---|
-| ![The Design tab, with themes and a picture beside the questions](https://plugins.delmaredigital.com/images/forms/design.png) | ![Test mode in the form builder](https://plugins.delmaredigital.com/images/forms/test-mode.png) | ![The responses inbox](https://plugins.delmaredigital.com/images/forms/responses.png) |
+## Forms people enjoy filling in
+
+| Event sign-up | Registration |
+|---|---|
+| ![A community supper sign-up, with a picture of a long table under string lights behind the text](https://plugins.delmaredigital.com/images/forms/event-form.png) | ![A weekend registration, with the text on the left and a picture of a cabin by a lake on the right](https://plugins.delmaredigital.com/images/forms/registration-form.png) |
+
+Start from a template and change everything about it:
+
+![The template picker: contact, event sign-up, volunteer sign-up, feedback, application, registration and internal request](https://plugins.delmaredigital.com/images/forms/templates.png)
+
+Choose a theme, a layout and a picture for each page:
+
+![The Design tab, with themes on the left and the form with a picture beside its questions](https://plugins.delmaredigital.com/images/forms/design.png)
+
+| Try the rules before you publish | Read the responses next to the form |
+|---|---|
+| ![Test mode, showing why each question is shown or hidden and what would be stored](https://plugins.delmaredigital.com/images/forms/test-mode.png) | ![The responses inbox, with one response open](https://plugins.delmaredigital.com/images/forms/responses.png) |
 
 ## Install
 
