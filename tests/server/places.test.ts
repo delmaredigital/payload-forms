@@ -49,6 +49,16 @@ describe('places', () => {
     expect((await getLiveForm(site.payload, other.id))!.places).toEqual({ full: [] })
   })
 
+  it('takes a hidden question from a link like any other, but never stops anyone with a wrong one', async () => {
+    const [name, , day] = course().pages[0]!.questions
+    const definition: FormDefinition = { pages: [{ id: 'p', questions: [name!, { ...day!, link: 'day', hidden: true, settings: { choices: [{ id: 'mon', label: 'Monday', places: { max: 1 } }, { id: 'tue', label: 'Tuesday' }] } }] }] }
+    const { id } = await site.createForm({ definition })
+    expect((await send(id, { day: 'mon' })).body).toEqual({ ok: true, booking: 'confirmed' })
+    expect((await send(id, { day: 'mon' })).body.answers).toEqual({ day: { code: 'choiceFull' } })
+    expect((await send(id, { day: 'gone' })).body.ok).toBe(true)
+    expect((await responses(id)).map(({ answers }) => answers.day)).toEqual(['mon', undefined])
+  })
+
   it('counts everyone someone brings, and gives all places or none', async () => {
     const { id } = await site.createForm({ definition: course({ max: 4, countBy: 'people' }) })
     expect((await send(id, { people: 3 })).status).toBe(200)

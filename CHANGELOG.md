@@ -6,6 +6,8 @@
 
 - Places: a form or a single choice closes when it's full. One response can take several places, and visitors can see how many are left.
 - A waiting list. Your team gives and cancels places under Responses, and each follow-up says whether it's for those who have a place, those who wait, or everyone.
+- Links that fill in answers, such as `/register?course=bread`, and hidden questions that only a link or your page answers. The builder writes the links.
+- `fill`, a prop of `PayloadForm` and `FormLoader`, for answers your page already knows.
 - Visitors can take back their answer to an optional question with one choice.
 
 ## [0.0.1]
