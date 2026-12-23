@@ -1,12 +1,16 @@
-# payload-forms
+# @delmaredigital/payload-forms
 
-A form builder for [Payload CMS](https://payloadcms.com): build good-looking forms in the admin panel, with rules, pages, templates and follow-ups. Every response is checked on the server.
+A visual form builder plugin for [Payload CMS](https://payloadcms.com). Editors build good-looking forms in the admin panel, with rules, pages, templates and follow-ups. Every response is checked on the server and stays in your own database.
+
+![The form builder in the Payload admin: pages and questions on the left, the form in the middle, and the selected question's settings on the right](https://plugins.delmaredigital.com/images/forms/builder.png)
+
+**Documentation:** [plugins.delmaredigital.com/docs/forms](https://plugins.delmaredigital.com/docs/forms) · [Overview](https://plugins.delmaredigital.com/forms)
+
+[![npm version](https://img.shields.io/npm/v/@delmaredigital/payload-forms)](https://www.npmjs.com/package/@delmaredigital/payload-forms) [![MIT license](https://img.shields.io/npm/l/@delmaredigital/payload-forms)](LICENSE) [![Ask DeepWiki](https://deepwiki.com/badge.svg)](https://deepwiki.com/delmaredigital/payload-forms)
 
 > **Prerelease.** Expect API changes and database migrations before 1.0. Read the [known limitations](https://plugins.delmaredigital.com/docs/forms/known-limitations) first.
 
-```bash
-pnpm add @delmaredigital/payload-forms
-```
+## Features
 
 - **Visual builder** with drag and drop, undo, rules that read as sentences, and a test mode that explains them
 - **Design:** themes, page layouts with pictures, welcome and thank-you pages, a page or a question at a time
@@ -15,32 +19,88 @@ pnpm add @delmaredigital/payload-forms
 - **Responses inbox** with search, notes, CSV export, optional encryption and automatic deletion
 - **File uploads** that only your team can open
 - **Published versions:** every response stays tied to the form the visitor saw
+- **Several tenants** on one site, each with their own forms and responses
 - **React component and Puck block** to show forms
 - **Extensions** that add question types, actions, settings and panels as one package
 
-This is a separate plugin from Payload's own `@payloadcms/plugin-form-builder`. If both are installed, rename a collection with the `slugs` option, because both use `forms`. `fromFormBuilder` converts its forms.
+| Design | Test mode | Responses |
+|---|---|---|
+| ![The Design tab, with themes and a picture beside the questions](https://plugins.delmaredigital.com/images/forms/design.png) | ![Test mode in the form builder](https://plugins.delmaredigital.com/images/forms/test-mode.png) | ![The responses inbox](https://plugins.delmaredigital.com/images/forms/responses.png) |
 
-## Setup
+## Install
+
+```bash
+pnpm add @delmaredigital/payload-forms
+```
+
+### Requirements
+
+| Dependency | Version |
+|------------|---------|
+| `payload` and `@payloadcms/ui` | 3.97.0 or later 3.x |
+| `next` | >= 15.2.9 and < 17 |
+| `react` | 19 |
+| `node` | >= 22.23.5 |
+| Database | Tested on Postgres and SQLite |
+
+## Quick Start
+
+### 1. Add the plugin
 
 ```ts
+// src/payload.config.ts
+import { buildConfig } from 'payload'
 import { formsPlugin } from '@delmaredigital/payload-forms'
 
 export default buildConfig({
+  // ...
   plugins: [formsPlugin({ formURL: '/forms/:id' })],
 })
 ```
 
-Then run `payload generate:importmap`, and show a form:
+### 2. Update the import map and the database
+
+```bash
+npx payload generate:importmap
+```
+
+On Postgres or SQLite in production, also create and run a migration:
+
+```bash
+npx payload migrate:create
+npx payload migrate
+```
+
+### 3. Show forms on your site
 
 ```tsx
+// app/(frontend)/forms/[id]/page.tsx
+import config from '@payload-config'
+import { notFound } from 'next/navigation'
+import { getPayload } from 'payload'
 import { getLiveForm } from '@delmaredigital/payload-forms'
 import { PayloadForm } from '@delmaredigital/payload-forms/react'
 
-const form = await getLiveForm(payload, id)
-return form ? <PayloadForm form={form} /> : notFound()
+export default async function Page({ params }: { params: Promise<{ id: string }> }) {
+  const form = await getLiveForm(await getPayload({ config }), (await params).id)
+  return form ? <PayloadForm form={form} fullPage /> : notFound()
+}
 ```
 
-Read the documentation at [plugins.delmaredigital.com/docs/forms](https://plugins.delmaredigital.com/docs/forms).
+### 4. Run the regular tasks
+
+Nothing runs by itself. Call `runFormTasks` every few minutes, so failed follow-ups are tried again and old responses are deleted. The [installation guide](https://plugins.delmaredigital.com/docs/forms/installation) has a route you can copy.
+
+## Moving from Payload's form builder
+
+This is a separate plugin from Payload's own `@payloadcms/plugin-form-builder`. `fromFormBuilder` [converts its forms](https://plugins.delmaredigital.com/docs/forms/moving). If both are installed, rename a collection with the `slugs` option, because both use `forms`.
+
+## Our other Payload plugins
+
+- [payload-puck](https://github.com/delmaredigital/payload-puck): visual page builder. The forms plugin has a block for it.
+- [payload-better-auth](https://github.com/delmaredigital/payload-better-auth): sign-in with Better Auth
+- [payload-page-tree](https://github.com/delmaredigital/payload-page-tree): folders and nested page URLs
+- [payload-experiments](https://github.com/delmaredigital/payload-experiments): A/B testing
 
 ## Development
 
@@ -50,3 +110,11 @@ pnpm test             # SQLite
 pnpm test:postgres    # A throwaway Postgres; needs initdb and pg_ctl
 pnpm test:payload-4   # Payload 4 beta; first run pnpm install --ignore-workspace in compat/payload-4
 ```
+
+## Security
+
+Please report vulnerabilities privately. See the [security policy](https://github.com/delmaredigital/payload-forms/blob/main/SECURITY.md).
+
+## License
+
+MIT

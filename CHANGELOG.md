@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.0.3] - 2026-12-23
+
+### Changed
+
+- A fuller README with pictures, requirements and setup steps, a security policy, and a clearer description and keywords on npm. The code is the same as in 0.0.2.
+
 ## [0.0.2] - 2026-12-23
 
 ### Changed
