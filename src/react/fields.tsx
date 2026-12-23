@@ -1,7 +1,7 @@
 import { Boundary } from './Boundary.js'
 import { useEffect, useId, useState, type ComponentType, type ReactNode } from 'react'
 import {
-  defaultQuestionTypes, errorMessage, resolveText, videoSource,
+  defaultQuestionTypes, errorMessage, poolOf, resolveText, videoSource,
   type AnswerError, type Choice, type FormImage, type Question, type QuestionTypes,
 } from '../core/index.js'
 import { inline, Prose } from './inline.js'
@@ -20,6 +20,10 @@ export interface FormContext {
   /** Sends a file before the form is sent, for `file` questions. */
   upload?: UploadFile
   maxFileBytes?: number
+  /** What is full right now, on forms that can be full. */
+  places?: { full: string[]; left?: Record<string, number> }
+  /** Whether someone can still pick what is full, and wait for it. */
+  waitingList?: boolean
 }
 
 /** What a component for a custom question type gets. */
@@ -86,11 +90,27 @@ function NumberInput({ question, value, onChange, controlProps }: FieldProps) {
 const choicesOf = (question: Question) => (question.settings?.choices ?? []) as Choice[]
 const label = (text: Choice['label'], context: FormContext) => resolveText(text, context.locale, context.fallbackLocale)
 
+/** Whether a choice can be picked, and what to say about its places. */
+function placesOf(question: Question, choice: Choice, { places, waitingList, texts }: FormContext): { full: boolean; note: string } {
+  const pool = poolOf(question.id, choice.id)
+  if (!choice.places || !places) return { full: false, note: '' }
+  if (places.full.includes(pool)) return { full: !waitingList, note: texts(waitingList ? 'choiceWaiting' : 'choiceIsFull') }
+  const left = places.left?.[pool]
+  return { full: false, note: left === undefined ? '' : texts('choiceLeft', { count: left }) }
+}
+/** The label, and next to it what there is to know about its places. */
+const Label = ({ choice, note, context }: { choice: Choice; note: string; context: FormContext }) => (
+  <span>{inline(label(choice.label, context))}{note && <>{' '}<small className="pf__left">({note})</small></>}</span>
+)
+
 function Dropdown({ question, value, onChange, controlProps, context }: FieldProps) {
   return (
     <select {...controlProps} className="pf__input" value={typeof value === 'string' ? value : ''} onChange={(event) => onChange(event.target.value || undefined)}>
       <option value="">{context.texts('chooseOne')}</option>
-      {choicesOf(question).map((choice) => <option key={choice.id} value={choice.id}>{label(choice.label, context)}</option>)}
+      {choicesOf(question).map((choice) => {
+        const { full, note } = placesOf(question, choice, context)
+        return <option key={choice.id} value={choice.id} disabled={full && value !== choice.id}>{label(choice.label, context)}{note && ` (${note})`}</option>
+      })}
     </select>
   )
 }
@@ -98,12 +118,15 @@ function Dropdown({ question, value, onChange, controlProps, context }: FieldPro
 function Radios({ question, value, onChange, controlProps, context }: FieldProps) {
   return (
     <div className="pf__choices">
-      {choicesOf(question).map((choice, index) => (
-        <label key={choice.id} className="pf__choice">
-          <input type="radio" id={index ? undefined : controlProps.id} name={controlProps.id} value={choice.id} checked={value === choice.id} onChange={() => onChange(choice.id)} />
-          <span>{inline(label(choice.label, context))}</span>
-        </label>
-      ))}
+      {choicesOf(question).map((choice, index) => {
+        const { full, note } = placesOf(question, choice, context)
+        return (
+          <label key={choice.id} className="pf__choice" data-full={full || undefined}>
+            <input type="radio" id={index ? undefined : controlProps.id} name={controlProps.id} value={choice.id} checked={value === choice.id} disabled={full && value !== choice.id} onChange={() => onChange(choice.id)} />
+            <Label choice={choice} note={note} context={context} />
+          </label>
+        )
+      })}
     </div>
   )
 }
@@ -112,16 +135,20 @@ function Checkboxes({ question, value, onChange, controlProps, context }: FieldP
   const chosen = Array.isArray(value) ? (value as string[]) : []
   return (
     <div className="pf__choices">
-      {choicesOf(question).map((choice, index) => (
-        <label key={choice.id} className="pf__choice">
+      {choicesOf(question).map((choice, index) => {
+        const { full, note } = placesOf(question, choice, context)
+        return (
+        <label key={choice.id} className="pf__choice" data-full={full || undefined}>
           <input
-            type="checkbox" id={index ? undefined : controlProps.id} checked={chosen.includes(choice.id)}
+            // What was ticked before it was full can still be taken back.
+            type="checkbox" id={index ? undefined : controlProps.id} checked={chosen.includes(choice.id)} disabled={full && !chosen.includes(choice.id)}
             // In the order of the form, whatever order they were ticked in.
             onChange={(event) => onChange(choicesOf(question).map(({ id }) => id).filter((id) => (id === choice.id ? event.target.checked : chosen.includes(id))))}
           />
-          <span>{inline(label(choice.label, context))}</span>
+          <Label choice={choice} note={note} context={context} />
         </label>
-      ))}
+        )
+      })}
     </div>
   )
 }

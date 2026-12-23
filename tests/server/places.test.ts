@@ -159,6 +159,76 @@ describe('the waiting list', () => {
   })
 })
 
+describe('what the team decides', () => {
+  const place = (response: any, booking: string, more: object = {}, as: string | undefined = site.tokens.editor) => site.request('POST', `/form-responses/${response.id}/place`, { booking, ...more }, { as })
+  const status = async (id: unknown) => (await site.request('GET', `/forms/${id}/places`, undefined, { as: site.tokens.editor })).body
+
+  it('gives someone who waits a place, and only then does what comes with it', async () => {
+    const { id } = await site.createForm({ definition: course({ max: 1, waitingList: true }), followUps: [email('in', undefined), email('wait', 'waiting')] })
+    await send(id)
+    await send(id)
+    const [first, second] = await responses(id)
+    expect(await status(id)).toEqual({ waiting: 1, waitingList: true, pools: [{ pool: 'form', max: 1, taken: 1 }] })
+    mail.mockClear()
+    const full = await place(second, 'confirmed')
+    expect([full.status, full.body.error]).toEqual([409, 'full'])
+    expect((await place(first, 'canceled')).body).toEqual({ ok: true, booking: 'canceled' })
+    // Two people from the team press the button at the same moment.
+    const both = await Promise.all([place(second, 'confirmed'), place(second, 'confirmed')])
+    expect(both.some(({ status }) => status === 200)).toBe(true)
+    expect(mail.mock.calls.map(([{ subject }]) => subject)).toEqual(['in'])
+    expect((await responses(id)).map(({ booking }) => booking)).toEqual(['canceled', 'confirmed'])
+    expect(await status(id)).toEqual({ waiting: 0, waitingList: true, pools: [{ pool: 'form', max: 1, taken: 1 }] })
+    // Back in, although it's full. The emails were sent already.
+    mail.mockClear()
+    expect((await place(first, 'confirmed', { over: true })).status).toBe(200)
+    expect(mail).not.toHaveBeenCalled()
+    expect((await status(id)).pools).toEqual([{ pool: 'form', max: 1, taken: 2 }])
+    expect((await site.text(`/forms/${id}/export?booking=confirmed`, site.tokens.editor)).body.split('\r\n')).toHaveLength(4)
+  })
+
+  it('is not for everyone', async () => {
+    const { id } = await site.createForm({ definition: course({ max: 1, waitingList: true }) })
+    await send(id)
+    const [first] = await responses(id)
+    expect((await place(first, 'canceled', {}, site.tokens.customer)).status).toBe(404)
+    expect((await site.request('POST', `/form-responses/${first.id}/place`, { booking: 'canceled' })).status).toBe(404)
+    expect((await site.request('GET', `/forms/${id}/places`)).status).toBe(404)
+    expect((await site.request('GET', `/forms/${id}/places`, undefined, { as: site.tokens.customer })).status).toBe(404)
+    // Only through the route, which knows whether there is a place.
+    await site.request('PATCH', `/form-responses/${first.id}`, { booking: 'waiting' }, { as: site.tokens.editor })
+    expect((await responses(id))[0].booking).toBe('confirmed')
+    expect((await place(first, 'waiting')).status).toBe(400)
+  })
+
+  it('canceling and giving at the same moment leaves one answer', async () => {
+    const { id } = await site.createForm({ definition: course({ max: 1, waitingList: true }) })
+    await send(id)
+    const [first] = await responses(id)
+    await place(first, 'canceled')
+    for (let round = 0; round < 30; round++) {
+      const wanted = [['confirmed', 'canceled', 'confirmed', 'canceled'], ['confirmed', 'confirmed', 'confirmed'], ['canceled', 'confirmed', 'canceled']][round % 3]!
+      await Promise.all(wanted.map((booking) => place(first, booking)))
+      const [now] = await responses(id)
+      expect(Object.keys((await ledger(id)).taken), `round ${round}`).toEqual(now.booking === 'confirmed' ? [first.id] : [])
+    }
+  })
+})
+
+describe('groups', () => {
+  it('that can never fit are told so, and hold nobody up', async () => {
+    const { id } = await site.createForm({ definition: course({ max: 4, countBy: 'people', waitingList: true }) })
+    expect((await send(id, { people: 1000 })).body.answers).toEqual({ people: { code: 'notEnoughPlaces' } })
+    expect((await send(id, { people: 2 })).body.booking).toBe('confirmed')
+    expect((await send(id, { people: 3 })).body.booking).toBe('waiting')
+    expect((await send(id)).body.booking).toBe('waiting')
+    // Three don't fit anymore at all, so they can't be who everyone else waits for.
+    await publish(id, course({ max: 2, countBy: 'people', waitingList: true }))
+    for (const { id: response, booking } of await responses(id)) if (booking !== 'waiting' || Object.keys((await ledger(id)).waiting).indexOf(response) === 1) await site.payload.delete({ collection: 'form-responses', id: response, overrideAccess: true } as never)
+    expect((await send(id, {}, { version: 2 })).body.booking).toBe('confirmed')
+  })
+})
+
 describe('when things go wrong halfway', () => {
   /** Stops right before a write that matches, does something else first, and goes on. */
   function before(matches: (args: any) => boolean, act: () => Promise<unknown>) {

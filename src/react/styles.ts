@@ -70,6 +70,10 @@ select.pf__input{padding-inline-end:42px;background-image:linear-gradient(45deg,
 .pf__choice:has(input:checked){border-color:var(--pf-mark);box-shadow:inset 0 0 0 1px var(--pf-mark)}
 .pf__choice input{flex:none;width:20px;height:20px;margin:2px 0 0;accent-color:var(--pf-mark)}
 .pf__choice span{min-width:0;overflow-wrap:anywhere}
+.pf__left{color:var(--pf-muted);font-size:.9em}
+.pf__choice[data-full]{cursor:not-allowed;background:var(--pf-soft);color:var(--pf-muted)}
+.pf__choice[data-full]:hover{border-color:var(--pf-line)}
+.pf__places{margin:0 0 20px;color:var(--pf-muted)}
 .pf__rating{display:flex;flex-wrap:wrap;gap:8px}
 .pf__star{position:relative;display:grid;place-items:center;width:48px;height:48px;cursor:pointer;border-radius:var(--pf-radius)}
 .pf__star input{position:absolute;inset:0;width:100%;height:100%;margin:0;opacity:0;cursor:pointer}

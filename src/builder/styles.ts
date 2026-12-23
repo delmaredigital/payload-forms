@@ -177,6 +177,8 @@ textarea.pfb-input{resize:vertical;field-sizing:content;max-height:320px}
 .pfb-inbox{height:auto;min-height:0;display:block;border:0}
 .pfb-inbox__bar{display:flex;flex-wrap:wrap;align-items:center;gap:12px;padding:16px 24px}
 .pfb-inbox__bar .pfb-input{width:260px}.pfb-inbox__bar .pfb-status{margin-inline-end:auto}
+.pfb-inbox__places{display:flex;flex-wrap:wrap;gap:6px 22px;margin:0;padding:0 24px 16px;list-style:none;color:var(--mut)}.pfb-inbox__places strong{color:var(--strong);font-weight:600}.pfb-inbox__places [data-full] strong{color:var(--err)}
+.pfb-booking{display:flex;flex-wrap:wrap;gap:6px 18px;align-items:baseline}.pfb-booking span{font-weight:600;color:var(--strong)}
 .pfb-inbox__bulk{display:flex;flex-wrap:wrap;gap:18px}
 .pfb-inbox__body{display:grid;grid-template-columns:minmax(0,1fr);border-top:1px solid var(--line)}
 .pfb-inbox__body--open{grid-template-columns:minmax(0,1fr) 400px}

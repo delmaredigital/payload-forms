@@ -6,7 +6,7 @@ import { writeFollowUps, type PlannedFollowUp } from './followUps.js'
 import { safeMessage } from './log.js'
 import type { FormsContext } from './options.js'
 import { newId } from './ids.js'
-import { takePlaces, type Booking } from './places.js'
+import { takePlaces, type Booking, type Full } from './places.js'
 import { updateIf } from './updateIf.js'
 
 type Id = number | string
@@ -25,7 +25,7 @@ export interface StartedResponse {
   digest?: string | null; state?: 'open' | 'accepted' | 'cancelled' | null; todo?: Todo | null
 }
 /** The follow-ups that are ready now, or why a response can't be accepted. */
-export type Completed = { ready: Id[]; booking?: Booking | null } | { refused: 'files' | 'canceled' } | { refused: 'full'; full: string[]; left: ReadonlyMap<string, number> }
+export type Completed = { ready: Id[]; booking?: Booking | null } | { refused: 'files' | 'canceled' } | ({ refused: 'full' } & Full)
 
 /**
  * Recognizes the same answers sent again with the same key. It covers the form

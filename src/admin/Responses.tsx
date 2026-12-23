@@ -8,18 +8,22 @@ import { createRequest, type Request } from './request.js'
 import { plain } from '../builder/meta.js'
 import * as ops from '../builder/ops.js'
 import { builderStyles } from '../builder/styles.js'
-import { Check, Confirm, IconButton, Segments, TextRow } from '../builder/ui.js'
-import { answerText, createQuestionTypes, isRecord, type QuestionTypes, type Answers, type FileAnswer, type FollowUp, type FormDefinition, type Question } from '../core/index.js'
+import { Check, Confirm, IconButton, Segments, Select, TextRow } from '../builder/ui.js'
+import { answerText, createQuestionTypes, isRecord, type QuestionTypes, type Answers, type Choice, type FileAnswer, type FollowUp, type FormDefinition, type Question } from '../core/index.js'
 import { AdminExtensions, PanelBoundary } from '../extend/context.js'
 import { typesOf } from '../react/extensions.js'
 import type { BuilderSettings } from '../server/options.js'
 
 type Id = number | string
 interface Version { id: Id; number: number; definition: FormDefinition }
-interface Response_ { id: Id; version: Id; answers: Answers | { encrypted: string }; status: 'new' | 'done'; withheld?: string[] | null; note?: string | null; createdAt: string; locale?: string | null }
+interface Response_ { id: Id; version: Id; answers: Answers | { encrypted: string }; status: 'new' | 'done'; booking?: Booking | null; withheld?: string[] | null; note?: string | null; createdAt: string; locale?: string | null }
 interface Delivery { id: Id; followUp: FollowUp; status: 'waiting' | 'sending' | 'sent' | 'failed'; attempts: number; error?: string | null; nextAttemptAt?: string | null; record?: { collection: string; id: Id } | null }
 
+type Booking = 'confirmed' | 'waiting' | 'canceled'
+interface Places { pools: { pool: string; max: number; taken: number }[]; waiting?: number; waitingList?: boolean }
+
 const PAGE = 25
+const BOOKINGS: Record<Booking, string> = { confirmed: 'Has a place', waiting: 'Waiting', canceled: 'Canceled' }
 const when = (date: string) => new Date(date).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' })
 const answersOf = ({ answers }: Pick<Response_, 'answers'>): Answers => (isRecord(answers) && !('encrypted' in answers && Object.keys(answers).length === 1) ? answers : {})
 const labelOf = (question: Question) => plain(question.label) || 'Untitled'
@@ -81,6 +85,8 @@ export function Inbox({ form, settings: { slugs, actions, encrypted }, request, 
   const [versions, setVersions] = useState<Version[]>([])
   const [list, setList] = useState<{ docs: Response_[]; totalDocs: number; totalPages: number }>()
   const [status, setStatus] = useState('')
+  const [booking, setBooking] = useState('')
+  const [places, setPlaces] = useState<Places>({ pools: [] })
   const [search, setSearch] = useState('')
   const [number, setNumber] = useState(1)
   const [open, setOpen] = useState<Id>()
@@ -94,6 +100,13 @@ export function Inbox({ form, settings: { slugs, actions, encrypted }, request, 
     const turn = ++latest.current
     const where = new URLSearchParams({ depth: '0', limit: String(PAGE), page: String(number), sort: '-createdAt', 'where[and][0][form][equals]': String(form) })
     if (status) where.set('where[and][1][status][equals]', status)
+    if (booking === 'confirmed') {
+      where.set('where[and][3][or][0][booking][equals]', 'confirmed')
+      // Those from before the form could be full.
+      where.set('where[and][3][or][1][booking][exists]', 'false')
+    } else if (booking) where.set('where[and][3][booking][equals]', booking)
+    // Whoever has waited longest comes first.
+    if (booking === 'waiting') where.set('sort', 'createdAt')
     if (search.trim()) where.set('where[and][2][search][like]', search.trim())
     const result = await request<{ docs: Response_[]; totalDocs: number; totalPages: number }>(`/${slugs.responses}?${where}`)
     // A slower, older search must not replace a newer one.
@@ -103,7 +116,13 @@ export function Inbox({ form, settings: { slugs, actions, encrypted }, request, 
     setList(result.data)
     // Deleting the last ones on a page leaves it empty.
     if (!result.data.docs.length && number > 1) setNumber(Math.max(1, result.data.totalPages))
-  }, [request, slugs.responses, form, status, search, number])
+  }, [request, slugs.responses, form, status, booking, search, number])
+  const loadPlaces = useCallback(async () => {
+    const result = await request<Places>(`/${slugs.forms}/${form}/places`)
+    if (result.ok && Array.isArray(result.data?.pools)) setPlaces(result.data)
+  }, [request, slugs.forms, form])
+  // Also after something was deleted or given back.
+  useEffect(() => { void loadPlaces() }, [loadPlaces, list?.totalDocs])
   useEffect(() => {
     const timer = setTimeout(() => void load(), search ? 250 : 0)
     return () => clearTimeout(timer)
@@ -135,8 +154,24 @@ export function Inbox({ form, settings: { slugs, actions, encrypted }, request, 
     if (open !== undefined && ids.includes(open)) setOpen(undefined)
     await load()
   }
-  const filter = (next: () => void) => { next(); setNumber(1); setPicked(new Set()); setOpen(undefined) }
+  /** Gives someone a place, or cancels it. Resolves to what went wrong, if anything. */
+  const book = async (id: Id, booking: 'confirmed' | 'canceled', over: boolean): Promise<'full' | 'failed' | undefined> => {
+    const result = await request<{ booking: Booking }>(`/${slugs.responses}/${id}/place`, 'POST', { booking, over })
+    if (!result.ok && result.status === 409 && result.message === 'It’s full.') return 'full'
+    if (!result.ok) { setProblem(result.message ?? 'That didn’t work. Try again.'); return 'failed' }
+    setProblem('')
+    setList((list) => list && { ...list, docs: list.docs.map((doc) => (doc.id === id ? { ...doc, booking: result.data.booking } : doc)) })
+    void loadPlaces()
+    return undefined
+  }
   const docs = list?.docs ?? []
+  const limited = places.pools.length > 0 || docs.some(({ booking }) => booking)
+  const nameOf = (pool: string) => {
+    const [question, choice] = pool.split(':')
+    const found = choice === undefined ? undefined : columns.find((column) => column.question.id === question)?.question
+    return choice === undefined ? 'Places' : plain((found?.settings?.choices as Choice[] | undefined)?.find(({ id }) => id === choice)?.label) || choice
+  }
+  const filter = (next: () => void) => { next(); setNumber(1); setPicked(new Set()); setOpen(undefined) }
   const at = docs.findIndex(({ id }) => id === open)
   const current = docs[at]
   const all = docs.length > 0 && docs.every(({ id }) => picked.has(id))
@@ -147,10 +182,17 @@ export function Inbox({ form, settings: { slugs, actions, encrypted }, request, 
       <style href="payload-forms-builder" precedence="medium">{builderStyles}</style>
       <div className="pfb-inbox__bar">
         <Segments label="Status" value={status} options={[{ value: '', label: 'All' }, { value: 'new', label: 'New' }, { value: 'done', label: 'Done' }]} onChange={(value) => filter(() => setStatus(value))} />
+        {limited && <div style={{ width: 170 }}><Select aria-label="Place" value={booking} options={[{ value: '', label: 'With or without a place' }, ...Object.entries(BOOKINGS).map(([value, label]) => ({ value, label }))]} onChange={(value) => filter(() => setBooking(value))} /></div>}
         {!encrypted && <input className="pfb-input" type="search" aria-label="Search responses" placeholder="Search responses" value={search} onChange={(event) => filter(() => setSearch(event.target.value))} />}
         <span role="status" className="pfb-status">{list ? `${list.totalDocs} ${list.totalDocs === 1 ? 'response' : 'responses'}` : 'Loading…'}</span>
-        <a className="pfb-button" href={request.url(`/${slugs.forms}/${form}/export${status ? `?status=${status}` : ''}`)} download>Download{status === 'new' ? ' new' : status === 'done' ? ' done' : ''} as CSV</a>
+        <a className="pfb-button" href={request.url(`/${slugs.forms}/${form}/export${status || booking ? `?${new URLSearchParams({ ...(status && { status }), ...(booking && { booking }) })}` : ''}`)} download>Download{status === 'new' ? ' new' : status === 'done' ? ' done' : ''} as CSV</a>
       </div>
+      {places.pools.length > 0 && (
+        <ul className="pfb-inbox__places" aria-label="Places">
+          {places.pools.map(({ pool, max, taken }) => <li key={pool} data-full={taken >= max || undefined}><span>{nameOf(pool)}</span> <strong>{taken} of {max}</strong>{taken > max ? ` (${taken - max} too many)` : taken === max ? ' (full)' : ''}</li>)}
+          {Boolean(places.waitingList || places.waiting) && <li><span>Waiting</span> <strong>{places.waiting}</strong></li>}
+        </ul>
+      )}
       {problem && <p role="alert" className="pfb-note pfb-note--bad"><span>{problem}</span><button type="button" className="pfb-link" onClick={() => void load()}>Try again</button></p>}
       {picked.size > 0 && (
         <div className="pfb-note" role="group" aria-label="Selected responses">
@@ -169,7 +211,7 @@ export function Inbox({ form, settings: { slugs, actions, encrypted }, request, 
             <table>
               <thead><tr>
                 <th scope="col"><input type="checkbox" aria-label="Select all on this page" checked={all} onChange={() => setPicked(all ? new Set() : new Set(docs.map(({ id }) => id)))} /></th>
-                <th scope="col">Sent</th><th scope="col">Status</th>
+                <th scope="col">Sent</th><th scope="col">Status</th>{limited && <th scope="col">Place</th>}
                 {columns.map(({ question, removed }) => <th key={question.id} scope="col" title={labelOf(question)}>{labelOf(question)}{removed && <span className="pfb-removed"> (removed)</span>}</th>)}
               </tr></thead>
               <tbody>
@@ -183,6 +225,7 @@ export function Inbox({ form, settings: { slugs, actions, encrypted }, request, 
                       <td><input type="checkbox" aria-label={`Select the response of ${when(doc.createdAt)}`} checked={picked.has(doc.id)} onChange={() => setPicked((old) => { const next = new Set(old); if (!next.delete(doc.id)) next.add(doc.id); return next })} /></td>
                       <td><button type="button" className="pfb-link" onClick={() => setOpen(doc.id)}>{when(doc.createdAt)}</button></td>
                       <td>{doc.status === 'done' ? 'Done' : 'New'}</td>
+                      {limited && <td>{BOOKINGS[doc.booking ?? 'confirmed']}</td>}
                       {columns.map(({ question }) => <td key={question.id}>{doc.withheld?.includes(question.id) ? <span style={{ color: 'var(--mut)' }}>Restricted</span> : question.id in answers ? answerText(asked.get(question.id) ?? question, answers[question.id], ops.typesFor(definition ?? versions[0]!.definition, types)) : ''}</td>)}
                     </tr>
                   )
@@ -191,12 +234,13 @@ export function Inbox({ form, settings: { slugs, actions, encrypted }, request, 
             </table>
           </div>
         ) : list && (
-          <div className="pfb-empty"><h2>{status || search ? 'Nothing matches' : 'No responses yet'}</h2><p>{status || search ? 'Try another status or search.' : 'They show up here as soon as someone sends the form.'}</p></div>
+          <div className="pfb-empty"><h2>{status || search || booking ? 'Nothing matches' : 'No responses yet'}</h2><p>{status || search || booking ? 'Try another status or search.' : 'They show up here as soon as someone sends the form.'}</p></div>
         )}
         {current && (
           <aside className="pfb-detail" aria-label="Response">
             <Detail
               key={current.id} form={form} response={current} definition={versions.find(({ id }) => id === current.version)?.definition} request={request} slugs={slugs} actions={actions} adminPage={adminPage}
+              onBook={limited ? (booking, over) => book(current.id, booking, over) : undefined}
               onChange={(changes) => change([current.id], changes)} onDelete={() => setDeleting([current.id])} onClose={() => setOpen(undefined)}
               onPrevious={at > 0 ? () => setOpen(docs[at - 1]!.id) : undefined} onNext={at < docs.length - 1 ? () => setOpen(docs[at + 1]!.id) : undefined}
             />
@@ -215,14 +259,19 @@ export function Inbox({ form, settings: { slugs, actions, encrypted }, request, 
   )
 }
 
-function Detail({ form, response, definition, request, slugs, actions, adminPage, onChange, onDelete, onClose, onPrevious, onNext }: {
+function Detail({ form, response, definition, request, slugs, actions, adminPage, onBook, onChange, onDelete, onClose, onPrevious, onNext }: {
   form: Id; response: Response_; definition: FormDefinition | undefined; request: Request; slugs: BuilderSettings['slugs']; actions: BuilderSettings['actions']; adminPage: (path: string) => string
+  /** Only for forms that can be full. */
+  onBook?: (booking: 'confirmed' | 'canceled', over: boolean) => Promise<'full' | 'failed' | undefined>
   onChange: (changes: Partial<Response_>) => Promise<boolean>; onDelete: () => void; onClose: () => void; onPrevious?: () => void; onNext?: () => void
 }) {
   const extensions = useContext(AdminExtensions)
   const [note, setNote] = useState(response.note ?? '')
   const [deliveries, setDeliveries] = useState<Delivery[]>([])
   const [trying, setTrying] = useState<Id>()
+  const [asking, setAsking] = useState<'cancel' | 'over'>()
+  const [busy, setBusy] = useState(false)
+  const booking = response.booking ?? 'confirmed'
   const load = useCallback(async () => {
     const where = new URLSearchParams({ depth: '0', pagination: 'false', sort: 'createdAt', 'where[response][equals]': String(response.id) })
     const result = await request<{ docs: Delivery[] }>(`/${slugs.deliveries}?${where}`)
@@ -236,6 +285,14 @@ function Detail({ form, response, definition, request, slugs, actions, adminPage
   unsaved.current = () => { if (note !== (response.note ?? '')) void onChange({ note }) }
   useEffect(() => () => unsaved.current(), [])
 
+  const book = async (wanted: 'confirmed' | 'canceled', over = false) => {
+    setBusy(true)
+    const problem = await onBook!(wanted, over)
+    setBusy(false)
+    if (problem === 'full') setAsking('over')
+    // Getting a place can send emails.
+    else if (!problem) await load()
+  }
   const retry = async (id: Id) => {
     setTrying(id)
     await request(`/${slugs.responses}/${response.id}/follow-ups/${id}/retry`, 'POST')
@@ -256,6 +313,15 @@ function Detail({ form, response, definition, request, slugs, actions, adminPage
         </div>
       </div>
       <Check label="Done" checked={response.status === 'done'} onChange={(done) => void onChange({ status: done ? 'done' : 'new' })} />
+      {onBook && (
+        <div className="pfb-booking">
+          <span>{BOOKINGS[booking]}</span>
+          {booking === 'confirmed' ? <button type="button" className="pfb-link" disabled={busy} onClick={() => setAsking('cancel')}>Cancel the place</button> : <button type="button" className="pfb-link" disabled={busy} onClick={() => void book('confirmed')}>Give a place</button>}
+          {booking === 'waiting' && <button type="button" className="pfb-link" disabled={busy} onClick={() => setAsking('cancel')}>Take off the list</button>}
+        </div>
+      )}
+      {asking === 'cancel' && <Confirm title={booking === 'waiting' ? 'Take them off the waiting list?' : 'Cancel this place?'} action={booking === 'waiting' ? 'Take off the list' : 'Cancel the place'} onClose={() => setAsking(undefined)} onConfirm={() => void book('canceled')}>{booking === 'waiting' ? '' : 'Someone else can have it then. '}The answers stay, and nobody is told automatically.</Confirm>}
+      {asking === 'over' && <Confirm title="It’s full. Give them a place anyway?" action="Give a place anyway" onClose={() => setAsking(undefined)} onConfirm={() => void book('confirmed', true)}>There will be more people than places.</Confirm>}
       {locked ? <p className="pfb-problem">These answers can’t be read with the current key.</p> : definition && <AnswerList definition={definition} answers={answersOf(response)} withheld={response.withheld ?? []} files={request.url(`/${slugs.files}`)} />}
       {deliveries.length > 0 && (
         <div>

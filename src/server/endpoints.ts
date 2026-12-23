@@ -1,15 +1,16 @@
 import { commitTransaction, headersWithCors, initTransaction, killTransaction, type Endpoint, type Payload, type PayloadRequest, type Where } from 'payload'
 import { checkAnswers, checkFile, checksOf, evaluateForm, extensionData, fileType, FORM_POOL, misfits, missingTypes, outdated, placeLimits, readAnswers, ruleHolds, validateDefinition, validateFollowUps, type AnswerError, type FileSettings, type FormDefinition } from '../core/index.js'
 import { isRecord, own } from '../core/util.js'
-import { findLive, followUpsOf, forVisitors, toId, type FormLookup, type VersionDoc } from './live.js'
+import { findLive, followUpsOf, forVisitors, latestVersion, toId, type FormLookup, type VersionDoc } from './live.js'
 import type { FormsContext, VerifyArgs } from './options.js'
 import { art } from './art.js'
+import { changeBooking } from './bookings.js'
 import { columns, heading, responseRow, row } from './csv.js'
 import { deleteExpired, deliver, deliverDue, planFollowUps } from './followUps.js'
 import { contentFits, deleteAbandonedFiles, findFiles, maxFileBytes, storeFile, tooManyWaiting } from './files.js'
 import { safeMessage } from './log.js'
 import { newId } from './ids.js'
-import { openRegister, placesNow, type Booking } from './places.js'
+import { openRegister, placesNow, type Booking, type Full } from './places.js'
 import { cancel, complete, digestOf, findStarted, settleStarted, type Completed, type StartedResponse, type Todo } from './responses.js'
 import { createMemoryStore } from './rateLimit.js'
 import { restrictedIn } from './restricted.js'
@@ -45,8 +46,8 @@ export function createEndpoints(context: FormsContext): Endpoint[] {
     reply(req, { ok: false, error, ...(answers && { answers }) } satisfies SubmitResult, STATUS[error])
   const accept = (req: PayloadRequest, booking?: Booking | null) => reply(req, { ok: true, ...((booking === 'confirmed' || booking === 'waiting') && { booking }) } satisfies SubmitResult, 200)
   /** Points at the choice that is full, or at the question how many are coming. */
-  const refuseFull = (req: PayloadRequest, { places }: FormDefinition, { full, left }: { full: string[]; left: ReadonlyMap<string, number> }) => {
-    const problem = (pool: string): AnswerError => (!left.get(pool) ? { code: 'choiceFull' } : places?.showLeft ? { code: 'placesLeft', limit: left.get(pool)! } : { code: 'notEnoughPlaces' })
+  const refuseFull = (req: PayloadRequest, { places }: FormDefinition, { full, left, never }: Full) => {
+    const problem = (pool: string): AnswerError => (!left.get(pool) ? { code: 'choiceFull' } : places?.showLeft && !never ? { code: 'placesLeft', limit: left.get(pool)! } : { code: 'notEnoughPlaces' })
     if (full.includes(FORM_POOL) && (!left.get(FORM_POOL) || !places?.countBy)) return refuse(req, 'full')
     return refuse(req, 'invalidAnswers', Object.fromEntries(full.map((pool) => [pool === FORM_POOL ? places!.countBy! : pool.split(':')[0]!, problem(pool)])))
   }
@@ -342,8 +343,10 @@ export function createEndpoints(context: FormsContext): Endpoint[] {
       const versions = docs as unknown as VersionDoc[]
       const cols = columns(versions, types)
       const status = req.query?.status
-      const where: Where = { and: [{ form: { equals: id } }, ...(status === 'new' || status === 'done' ? [{ status: { equals: status } }] : [])] }
-      interface Row { id: number | string; version: number | string; answers: unknown; withheld?: string[]; createdAt: string; status?: string; note?: string; locale?: string }
+      const booking = req.query?.booking
+      const limited = versions.some(({ definition }) => placeLimits(definition).size > 0)
+      const where: Where = { and: [{ form: { equals: id } }, ...bookingFilter(booking), ...(status === 'new' || status === 'done' ? [{ status: { equals: status } }] : [])] }
+      interface Row { id: number | string; version: number | string; answers: unknown; withheld?: string[]; createdAt: string; booking?: string; status?: string; note?: string; locale?: string }
       const until = new Date().toISOString()
       // Continues after the last row and not at a page number: the list can change while it is read.
       const after = async (last: Row | undefined) => (await payload.find({
@@ -357,11 +360,11 @@ export function createEndpoints(context: FormsContext): Endpoint[] {
         async pull(controller) {
           if (done) return controller.close()
           // The first characters tell Excel that this is UTF-8.
-          let text = !last ? `\uFEFF${row(['Response', 'Sent', 'Status', ...cols.map(heading), 'Note', 'Language'])}` : ''
+          let text = !last ? `\uFEFF${row(['Response', 'Sent', 'Status', ...(limited ? ['Place'] : []), ...cols.map(heading), 'Note', 'Language'])}` : ''
           const docs = await after(last)
           for (const response of docs) {
             const version = versions.find((version) => version.id === response.version)
-            text += row([String(response.id), response.createdAt, response.status === 'done' ? 'Done' : 'New', ...responseRow(response, cols, version?.definition, types), response.note ?? '', response.locale ?? ''])
+            text += row([String(response.id), response.createdAt, response.status === 'done' ? 'Done' : 'New', ...(limited ? [PLACE[response.booking ?? 'confirmed'] ?? ''] : []), ...responseRow(response, cols, version?.definition, types), response.note ?? '', response.locale ?? ''])
           }
           last = docs.at(-1)
           done = docs.length < BATCH
@@ -375,9 +378,29 @@ export function createEndpoints(context: FormsContext): Endpoint[] {
     },
   }
 
-  return [picture, read, submit, test, exportCsv, ...(options.uploads ? [upload] : [])]
+  /** How full a form is, for the people who see its responses. */
+  const places: Endpoint = {
+    path: '/:id/places', method: 'get',
+    handler: async (req) => {
+      const { payload } = req
+      const id = toId(context, payload, req.routeParams?.id)
+      const mine = { req, overrideAccess: false, depth: 0 } as const
+      if (!req.user || id === undefined || !(await payload.findByID({ collection: slugs.forms, id, draft: true, disableErrors: true, ...mine }))) return refuse(req, 'notFound')
+      // Fails for those who may not read responses.
+      await payload.count({ collection: slugs.responses, where: { form: { equals: id } }, req, overrideAccess: false })
+      const latest = await latestVersion(context, payload, id, req)
+      const now = latest && await placesNow(context, payload, id, latest)
+      return reply(req, now ? { waiting: now.waiting, waitingList: latest.definition.places?.waitingList === true, pools: [...now.limits].map(([pool, max]) => ({ pool, max, taken: now.taken.get(pool) ?? 0 })) } : { pools: [] }, 200)
+    },
+  }
+
+  return [picture, read, submit, test, places, exportCsv, ...(options.uploads ? [upload] : [])]
 }
 
+const PLACE: Record<string, string> = { confirmed: 'Has a place', waiting: 'Waiting', canceled: 'Canceled' }
+/** Those from before the form could be full have a place too. */
+const bookingFilter = (booking: unknown): Where[] =>
+  booking === 'waiting' || booking === 'canceled' ? [{ booking: { equals: booking } }] : booking === 'confirmed' ? [{ or: [{ booking: { exists: false } }, { booking: { equals: 'confirmed' } }] }] : []
 /** Responses read at once for an export. */
 const BATCH = 200
 const reply = (req: PayloadRequest, body: object, status: number) =>
@@ -410,7 +433,28 @@ export function createResponseEndpoints(context: FormsContext): Endpoint[] {
     // The access rule itself, which may use hidden fields. Payload refuses those in a query that isn't its own.
     return (await payload.count({ collection: slugs.responses, where: { and: [where, allowed] }, req, overrideAccess: true })).totalDocs > 0
   }
-  return [retry]
+  /** Gives someone a place, or cancels it. For anyone who may change the response. */
+  const place: Endpoint = {
+    path: '/:id/place', method: 'post',
+    handler: async (req) => {
+      const { payload } = req
+      const { id } = req.routeParams as { id: string }
+      if (!req.user || !(await mayUpdate(payload, req, id))) return reply(req, { ok: false }, 404)
+      const body = await readJson(req, 10_000)
+      if (body === 'tooLarge' || !isRecord(body) || (body.booking !== 'confirmed' && body.booking !== 'canceled')) return reply(req, { ok: false }, 400)
+      try {
+        const result = await changeBooking(context, payload, id, body.booking, { over: body.over === true, req })
+        if (!result.ok) return reply(req, { ...result, errors: [{ message: result.error === 'full' ? 'It’s full.' : 'Someone else changed this response in the meantime. Try again.' }] }, 409)
+        const { ready, booking } = result
+        for (const one of ready) await deliver(context, payload, one)
+        return reply(req, { ok: true, booking }, 200)
+      } catch (error) {
+        payload.logger.error({ msg: `[payload-forms] could not change the place of response ${id}: ${safeMessage(error)}` })
+        return reply(req, { ok: false, errors: [{ message: 'That didn’t work. Try again.' }] }, 503)
+      }
+    },
+  }
+  return [retry, place]
 }
 
 /**

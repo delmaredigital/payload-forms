@@ -1,13 +1,17 @@
 import { LIMITS, placeLimits } from '../core/index.js'
 import { useEditor } from './editor.js'
 import * as ops from './ops.js'
-import { Check, NumberRow, SelectRow } from './ui.js'
+import { Check, NumberRow, SelectRow, TextRow } from './ui.js'
 
 /** How many people can sign up, and what happens when it's full. */
 export function PlacesSettings() {
-  const { definition, types, edit, read } = useEditor()
+  const { definition, types, edit, read, write, context } = useEditor()
   const { places = {} } = definition
   const set = (changes: Parameters<typeof ops.setPlaces>[1], tag?: string) => edit((form) => ops.setPlaces(form, changes, types), tag)
+  const setWaiting = (key: 'title' | 'message') => (value: string) => edit((form) => {
+    const waiting = ops.patch(form.places?.waiting ?? {}, { [key]: write(form.places?.waiting?.[key], value) || undefined })
+    return ops.setPlaces(form, { waiting: Object.keys(waiting).length ? waiting : undefined }, types)
+  }, `waiting:${key}`)
   const counts = ops.listQuestions(definition).filter(({ question }) => question.type === 'number' || question.id === places.countBy)
   return (
     <section>
@@ -27,6 +31,12 @@ export function PlacesSettings() {
               hint={counts.length ? 'The answer has to include the person who sends the form.' : 'To let someone bring others, add a question of the kind Number that asks how many people are coming.'}
             />
             <Check label="Offer a waiting list" checked={places.waitingList === true} onChange={(on) => set({ waitingList: on || undefined })} hint="When it’s full, people can still send the form. You decide who gets a place that comes free." />
+            {places.waitingList && (
+              <>
+                <TextRow label="What someone on the waiting list sees" value={read(places.waiting?.title).value} placeholder={read(places.waiting?.title).hint || context.texts('waitingTitle')} onChange={setWaiting('title')} />
+                <TextRow label="Text under it" lines={3} value={read(places.waiting?.message).value} placeholder={read(places.waiting?.message).hint || (places.waiting?.title ? 'Optional' : context.texts('waitingMessage'))} onChange={setWaiting('message')} />
+              </>
+            )}
             <Check label="Show how many places are left" checked={places.showLeft === true} onChange={(on) => set({ showLeft: on || undefined })} />
           </>
         )}

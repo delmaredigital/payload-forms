@@ -54,6 +54,7 @@ export function FollowUps({ followUps, actions, me, title, onChange }: {
   const { definition, types, words } = useEditor()
   const asked = ops.listQuestions(definition).map(({ question }) => question).filter(({ type }) => types.get(type)?.kind !== 'none')
   const emails = asked.filter(({ type }) => type === 'email')
+  const waitingList = definition.places?.waitingList === true
   const name = (question: Question) => nameOf(question, words)
   const names = answerNames(asked, name)
   const options = (questions: readonly Question[]) => questions.map((question) => ({ value: question.id, label: name(question) }))
@@ -98,6 +99,15 @@ export function FollowUps({ followUps, actions, me, title, onChange }: {
             </>
           )}
           <div>
+            {(waitingList || followUp.for) && (
+              <div style={{ marginBottom: 14 }}>
+                <SelectRow
+                  label="For whom" value={followUp.for ?? 'confirmed'} onChange={(value) => set(index, { for: value === 'confirmed' ? undefined : value }, 'for')}
+                  options={[{ value: 'confirmed', label: 'Those who have a place' }, { value: 'waiting', label: 'Those who join the waiting list' }, { value: 'everyone', label: 'Everyone' }]}
+                  hint={(followUp.for ?? 'confirmed') === 'confirmed' ? 'For someone on the waiting list, this happens once you give them a place.' : undefined}
+                />
+              </div>
+            )}
             <div className="pfb-label" aria-hidden="true">When</div>
             <RuleFields rule={followUp.when} sources={asked} label="When" sentence="This happens when" none="Add a question first." onChange={(when) => set(index, { when }, 'when')} />
           </div>

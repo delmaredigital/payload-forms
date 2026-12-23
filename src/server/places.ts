@@ -38,7 +38,9 @@ interface Register { revision: number; ledger: Ledger }
 
 export type Booking = 'confirmed' | 'waiting' | 'canceled'
 /** `null` for a form that can't be full. */
-export type Outcome = { booking: 'confirmed' | 'waiting' | null } | { full: string[]; left: ReadonlyMap<string, number> }
+export type Outcome = { booking: 'confirmed' | 'waiting' | null } | Full
+/** `never` when it wouldn't even fit if nobody else came. */
+export interface Full { full: string[]; left: ReadonlyMap<string, number>; never?: boolean }
 
 const MINUTE = 60_000
 /** Longer than any request takes. Younger entries may belong to a response that isn't stored for others to see yet. */
@@ -147,8 +149,10 @@ async function dropGone(context: FormsContext, payload: Payload, form: Id, befor
 
 /** What someone who comes now can't have: what is full, and what others already wait for. */
 function shortFor(latest: VersionDoc, ledger: Ledger, wanted: PlacesTaken): { short: string[]; left: Map<string, number> } {
-  const left = placesLeft(placeLimits(latest.definition), countPlaces(Object.values(ledger.taken)))
-  if (latest.definition.places?.waitingList) for (const { for: pools } of Object.values(ledger.waiting)) for (const pool of pools) if (left.has(pool)) left.set(pool, 0)
+  const limits = placeLimits(latest.definition)
+  const left = placesLeft(limits, countPlaces(Object.values(ledger.taken)))
+  // A group that can't fit anymore, because there are fewer places now, must not hold up everyone behind it.
+  if (latest.definition.places?.waitingList) for (const { for: pools, ...group } of Object.values(ledger.waiting)) if (!tooFullFor(group, limits).length) for (const pool of pools) if (left.has(pool)) left.set(pool, 0)
   return { short: tooFullFor(wanted, left), left }
 }
 
@@ -172,6 +176,8 @@ export async function takePlaces(context: FormsContext, payload: Payload, { form
     const counted = await countStored(context, payload, form, latest, before, req)
     let ledger = counted ?? before
     const wanted = placesFor(latest.definition, readable(answers), context.types)
+    const never = tooFullFor(wanted, placeLimits(latest.definition))
+    if (never.length) return { result: { full: never, left: placeLimits(latest.definition), never: true } }
     let { short, left } = shortFor(latest, ledger, wanted)
     if (short.length && !tidied) {
       tidied = true
@@ -189,12 +195,16 @@ export async function takePlaces(context: FormsContext, payload: Payload, { form
   })
 }
 
-/** Takes a response off the register, with its places. */
-export async function givePlacesBack(context: FormsContext, payload: Payload, { form, id, turn }: { form: Id; id: Id; turn?: string }, req?: PayloadRequest): Promise<void> {
+/** Which attempt a response has its place from, to take back that one only. */
+export const placeFrom = async (context: FormsContext, payload: Payload, { form, id }: { form: Id; id: Id }, req?: PayloadRequest): Promise<{ turn?: string }> =>
+  ({ turn: (await read(context, payload, form, req))?.ledger.taken[id]?.turn })
+
+/** Takes a response off the register, with its places. With `only`, a place from another attempt stays. */
+export async function givePlacesBack(context: FormsContext, payload: Payload, { form, id, only }: { form: Id; id: Id; only?: { turn?: string } }, req?: PayloadRequest): Promise<void> {
   if (!(await read(context, payload, form, req))) return
   await decideOnce(context, payload, form, req, async ({ ledger }) => {
-    if (turn && ledger.taken[id]?.turn !== turn) return { result: undefined }
-    const { [id]: _taken, ...taken } = ledger.taken
+    const { [id]: found, ...others } = ledger.taken
+    const taken = only && found && found.turn !== only.turn ? ledger.taken : others
     const { [id]: _waiting, ...waiting } = ledger.waiting
     // Written also when it wasn't there: someone may be counting stored responses right now, with this one among them.
     return { ledger: { ...ledger, taken, waiting }, result: undefined }
@@ -202,8 +212,12 @@ export async function givePlacesBack(context: FormsContext, payload: Payload, { 
 }
 
 export type Granted = { ok: true } | { ok: false; full: string[] }
-/** Gives a place to someone who waits or whose place was canceled. `over` also when it is full. */
-export async function grantPlaces(context: FormsContext, payload: Payload, { form, id, turn, over }: { form: Id; id: Id; turn: string; over: boolean }, req?: PayloadRequest): Promise<Granted> {
+/**
+ * Gives a place to someone who waits or whose place was canceled. `over` also
+ * when it is full. A place that is there already stays with the attempt that
+ * gave it, unless this one is `sure` that the response says so.
+ */
+export async function grantPlaces(context: FormsContext, payload: Payload, { form, id, turn, over = false, sure = false }: { form: Id; id: Id; turn: string; over?: boolean; sure?: boolean }, req?: PayloadRequest): Promise<Granted> {
   const { answers } = await payload.findByID({ collection: context.slugs.responses, id, ...full, req, select: { answers: true } as never }) as unknown as { answers: unknown }
   return decideOnce<Granted>(context, payload, form, req, async ({ ledger: before }) => {
     const latest = await latestVersion(context, payload, form, req)
@@ -214,8 +228,8 @@ export async function grantPlaces(context: FormsContext, payload: Payload, { for
     const wanted = had ?? { ...placesFor(latest.definition, readable(answers), context.types), ...(waited && { amount: waited.amount }) }
     // The team decides who is next, so others who wait don't count.
     const short = had ? [] : tooFullFor(wanted, placesLeft(placeLimits(latest.definition), countPlaces(Object.values(ledger.taken))))
-    if (short.length && !over) return { result: { ok: false, full: short } }
-    return { ledger: { ...ledger, waiting, taken: { ...ledger.taken, [id]: { amount: wanted.amount, picks: wanted.picks, at: had?.at ?? Date.now(), turn } } }, result: { ok: true } }
+    if (short.length && !over && !sure) return { result: { ok: false, full: short } }
+    return { ledger: { ...ledger, waiting, taken: { ...ledger.taken, [id]: { amount: wanted.amount, picks: wanted.picks, at: had?.at ?? Date.now(), ...(had && !sure ? had.turn && { turn: had.turn } : { turn }) } } }, result: { ok: true } }
   })
 }
 

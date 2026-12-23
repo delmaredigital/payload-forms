@@ -2,7 +2,7 @@
 
 import { useCallback, useContext, useEffect, useMemo, useRef, useState, type ComponentType, type CSSProperties, type FormEvent } from 'react'
 import {
-  checkAnswers, createQuestionTypes, evaluateForm, fileEnding, getSteps, missingTypes, resolveText,
+  checkAnswers, createQuestionTypes, evaluateForm, fileEnding, FORM_POOL, getSteps, missingTypes, resolveText,
   type AnswerCheck, type AnswerError, type Answers, type Evaluation, type FormDefinition, type QuestionType,
 } from '../core/index.js'
 import { SiteExtensions, withVisitorExtensions, type VisitorExtension } from './extensions.js'
@@ -18,9 +18,11 @@ export interface FormToShow {
   maxFileBytes?: number
   /** Which `answerChecks` the answers have to pass, by question id. */
   checks?: Record<string, string[]>
+  /** What is full, and how many places are left if the form shows it. `form` is the form itself, `question:choice` a choice. */
+  places?: { full: string[]; left?: Record<string, number> }
 }
 export interface SendBody { version: number; key: string; answers: Answers; locale?: string; token?: string; trap?: string }
-export type SendResult = { ok: true } | { ok: false; error: string; answers?: Record<string, AnswerError>; /** Shown to the visitor instead of the usual text. */ message?: string }
+export type SendResult = { ok: true; booking?: 'confirmed' | 'waiting' } | { ok: false; error: string; answers?: Record<string, AnswerError>; /** Shown to the visitor instead of the usual text. */ message?: string }
 
 export interface PayloadFormProps {
   /** What `getLiveForm()` or `GET /api/forms/:id/live` returned. */
@@ -46,8 +48,8 @@ export interface PayloadFormProps {
   path?: string
   /** Gets a spam check token, such as Turnstile's, right before sending. Called for each file too, and needs a new token every time. */
   getToken?: (sending: 'response' | 'file') => string | undefined | Promise<string | undefined>
-  /** Runs once the answers are stored. */
-  onSent?: (answers: Answers) => void
+  /** Runs once the answers are stored. `booking` says whether someone has a place, on forms that can be full. */
+  onSent?: (answers: Answers, result: { booking?: 'confirmed' | 'waiting' }) => void
   /** Fills the window, for a page that is only this form. */
   fullPage?: boolean
   /** Keeps answers in this browser tab until they're sent, so a reload loses nothing. Default: true. */
@@ -74,6 +76,9 @@ export type FormStyle = CSSProperties & Partial<Record<
   | '--pf-bg' | '--pf-text' | '--pf-muted' | '--pf-line' | '--pf-soft' | '--pf-field' | '--pf-accent' | '--pf-on-accent' | '--pf-mark' | '--pf-error'
   | '--pf-heading-font' | '--pf-body-font' | '--pf-radius' | '--pf-button-radius' | '--pf-space-block' | '--pf-space-inline' | '--pf-width', string>>
 
+/** Nobody can send it anymore, not even to wait. */
+const isFull = ({ places, definition }: FormToShow) => Boolean(places?.full.includes(FORM_POOL)) && !definition.places?.waitingList
+const FULL = new Set(['choiceFull', 'placesLeft', 'notEnoughPlaces'])
 const newKey = () => Array.from(crypto.getRandomValues(new Uint8Array(16)), (byte) => byte.toString(16).padStart(2, '0')).join('')
 const SEND_ERRORS: Record<string, string> = {
   tooManyRequests: 'sendTooMany', verificationFailed: 'sendRefused', notAllowed: 'sendNotAllowed', tooLarge: 'sendTooLarge', formChanged: 'formUpdated',
@@ -99,7 +104,7 @@ async function sendFile(url: string, version: number, file: File, question: stri
   const result = (await response.json()) as { ok: boolean; file?: string; error?: string; problem?: AnswerError }
   return result.ok && result.file ? { file: result.file } : { error: result.problem ?? { code: FILE_ERRORS[result.error ?? ''] ?? 'fileFailed' } }
 }
-type Place = 'welcome' | 'closed' | 'done' | number
+type Place = 'welcome' | 'closed' | 'full' | 'done' | 'waiting' | number
 
 /** A published form, ready to fill in. */
 export function PayloadForm({ extensions, ...props }: PayloadFormProps) {
@@ -131,7 +136,7 @@ function LiveForm(props: Omit<PayloadFormProps, 'extensions'>) {
   // One after the other: a spam check usually makes one token at a time.
   const fileTokens = useRef<Promise<unknown>>(Promise.resolve())
   const context = useMemo<FormContext>(() => ({
-    locale, fallbackLocale, messages, types, components, origin: serverURL, texts: createTexts(messages), maxFileBytes: live.maxFileBytes,
+    locale, fallbackLocale, messages, types, components, origin: serverURL, texts: createTexts(messages), maxFileBytes: live.maxFileBytes, places: live.places, waitingList: definition.places?.waitingList,
     upload: upload ?? (async (file, question) => {
       const token = fileTokens.current.catch(() => {}).then(() => tokenFor.current?.('file'))
       fileTokens.current = token
@@ -162,7 +167,7 @@ function LiveForm(props: Omit<PayloadFormProps, 'extensions'>) {
   /** Newer than `values` while several changes arrive before the next render. */
   const newest = useRef<Answers>(values)
   const change = (next: Answers) => { newest.current = next; setValues(next) }
-  const [place, setPlace] = useState<Place>(definition.welcome ? 'welcome' : 0)
+  const [place, setPlace] = useState<Place>(isFull(form) ? 'full' : definition.welcome ? 'welcome' : 0)
   const [errors, setErrors] = useState<Record<string, AnswerError>>({})
   const [notice, setNotice] = useState('')
   const [sending, setSending] = useState(false)
@@ -286,10 +291,14 @@ function LiveForm(props: Omit<PayloadFormProps, 'extensions'>) {
         sentAs.current = ''
         change({})
         setErrors({})
-        go('done')
-        onSent?.(seen.answers)
+        go(result.booking === 'waiting' ? 'waiting' : 'done')
+        onSent?.(seen.answers, { ...(result.booking && { booking: result.booking }) })
       } else if (result.error === 'closed' || result.error === 'notFound') go('closed')
-      else if (result.error === 'invalidAnswers' && result.answers && showErrors(result.answers)) { /* shown at the question */ }
+      else if (result.error === 'full') go('full')
+      else if (result.error === 'invalidAnswers' && result.answers && showErrors(result.answers)) {
+        // Shown at the question. What else is full by now shows at the choices.
+        if (!isTest && Object.values(result.answers).some(({ code }) => FULL.has(code))) await load.current().catch(() => undefined)
+      }
       else {
         if (result.error === 'formChanged' && !(await refresh())) return go('closed')
         setNotice(result.message ?? texts(SEND_ERRORS[result.error] ?? 'sendFailed'))
@@ -342,6 +351,8 @@ function LiveForm(props: Omit<PayloadFormProps, 'extensions'>) {
   const read = (text: FormDefinition['submitLabel'], fallback: string) => resolveText(text, locale, fallbackLocale) || fallback
   const frame = { design: definition.design, context, fonts, fullPage, styles, className, style, motion: focusNext.current === 'step' || undefined }
   const { welcome, confirmation = {} } = definition
+  const left = live.places?.left?.[FORM_POOL]
+  const placesNote = live.places?.full.includes(FORM_POOL) ? texts('fullWaiting') : left === undefined ? '' : left === 1 ? texts('placeLeft') : texts('placesLeftNow', { count: left })
 
   if (place === 'welcome' && welcome) {
     return (
@@ -357,12 +368,24 @@ function LiveForm(props: Omit<PayloadFormProps, 'extensions'>) {
       </Frame>
     )
   }
+  if (place === 'waiting') {
+    const { title, message } = definition.places?.waiting ?? {}
+    return (
+      <Frame {...frame} look={confirmation}>
+        <div role="status"><Screen screen={{ title, message }} title={texts('waitingTitle')} message={title ? undefined : texts('waitingMessage')} context={context} focusRef={stepRef} /></div>
+      </Frame>
+    )
+  }
+  if (place === 'full') {
+    return <Frame {...frame}><div role="status"><Screen screen={{}} title={texts('fullTitle')} message={texts('fullMessage')} context={context} focusRef={stepRef} /></div></Frame>
+  }
   if (place === 'closed' || !step) {
     return <Frame {...frame}><div role="status"><Screen screen={{}} title={texts('closedTitle')} message={texts('closedMessage')} context={context} focusRef={stepRef} /></div></Frame>
   }
   return (
     <Frame {...frame} look={step.page} progress={{ step: index + 1, total: steps.length }}>
       <form noValidate onSubmit={(event) => void advance(event)}>
+        {index === 0 && placesNote && <p className="pf__places">{placesNote}</p>}
         <div key={`${step.page.id}:${index}`} className="pf__step" ref={stepRef} tabIndex={-1} inert={sending}>
           <StepView step={step} opensPage={steps[index - 1]?.page !== step.page} display={definition.design?.display} values={values} errors={errors} onAnswer={answer} context={context} />
         </div>
