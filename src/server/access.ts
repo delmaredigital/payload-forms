@@ -89,7 +89,7 @@ export const exactRules = (collection: CollectionConfig): CollectionConfig => ({
   ...collection,
   access: Object.fromEntries(Object.entries(collection.access ?? {}).map(([operation, rule]) => [operation, operation === 'admin' ? rule : async (args: Parameters<Access>[0]) => {
     const allowed = await (rule as Access)(args)
-    return typeof allowed === 'object' && allowed ? exactly(args.req, collection.slug as CollectionSlug, allowed, operation === 'readVersions') : allowed
+    return typeof allowed === 'object' && allowed ? exactly(args.req, collection.slug as CollectionSlug, allowed, { history: operation === 'readVersions' }) : allowed
   }])),
 })
 

@@ -106,7 +106,7 @@ it('finishes a deletion that stopped halfway, though MongoDB does not show what 
 })
 
 // On this machine's own database too, as far as it answers alike.
-describe.each(['fake', 'fake-replica', ...(process.env.MONGODB_URL?.startsWith('fake') ? [] : [databaseName])])('a rule that asks about more than the form (%s)', (name) => {
+describe.each(['fake', 'fake-replica', ...(process.env.MONGODB_URL?.startsWith('fake') ? [] : [databaseName]), ...(databaseName === 'mongoose' ? [] : [`${databaseName} with uuids`])])('a rule that asks about more than the form (%s)', (name) => {
   const mongo = name.startsWith('fake') ? name : undefined
   const onMongo = mongo !== undefined || name === 'mongoose'
   // Team A has a name and a city, B has only a name, C has neither, and D belongs to a city without a name.
@@ -120,8 +120,8 @@ describe.each(['fake', 'fake-replica', ...(process.env.MONGODB_URL?.startsWith('
     const link = (name: string, relationTo: string, more: object = {}) => ({ name, type: 'relationship' as const, relationTo: relationTo as never, ...more })
     site = await createSite({
       submissions: { rateLimit: false }, access: { manage: at('manage', true), readRestricted: at('restricted', false) },
-      overrides: { forms: (collection) => ({ ...collection, access: { ...collection.access, read: at('overrides', true), update: at('overrides', true) }, fields: [...collection.fields, link('team', 'teams'), link('others', 'teams', { hasMany: true }), { name: 'until', type: 'date' }] }) },
-    }, { mongo, collections: [{ slug: 'cities', fields: [{ name: 'name', type: 'text' }] }, { slug: 'teams', fields: [{ name: 'name', type: 'text' }, link('city', 'cities')] }] })
+      overrides: { forms: (collection) => ({ ...collection, access: { ...collection.access, read: at('overrides', true), update: at('overrides', true) }, fields: [...collection.fields, link('team', 'teams'), link('others', 'teams', { hasMany: true }), { name: 'until', type: 'date' }, { name: 'size', type: 'number' }] }) },
+    }, { mongo, uuid: name.endsWith('uuids'), collections: [{ slug: 'cities', fields: [{ name: 'name', type: 'text' }] }, { slug: 'teams', fields: [{ name: 'name', type: 'text' }, link('city', 'cities')] }] })
     site.payload.logger.error = log as never
     const make = async (collection: string, data: object) => (await site.payload.create({ collection, data, overrideAccess: true } as never) as { id: Id }).id
     const [rome, nameless] = [await make('cities', { name: 'Rome' }), await make('cities', {})]
@@ -152,9 +152,6 @@ describe.each(['fake', 'fake-replica', ...(process.env.MONGODB_URL?.startsWith('
     ['and in or in and', { AND: [{ or: [{ and: [{ 'team.name': { exists: true } }, { 'team.city.name': { exists: false } }] }, { title: { equals: 'none' } }] }, { title: { not_equals: 'A' } }] }, ['D', 'none']],
     ['next to a field of the form', { 'team.name': { exists: false }, title: { equals: 'none' } }, []],
     ['a field that is not there', { 'team.nothing': { exists: false } }, [], true],
-    ['an id that can’t be one', { team: { equals: 'x' } }, [], true],
-    ['an id from another database', { or: [{ id: { equals: 999 } }, { title: { equals: 'B' } }] }, ['B'], true],
-    ['a date that can’t be one', { until: { less_than: 'soon' } }, [], true],
   ]
   const cases: Case[] = [
     ...(onMongo ? onlyMongo : []),
@@ -168,10 +165,31 @@ describe.each(['fake', 'fake-replica', ...(process.env.MONGODB_URL?.startsWith('
     ['a list that is missing', { title: { in: undefined } }, [], true],
     ['a list of its relationships that is missing', { team: { in: undefined } }, [], true],
     ['a missing list of what to leave out', { 'team.name': { not_in: undefined } }, [], true],
+    ['an id that can’t be one', { team: { equals: 'x' } }, [], true],
+    ['an id that can’t be one, in a list', { team: { in: ['x'] } }, [], true],
+    ['anything but an id that can’t be one', { team: { not_equals: 'x' } }, [], true],
+    ['an id that is missing', { team: { equals: undefined } }, [], true],
+    ['an id that is missing, in a list', { team: { not_in: [undefined] } }, [], true],
+    ['the id of what it points to', { 'team.id': { equals: 'x' } }, [], true],
+    ['an id that can’t be one in or', { or: [{ id: { equals: 'x' } }, { title: { equals: 'B' } }] }, ['B'], true],
+    ['a number that can’t be one', { size: { equals: NaN } }, [], true],
+    ['a text for a number', { size: { equals: 'x' } }, [], true],
+    ['a date that can’t be one', { until: { less_than: 'soon' } }, [], true],
+    ['a text that is missing', { title: { not_equals: undefined } }, [], true],
+    ['neither yes nor no', { team: { exists: undefined } }, [], true],
+    ['nothing, on purpose', { team: { equals: null } }, ['none']],
+    ['anything, on purpose', { team: { not_equals: null } }, ['A', 'B', 'C', 'D']],
+    ['a condition as a value', { others: { contains: { name: { equals: 'A' } } } } as never, ['A']],
+    ['a condition as a value, with an operator that is not one', { others: { contains: { name: { not_exists: true } } } } as never, [], true],
+    ['a condition as a value, deeper', { others: { contains: { or: [{ name: { in: undefined } }, { name: { equals: 'A' } }] } } } as never, [], true],
+    ['an empty condition as a value', { others: { contains: {} } } as never, [], true],
+    ['anything but a condition as a value that can’t be read', { others: { not_equals: { name: { not_exists: true } } } } as never, [], true],
+    ['nothing to look for', { others: { contains: [] } } as never, [], true],
     ['another operator after the first', { title: { not_equals: 'none', like: 'A', equals: 'B' } }, []],
     ['another operator after the first, through a relationship', { 'team.name': { not_equals: 'A', in: ['A', 'B'] } }, ['B']],
   ]
-  it.each(cases.flatMap(([name, where, wanted, logs]) => (['manage', 'overrides'] as const).map((from) => [from, name, where, wanted, logs] as const)))('from %s: %s', async (from, _, where, wanted, logs) => {
+  // The SQL databases can't be asked for a condition as a value from what belongs to a form.
+  it.each(cases.filter(([name]) => onMongo || name !== 'a condition as a value').flatMap(([name, where, wanted, logs]) => (['manage', 'overrides'] as const).map((from) => [from, name, where, wanted, logs] as const)))('from %s: %s', async (from, _, where, wanted, logs) => {
     [by, rule] = [from, where]
     // The responses, what was published, Payload's own history, and the forms themselves.
     for (const [path, link] of [['/form-responses', 'form'], ['/form-versions', 'form'], ['/forms/versions', 'parent'], ['/forms', 'id']] as const) expect([path, await see(path, link)]).toEqual([path, wanted])

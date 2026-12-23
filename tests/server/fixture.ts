@@ -38,20 +38,20 @@ async function mongoDatabase(url: string) {
   return mongooseAdapter({ url: own.href, ensureIndexes: true })
 }
 
-interface Database { connections?: number; /** For SQLite. Postgres always has them, and MongoDB as `MONGODB_URL` says. */ transactions?: boolean; mongo?: 'fake' | 'fake-replica' | 'fake-strict' | (string & {}) }
+interface Database { connections?: number; /** For SQLite. Postgres always has them, and MongoDB as `MONGODB_URL` says. */ transactions?: boolean; /** Ids that are UUIDs, on SQLite and Postgres. */ uuid?: boolean; mongo?: 'fake' | 'fake-replica' | 'fake-strict' | (string & {}) }
 /** SQLite, Postgres when `POSTGRES_URL` is set (see scripts/test-postgres.sh), or MongoDB. Always a new, empty database. */
-async function database({ connections, transactions, mongo = mongodb }: Database) {
+async function database({ connections, transactions, uuid, mongo = mongodb }: Database) {
   if (mongo) return mongoDatabase(mongo)
   const server = process.env.POSTGRES_URL
   // A file, not memory: parallel requests then behave as they would on a real site.
-  if (!server) return sqliteAdapter({ client: { url: `file:${join(mkdtempSync(join(tmpdir(), 'payload-forms-')), 'test.db')}` }, ...(transactions && { transactionOptions: {} }) })
+  if (!server) return sqliteAdapter({ client: { url: `file:${join(mkdtempSync(join(tmpdir(), 'payload-forms-')), 'test.db')}` }, ...(transactions && { transactionOptions: {} }), ...(uuid && { idType: 'uuid' }) })
   const [{ postgresAdapter }, { default: pg }] = await Promise.all([import('@payloadcms/db-postgres'), import('pg')])
   const name = `forms_${process.pid}_${++count}`
   const client = new pg.Client({ connectionString: `${server}/postgres` })
   await client.connect()
   await client.query(`create database ${name}`)
   await client.end()
-  return postgresAdapter({ pool: { connectionString: `${server}/${name}`, ...(connections && { max: connections }) } })
+  return postgresAdapter({ pool: { connectionString: `${server}/${name}`, ...(connections && { max: connections }) }, ...(uuid && { idType: 'uuid' }) })
 }
 
 // Payload creates tables once per schema and process. Each site here has its own database.
