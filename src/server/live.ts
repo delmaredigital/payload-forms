@@ -1,7 +1,8 @@
-import type { Payload, PayloadRequest } from 'payload'
+import type { Payload, PayloadRequest, Where } from 'payload'
 import { checksOf, misfits, missingTypes, outdated, type FormDefinition } from '../core/index.js'
 import { maxFileBytes } from './files.js'
-import type { FormsContext, LiveForm } from './options.js'
+import { formMatches } from './access.js'
+import type { FormInfo, FormsContext, LiveForm } from './options.js'
 
 export interface VersionDoc {
   id: number | string
@@ -25,7 +26,7 @@ export async function latestVersion({ slugs }: FormsContext, payload: Payload, f
 }
 
 export type FormLookup =
-  | { form: { id: number | string; title: string }; latest: VersionDoc; closed: boolean }
+  | { form: FormInfo; latest: VersionDoc; closed: boolean }
   | undefined
 
 /**
@@ -33,13 +34,14 @@ export type FormLookup =
  * Reads with full access, because visitors cannot read forms: return only
  * `latest.definition` and `latest.number` to them.
  */
-export async function findLive(context: FormsContext, payload: Payload, rawId: unknown, req?: PayloadRequest): Promise<FormLookup> {
+export async function findLive(context: FormsContext, payload: Payload, rawId: unknown, req?: PayloadRequest, where?: Where): Promise<FormLookup> {
   const id = toId(context, payload, rawId)
   if (id === undefined) return
   const form = (await payload.findByID({
     collection: context.slugs.forms, id, depth: 0, draft: false, disableErrors: true, overrideAccess: true, req,
   })) as unknown as { id: number | string; title: string; _status?: string; acceptingResponses?: boolean; closesAt?: string } | null
   if (form?._status !== 'published') return
+  if (where && !(await formMatches(context, req ?? { payload }, form.id, where))) return
   const latest = await latestVersion(context, payload, form.id, req)
   if (!latest) return
   // Nobody can answer such a question or check its answer. Better closed than broken.
@@ -52,7 +54,7 @@ export async function findLive(context: FormsContext, payload: Payload, rawId: u
   if (wrong.length) payload.logger.error({ msg: `[payload-forms] form ${form.id} is closed, because the settings of these questions are no longer valid: ${wrong.join(', ')}. Correct them in the builder and publish it again.` })
   const closed = missing.length > 0 || old.length > 0 || wrong.length > 0 || Boolean(context.options.disabled) || form.acceptingResponses === false
     || Boolean(form.closesAt && Date.parse(form.closesAt) <= Date.now())
-  return { form: { id: form.id, title: form.title }, latest, closed }
+  return { form: { id: form.id, title: form.title, doc: form }, latest, closed }
 }
 
 /** What the answers to a version have to be like for what happens afterwards. */

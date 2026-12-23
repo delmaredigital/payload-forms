@@ -58,6 +58,7 @@
     "@payloadcms/db-postgres": "3.97.0",
     "@payloadcms/db-sqlite": "3.97.0",
     "@payloadcms/next": "3.97.0",
+    "@payloadcms/plugin-multi-tenant": "3.97.0",
     "@payloadcms/ui": "3.97.0",
     "@puckeditor/core": "0.24.3",
     "@testing-library/react": "^16.3.3",

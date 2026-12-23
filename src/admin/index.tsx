@@ -130,7 +130,7 @@ function Start({ slug, request, versions, templates, artBase, additions, origin,
   const pick = async (name: string, definition: FormDefinition, { followUps, extensions }: TemplateRest = {}) => {
     setBusy(true)
     setError('')
-    const result = await request<{ doc: FormDoc }>('?draft=true&depth=0', 'POST', { title: name || 'Untitled form', followUps: followUps ?? null, ...withVersions(versions, definition, extensions), acceptingResponses: true, _status: 'draft' })
+    const result = await request<{ doc: FormDoc }>('?draft=true&depth=0&start=true', 'POST', { title: name || 'Untitled form', followUps: followUps ?? null, ...withVersions(versions, definition, extensions), acceptingResponses: true, _status: 'draft' })
     if (result.ok) return onCreated(result.data.doc)
     setError(result.message ?? 'The form couldn’t be created. Try again.')
     setBusy(false)

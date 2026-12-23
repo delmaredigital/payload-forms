@@ -1,12 +1,19 @@
-import type { Access, CollectionConfig, CollectionSlug, PayloadRequest } from 'payload'
+import type { Access, CollectionConfig, CollectionSlug, Payload, PayloadRequest, Where } from 'payload'
 import type { ActionInfo, AnswerCheck, Answers, FormDefinition, QuestionType, QuestionTypes } from '../core/index.js'
 import type { FormAction } from './actions.js'
 import type { ServerExtension } from './extensions.js'
 import type { RateLimitStore } from './rateLimit.js'
 
+export interface FormInfo {
+  id: number | string
+  title: string
+  /** The stored form, with every field you or another plugin added to it, such as a tenant. Relationships are ids. */
+  doc: Readonly<Record<string, any>>
+}
+
 export interface VerifyArgs {
   req: PayloadRequest
-  form: { id: number | string; title: string }
+  form: FormInfo
   /** Empty for a file, which is sent before the form is. */
   answers: Answers
   /** What the browser sent as `token`, such as a Turnstile token. */
@@ -36,16 +43,22 @@ export interface FormsPluginOptions {
   answerChecks?: Readonly<Record<string, AnswerCheck>>
   slugs?: Partial<Slugs>
   access?: {
-    /** Who builds forms and reads responses. Default: users of the admin panel. */
+    /**
+     * Who builds forms and reads responses. Default: users of the admin panel.
+     * It can return a query on forms, such as `{ tenant: { in: mine } }`.
+     * Responses, files and everything else that belongs to a form follow the
+     * form, also when another plugin or `overrides.forms` limits who sees it.
+     */
     manage?: Access
     /** Who may open and answer a published form. Default: everyone. */
-    respond?: (args: { req: PayloadRequest; form: { id: number | string; title: string } }) => boolean | Promise<boolean>
+    respond?: (args: { req: PayloadRequest; form: FormInfo }) => boolean | Promise<boolean>
     /**
      * Who sees answers to restricted questions. With this, editors can restrict a
      * question, and everyone else who reads responses is told that there is
      * something they can't see. It covers the API, the inbox, exports and files.
+     * It can return a query on forms, for someone who sees them only on some.
      */
-    readRestricted?: (args: { req: PayloadRequest }) => boolean | Promise<boolean>
+    readRestricted?: (args: { req: PayloadRequest }) => boolean | Where | Promise<boolean | Where>
   }
   /** Last say over the collections, for extra fields, hooks or admin settings. */
   overrides?: Partial<Record<keyof Slugs, (collection: CollectionConfig) => CollectionConfig>>
@@ -53,8 +66,8 @@ export interface FormsPluginOptions {
   followUps?: {
     /** Webhooks, records and anything else you allow: see `webhook` and `createRecord`. */
     actions?: readonly FormAction[]
-    /** The sender of emails. Default: the one of Payload's email adapter. */
-    from?: string | { name?: string; address: string }
+    /** The sender of emails, or a function that picks one per form. Default: the one of Payload's email adapter. */
+    from?: EmailSender | ((args: { payload: Payload; form: FormInfo }) => EmailSender | undefined | Promise<EmailSender | undefined>)
     /**
      * Keeps work going after the visitor got their reply: `after` from
      * `next/server`, or `waitUntil` on Vercel. Without it, the visitor waits
@@ -111,6 +124,8 @@ export interface FormsPluginOptions {
   }
 }
 
+export type EmailSender = string | { name?: string; address: string }
+
 export interface Slugs {
   forms: string
   versions: string
@@ -128,6 +143,8 @@ export interface FormsContext {
   types: QuestionTypes
   /** The names of the types that the site and its extensions bring. Kept here, because Next.js can load our own twice. */
   custom: ReadonlySet<string>
+  /** The plugin's own fields, by collection. Everything else was added by the site or another plugin. */
+  fields: Map<string, ReadonlySet<string>>
 }
 
 /** The live form as visitors get it. */

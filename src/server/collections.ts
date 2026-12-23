@@ -3,6 +3,7 @@ import { checkExtensions, outdated, validateDefinition, validateFollowUps, VERSI
 import { isRecord, stableStringify } from '../core/util.js'
 import { encryptionHooks } from './encrypt.js'
 import { idField } from './ids.js'
+import { likeForm } from './access.js'
 import { createEndpoints, createResponseEndpoints } from './endpoints.js'
 import { planAutomatic } from './extensions.js'
 import { fileCollection } from './files.js'
@@ -20,11 +21,12 @@ export function createCollections(context: FormsContext): CollectionConfig[] {
   const { options, slugs, types } = context
   const manage = options.access?.manage ?? isAdminUser
   /** Nobody should act on a response that may still be taken back. See `StartedResponse`. */
-  const manageAccepted: Access = async (args) => {
-    const allowed = await manage(args)
+  const accepted = (access: Access): Access => async (args) => {
+    const allowed = await access(args)
     if (!allowed) return false
     return { and: [...(typeof allowed === 'object' ? [allowed] : []), { or: [{ state: { exists: false } }, { state: { equals: 'accepted' } }] }] }
   }
+  const [read, update, remove] = [likeForm(context, 'read'), likeForm(context, 'update'), likeForm(context, 'delete')]
   const group = 'Forms'
   const { builder, extensions = [] } = options
   const encrypt = options.responses?.encrypt
@@ -48,7 +50,7 @@ export function createCollections(context: FormsContext): CollectionConfig[] {
           default: { Component: builder ?? '@delmaredigital/payload-forms/admin#FormBuilder' },
           responses: { Component: '@delmaredigital/payload-forms/admin#FormResponses', path: '/responses', tab: { label: 'Responses', href: '/responses', order: 150 } },
           // Payload's own fields, for fields a site added and for looking at the JSON.
-          details: { Component: '@delmaredigital/payload-forms/admin#FormDetails', path: '/details', tab: { label: 'Details', href: '/details', order: 50, condition: () => Boolean(options.overrides?.forms) } },
+          details: { Component: '@delmaredigital/payload-forms/admin#FormDetails', path: '/details', tab: { label: 'Details', href: '/details', order: 50, condition: ({ collectionConfig }) => Boolean(options.overrides?.forms) || addedFields(collectionConfig, context.fields.get(slugs.forms)).length > 0 } },
         } } },
         custom,
       }),
@@ -127,7 +129,16 @@ export function createCollections(context: FormsContext): CollectionConfig[] {
         },
       ],
       afterChange: [
-        async ({ doc, req }) => {
+        async ({ doc, operation, req }) => {
+          // Otherwise the form would be gone for whoever just made it, for example when it belongs to none of their teams.
+          if (operation === 'create' && req.user && req.query?.start === 'true') {
+            const mine = await req.payload.findByID({ collection: slugs.forms, id: doc.id, draft: true, depth: 0, disableErrors: true, req, overrideAccess: false })
+            if (!mine) {
+              // For databases without transactions. The user made it a moment ago.
+              await req.payload.delete({ collection: slugs.forms, id: doc.id, depth: 0, req, overrideAccess: true })
+              throw new APIError('You wouldn’t be able to open this form. If several teams share this site, choose yours in the menu, then try again.', 400, null, true)
+            }
+          }
           if (doc._status === undefined || doc._status === 'published') await saveVersion(context, req, doc.id)
           else if (savedByBuilder(req)) await thinVersions(slugs.forms, req, doc.id)
           return doc
@@ -166,7 +177,7 @@ export function createCollections(context: FormsContext): CollectionConfig[] {
     labels: { singular: 'Form version', plural: 'Form versions' },
     admin: { group, hidden: true, useAsTitle: 'number' },
     // Written only when a form is published, and never changed afterwards.
-    access: { create: nobody, read: manage, update: nobody, delete: nobody },
+    access: { create: nobody, read, update: nobody, delete: nobody },
     versions: false,
     fields: [
       // Not required, here and below, so that the database can delete the form first: see `remember`.
@@ -192,7 +203,7 @@ export function createCollections(context: FormsContext): CollectionConfig[] {
       ...(builder !== false && { custom }),
     },
     // Created only by the submit endpoint, which checks the answers first. The team can change the status and the note.
-    access: { create: nobody, read: manageAccepted, update: manageAccepted, delete: manageAccepted },
+    access: { create: nobody, read: accepted(read), update: accepted(update), delete: accepted(remove) },
     versions: false,
     fields: [
       idField,
@@ -234,7 +245,7 @@ export function createCollections(context: FormsContext): CollectionConfig[] {
     labels: { singular: 'Follow-up', plural: 'Follow-ups' },
     admin: { group, hidden: true },
     // Written only by the plugin while it works through them.
-    access: { create: nobody, read: manage, update: nobody, delete: nobody },
+    access: { create: nobody, read, update: nobody, delete: nobody },
     versions: false,
     fields: [
       idField,
@@ -254,10 +265,16 @@ export function createCollections(context: FormsContext): CollectionConfig[] {
     indexes: [{ fields: ['status', 'nextAttemptAt'] }],
   }
 
-  const files = options.uploads ? { files: fileCollection(context, { create: nobody, read: readFiles(context, manage), update: nobody, delete: nobody }) } : {}
+  const files = options.uploads ? { files: fileCollection(context, { create: nobody, read: readFiles(context, read), update: nobody, delete: nobody }) } : {}
   const all: Partial<Record<keyof typeof slugs, CollectionConfig>> = { forms, versions, responses, deliveries, locks: lockCollection(slugs.locks), ...files }
+  for (const { slug, fields } of Object.values(all)) context.fields.set(slug, new Set(fields.flatMap((field) => ('name' in field ? [field.name] : []))))
   return (Object.entries(all) as [keyof typeof slugs, CollectionConfig][]).map(([name, collection]) => options.overrides?.[name]?.(collection) ?? collection)
 }
+
+const PAYLOADS = new Set(['id', 'createdAt', 'updatedAt', 'deletedAt', 'createdBy', 'updatedBy', '_status'])
+/** The fields a site or another plugin added to a collection. `own` are the plugin's. */
+export const addedFields = ({ fields }: Pick<CollectionConfig, 'fields'>, own: ReadonlySet<string> = new Set()): string[] =>
+  fields.flatMap((field) => ('name' in field && field.type !== 'ui' && !own.has(field.name) && !PAYLOADS.has(field.name) ? [field.name] : []))
 
 /**
  * Keeps a permanent copy of what was published, unless nothing changed. It runs

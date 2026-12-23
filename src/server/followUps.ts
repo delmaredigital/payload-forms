@@ -6,7 +6,7 @@ import { isEncrypted } from './encrypt.js'
 import { newId } from './ids.js'
 import { followUpsOf, latestVersion, type VersionDoc } from './live.js'
 import { PlainError, withoutAnswers } from './log.js'
-import type { FormsContext } from './options.js'
+import type { FormInfo, FormsContext } from './options.js'
 import { restrictedIn } from './restricted.js'
 import { updateIf } from './updateIf.js'
 import { keepSettings, readSettings } from './versions.js'
@@ -137,6 +137,7 @@ async function run(context: FormsContext, payload: Payload, { id, form: formId, 
     payload.findByID({ collection: slugs.versions, id: response.version, ...full }) as unknown as Promise<{ definition: FormDefinition }>,
     payload.findByID({ collection: slugs.forms, id: formId, draft: false, ...full }) as unknown as Promise<{ id: Id; title: string }>,
   ])
+  const info: FormInfo = { id: form.id, title: form.title, doc: form }
   const locale = response.locale ?? undefined
   if (isEncrypted(response.answers)) throw new PlainError('The answers can’t be read with the current key.')
   const given = isRecord(response.answers) ? response.answers : {}
@@ -169,7 +170,9 @@ async function run(context: FormsContext, payload: Payload, { id, form: formId, 
     if (typeof to !== 'string' && !Array.isArray(to)) throw new PlainError('There is no address to send this to.')
     const replyTo = followUp.replyTo && !restricted.includes(followUp.replyTo) && own(answers, followUp.replyTo)
     const content = writeEmail(followUp, hideAnswers(version.definition, questions, restricted, locale), { locale: emailLocale, toVisitor })
-    await payload.sendEmail({ to, ...content, ...(typeof replyTo === 'string' && { replyTo }), ...(options.followUps?.from && { from: options.followUps.from }) })
+    const { from: sender } = options.followUps ?? {}
+    const from = typeof sender === 'function' ? await sender({ payload, form: info }) : sender
+    await payload.sendEmail({ to, ...content, ...(typeof replyTo === 'string' && { replyTo }), ...(from && { from }) })
     return
   }
   if (!action) throw new PlainError('This site no longer offers this action.')
@@ -181,7 +184,7 @@ async function run(context: FormsContext, payload: Payload, { id, form: formId, 
   const extension = extensionOf(action.name)
   const kept = readSettings(options.extensions?.find(({ name }) => name === extension), settings)
   return action.run({
-    payload, req, form: { id: form.id, title: form.title }, inputs, sources, settings: kept, delivery: { id, attempt },
+    payload, req, form: info, inputs, sources, settings: kept, delivery: { id, attempt },
     response: { id: response.id, createdAt: response.createdAt, locale, answers, questions },
   })
 

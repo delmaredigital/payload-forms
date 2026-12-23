@@ -24,6 +24,9 @@ importers:
       '@payloadcms/next':
         specifier: 3.97.0
         version: 3.97.0(@types/react@19.3.4)(graphql@16.15.0)(monaco-editor@0.58.0)(next@16.5.3(@types/node@26.6.12)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(sass@1.77.4))(payload@3.97.0(graphql@16.15.0)(typescript@5.9.3))(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(typescript@5.9.3)
+      '@payloadcms/plugin-multi-tenant':
+        specifier: 3.97.0
+        version: 3.97.0(@payloadcms/ui@3.97.0(@types/react@19.3.4)(monaco-editor@0.58.0)(next@16.5.3(@types/node@26.6.12)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(sass@1.77.4))(payload@3.97.0(graphql@16.15.0)(typescript@5.9.3))(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(typescript@5.9.3))(payload@3.97.0(graphql@16.15.0)(typescript@5.9.3))
       '@payloadcms/ui':
         specifier: 3.97.0
         version: 3.97.0(@types/react@19.3.4)(monaco-editor@0.58.0)(next@16.5.3(@types/node@26.6.12)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(sass@1.77.4))(payload@3.97.0(graphql@16.15.0)(typescript@5.9.3))(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(typescript@5.9.3)
@@ -1182,6 +1185,12 @@ packages:
     peerDependencies:
       graphql: ^16.8.1
       next: '>=15.2.9 <15.3.0 || >=15.3.9 <15.4.0 || >=15.4.11 <15.5.0 || >=16.4.5 <17.0.0'
+      payload: 3.97.0
+
+  '@payloadcms/plugin-multi-tenant@3.97.0':
+    resolution: {integrity: sha512-jPMtrzD002x9L/0YTxhv4JC7a4pVPG6Uen1RwN9OZI29G/zSjySrK7bJcIZKN3VZ4CxND9xKC1pkS+wHg6eMkA==}
+    peerDependencies:
+      '@payloadcms/ui': 3.97.0
       payload: 3.97.0
 
   '@payloadcms/translations@3.97.0':
@@ -4364,6 +4373,11 @@ snapshots:
       - react-dom
       - supports-color
       - typescript
+
+  '@payloadcms/plugin-multi-tenant@3.97.0(@payloadcms/ui@3.97.0(@types/react@19.3.4)(monaco-editor@0.58.0)(next@16.5.3(@types/node@26.6.12)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(sass@1.77.4))(payload@3.97.0(graphql@16.15.0)(typescript@5.9.3))(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(typescript@5.9.3))(payload@3.97.0(graphql@16.15.0)(typescript@5.9.3))':
+    dependencies:
+      '@payloadcms/ui': 3.97.0(@types/react@19.3.4)(monaco-editor@0.58.0)(next@16.5.3(@types/node@26.6.12)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(sass@1.77.4))(payload@3.97.0(graphql@16.15.0)(typescript@5.9.3))(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(typescript@5.9.3)
+      payload: 3.97.0(graphql@16.15.0)(typescript@5.9.3)
 
   '@payloadcms/translations@3.97.0':
     dependencies:

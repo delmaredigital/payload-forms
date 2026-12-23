@@ -2,7 +2,7 @@ import { mkdtempSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { sqliteAdapter } from '@payloadcms/db-sqlite'
-import { buildConfig, getPayload, handleEndpoints, type Payload, type SanitizedConfig } from 'payload'
+import { buildConfig, getPayload, handleEndpoints, type CollectionConfig, type Payload, type Plugin, type SanitizedConfig } from 'payload'
 import { formsPlugin, type FormDefinition, type FormsPluginOptions } from '../../src/index.js'
 
 export const definition: FormDefinition = {
@@ -53,7 +53,7 @@ export interface Site {
 
 export const key = () => `key-${String(++count).padStart(16, '0')}`
 
-export async function createSite(options: FormsPluginOptions = {}, { connections }: { connections?: number } = {}): Promise<Site> {
+export async function createSite(options: FormsPluginOptions = {}, { connections, collections = [], plugins = [] }: { connections?: number; collections?: CollectionConfig[]; plugins?: Plugin[] } = {}): Promise<Site> {
   const config = await buildConfig({
     secret: 'forms-test-secret',
     telemetry: false,
@@ -64,8 +64,9 @@ export async function createSite(options: FormsPluginOptions = {}, { connections
     collections: [
       { slug: 'users', auth: true, fields: [] },
       { slug: 'customers', auth: true, fields: [{ name: 'delivery', type: 'text' }] },
+      ...collections,
     ],
-    plugins: [formsPlugin(options)],
+    plugins: [formsPlugin(options), ...plugins],
   })
   const cacheKey = `forms-${++count}`
   const payload = await getPayload({ config, key: cacheKey })

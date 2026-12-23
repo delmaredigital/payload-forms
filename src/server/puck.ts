@@ -1,4 +1,4 @@
-import type { Payload, PayloadRequest } from 'payload'
+import type { Payload, PayloadRequest, Where } from 'payload'
 import { isRecord } from '../core/util.js'
 import type { LiveForm } from './options.js'
 import { getLiveForm } from './plugin.js'
@@ -6,9 +6,10 @@ import { getLiveForm } from './plugin.js'
 /**
  * Loads the forms a Puck page uses, for `<FormsProvider forms={…}>`. Pages then
  * arrive with their forms instead of loading them in the browser. It does not
- * run `access.respond`: leave it out for forms not everyone may open.
+ * run `access.respond`: leave it out for forms not everyone may open. For
+ * `where`, see `getLiveForm`: page data can name any form.
  */
-export async function getFormsInPage(payload: Payload, data: unknown, { block = 'Form', req }: { /** The name the block has in your config. */ block?: string; req?: PayloadRequest } = {}): Promise<Record<string, LiveForm>> {
+export async function getFormsInPage(payload: Payload, data: unknown, { block = 'Form', req, where }: { /** The name the block has in your config. */ block?: string; req?: PayloadRequest; where?: Where } = {}): Promise<Record<string, LiveForm>> {
   const ids = new Set<string | number>()
   const look = (value: unknown, depth: number): void => {
     // Page data is written by editors and can be anything.
@@ -22,6 +23,6 @@ export async function getFormsInPage(payload: Payload, data: unknown, { block = 
     Object.values(value).forEach((item) => look(item, depth + 1))
   }
   look(data, 0)
-  const forms = await Promise.all([...ids].map(async (id) => [String(id), await getLiveForm(payload, id, req)] as const))
+  const forms = await Promise.all([...ids].map(async (id) => [String(id), await getLiveForm(payload, id, { req, where })] as const))
   return Object.fromEntries(forms.filter((entry): entry is readonly [string, LiveForm] => entry[1] !== null))
 }

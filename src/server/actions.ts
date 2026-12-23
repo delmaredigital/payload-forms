@@ -1,6 +1,7 @@
 import { PlainError } from './log.js'
 import { createHmac } from 'node:crypto'
 import type { CollectionSlug, Payload, PayloadRequest } from 'payload'
+import type { FormInfo } from './options.js'
 import type { ActionInfo, AnsweredQuestion, Answers } from '../core/index.js'
 
 export interface ActionArgs<Settings = any> {
@@ -10,7 +11,7 @@ export interface ActionArgs<Settings = any> {
    * and the follow-up being done are then saved together, or not at all.
    */
   req: PayloadRequest
-  form: { id: number | string; title: string }
+  form: FormInfo
   response: { id: number | string; createdAt: string; locale?: string; /** By question id. Choices are ids. Restricted answers are here too, and marked in `questions`. */ answers: Answers; /** In the order of the form, with the wording the visitor saw. */ questions: AnsweredQuestion[] }
   /**
    * The answers an editor connected to the action's inputs. Choices arrive as
@@ -55,7 +56,7 @@ export function webhook({ name, label, description, url, secret, headers, timeou
       const timestamp = Math.floor(Date.now() / 1000)
       const body = JSON.stringify({
         type: 'form.response.created', timestamp: response.createdAt,
-        data: { form, response: { id: response.id, locale: response.locale, answers: response.answers, questions: response.questions } },
+        data: { form: { id: form.id, title: form.title }, response: { id: response.id, locale: response.locale, answers: response.answers, questions: response.questions } },
       })
       const reply = await fetch(url, {
         method: 'POST', body, redirect: 'error', signal: AbortSignal.timeout(timeoutSeconds * 1000),

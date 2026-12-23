@@ -1,6 +1,6 @@
-import type { Payload, Plugin, PayloadRequest } from 'payload'
+import type { Payload, Plugin, PayloadRequest, Where } from 'payload'
 import { createQuestionTypes } from '../core/index.js'
-import { createCollections } from './collections.js'
+import { addedFields, createCollections } from './collections.js'
 import { applyExtensions } from './extensions.js'
 import { deleteAbandonedFiles } from './files.js'
 import { deleteExpired, deliverDue } from './followUps.js'
@@ -30,7 +30,7 @@ export const formsPlugin = (given: FormsPluginOptions = {}): Plugin => (config) 
       throw new Error(`[payload-forms] There is already a collection called "${slug}". Choose another name with the \`slugs\` option.`)
     }
   }
-  const context: FormsContext = { options, slugs, types: questionTypes(options), custom: new Set(options.questionTypes?.map(({ name }) => name)) }
+  const context: FormsContext = { options, slugs, types: questionTypes(options), custom: new Set(options.questionTypes?.map(({ name }) => name)), fields: new Map() }
   const mark = {}
   contexts.set(mark, context)
   const extensions = options.extensions ?? []
@@ -42,7 +42,12 @@ export const formsPlugin = (given: FormsPluginOptions = {}): Plugin => (config) 
     collections.push(collection)
   }
   return {
-    ...config, collections, custom: { ...config.custom, [MARK]: mark },
+    ...config,
+    onInit: async (payload) => {
+      await config.onInit?.(payload)
+      warnAboutTwins(context, payload)
+    },
+    collections, custom: { ...config.custom, [MARK]: mark },
     ...(providers.length > 0 && { admin: { ...config.admin, components: { ...config.admin?.components, providers: [...(config.admin?.components?.providers ?? []), ...providers] } } }),
   }
 }
@@ -70,10 +75,44 @@ function contextOf(payload: Payload): FormsContext {
  * The live version of a published form, for a server component. Returns null
  * when the form does not exist, is not published or is closed. It does not run
  * `access.respond`: check that yourself if you use it.
+ *
+ * On a site for several tenants, say whose form it has to be, or a page of one
+ * can show a form of another: `{ where: { tenant: { equals: tenant.id } } }`.
  */
-export async function getLiveForm(payload: Payload, id: number | string, req?: PayloadRequest): Promise<LiveForm | null> {
+export async function getLiveForm(payload: Payload, id: number | string, { req, where }: { req?: PayloadRequest; where?: Where } = {}): Promise<LiveForm | null> {
   const context = contextOf(payload)
-  const live = await findLive(context, payload, id, req)
+  const live = await findLive(context, payload, id, req, where)
   return live && !live.closed ? forVisitors(context, live) : null
 }
 
+/**
+ * Deletes forms together with their responses and files, which can't be undone.
+ * For when a tenant leaves: Payload alone keeps forms that have responses.
+ * It checks no access, so call it from code that has.
+ */
+export async function deleteForms(payload: Payload, { where, req }: { where: Where; req?: PayloadRequest }): Promise<{ forms: number; responses: number }> {
+  const { slugs } = contextOf(payload)
+  const full = { depth: 0, req, overrideAccess: true } as const
+  const { docs } = await payload.find({ collection: slugs.forms, where, pagination: false, select: {}, ...full })
+  const count = { forms: 0, responses: 0 }
+  // One form after the other, so that a problem with one says which it was.
+  for (const { id } of docs as { id: number | string }[]) {
+    const responses = await payload.delete({ collection: slugs.responses, where: { form: { equals: id } }, ...full })
+    const [problem] = responses.errors
+    if (problem) throw new Error(`[payload-forms] could not delete the responses to form ${id}: ${problem.message}`)
+    await payload.delete({ collection: slugs.forms, id, ...full })
+    count.responses += responses.docs.length
+    count.forms++
+  }
+  return count
+}
+
+/** Responses are written without a signed-in user, so nobody could fill in such a field, and forms could not be published. */
+function warnAboutTwins({ slugs, fields }: FormsContext, payload: Payload) {
+  const added = (slug: string) => { const config = payload.collections[slug as keyof typeof payload.collections]?.config; return config ? addedFields(config, fields.get(slug)) : [] }
+  const onForms = added(slugs.forms)
+  for (const slug of [slugs.versions, slugs.responses, slugs.deliveries, slugs.files]) {
+    const twins = added(slug).filter((name) => onForms.includes(name))
+    if (twins.length) payload.logger.warn({ msg: `[payload-forms] "${slug}" has the field ${twins.map((name) => `"${name}"`).join(', ')}, like "${slugs.forms}". If a multi-tenant plugin added it, list only "${slugs.forms}" there: what belongs to a form follows it by itself.` })
+  }
+}
