@@ -144,6 +144,18 @@ describe.each([['Payload’s multi-tenant plugin', official], ['a rule of the si
     expect((await site.text(`/forms/${formA}/export`, people.both)).body).not.toContain('Health of of-a')
   })
 
+  it('shows insights like the responses they come from', async () => {
+    const insights = async (form: Id, as: string) => get(`/forms/${form}/insights`, as)
+    expect((await insights(formA, people.ann)).body).toMatchObject({ visits: { sent: 1 }, answers: { total: 1 }, withheld: { questions: [] } })
+    expect((await insights(formA, people.bob)).status).toBe(404)
+    expect((await insights(formB, people.ann)).status).toBe(404)
+    expect((await insights(formA, site.tokens.customer)).status).toBe(403)
+    const [there, here] = [(await insights(formA, people.both)).body, (await insights(formB, people.both)).body]
+    expect(there.withheld.questions).toEqual(['health', 'scan'])
+    expect(there.answers.questions.map(({ id }: { id: string }) => id)).toEqual(['email', 'cv'])
+    expect(here.answers.questions).toHaveLength(4)
+  })
+
   it('keeps the history of a form and new forms with their tenant', async () => {
     const history = async (as: string) => { const { status, body } = await get('/forms/versions?limit=100&depth=0', as); expect(status).toBe(200); return new Set((body.docs as { parent: Id }[]).map(({ parent }) => parent)) }
     expect([...await history(people.ann)]).toEqual([formA])
