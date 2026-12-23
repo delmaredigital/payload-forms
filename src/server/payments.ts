@@ -546,6 +546,12 @@ export async function pay(context: FormsContext, payload: Payload, id: Id, { may
       await deliverAll(context, payload, (await settlePayment(context, payload, id))?.ready ?? [])
       continue
     }
+    // An attempt without a page would get a new one, also after Stripe refused the one before.
+    if (!mayStart) {
+      if (!(await change(context, payload, doc, { paymentAttempt: { ...attempt, over: true }, paymentCheckAt: inTime(Date.now()) }))) { await pause(tries); continue }
+      await deliverAll(context, payload, (await settlePayment(context, payload, id))?.ready ?? [])
+      return { ...status, closed: true }
+    }
     if (doc.paymentHold === 'ended') {
       const place = await retake(context, payload, doc, 'held')
       if (place !== 'full') { if (!place) await pause(tries); continue }

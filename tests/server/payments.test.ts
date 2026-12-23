@@ -741,6 +741,26 @@ describe('what a visitor can ask', () => {
     expect((await ask(id, payment.token, { pay: true })).payment).toMatchObject({ state: 'unpaid', closed: true })
   })
 
+  it('also ends with the form for someone who couldn’t get to Stripe before, and their place is free again', async () => {
+    for (const trouble of ['fail', 'drop', 'dropAfter'] as const) {
+      const { id } = await site.createForm({ definition: course({ amount: 25 }, { max: 1 }) })
+      stripe.trouble.push(...Array.from({ length: trouble === 'fail' ? 2 : 3 }, () => trouble))
+      const { payment } = (await send(id)).body
+      expect(payment.url).toBeUndefined()
+      await site.payload.update({ collection: 'forms', id, data: { acceptingResponses: false, _status: 'published' }, overrideAccess: true } as never)
+      const { id: response } = await one(id)
+      const pages = () => stripe.sessions().filter(({ metadata }) => metadata.payload_forms_response === response).length
+      const before = pages()
+      for (let i = 0; i < 2; i++) {
+        const asked = (await ask(id, payment.token, { pay: true })).payment
+        expect(asked).toMatchObject({ state: 'unpaid', closed: true })
+        expect(asked.url).toBeUndefined()
+      }
+      expect(pages()).toBe(before)
+      expect(await one(id)).toMatchObject({ booking: 'canceled' })
+    }
+  }, 40_000)
+
   it('only leads back to this site, without what the link answered', async () => {
     const definition = course({ amount: 25 })
     definition.pages[0]!.questions[1]!.link = 'people'
