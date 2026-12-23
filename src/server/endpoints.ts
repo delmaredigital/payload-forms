@@ -572,7 +572,8 @@ export function createEndpoints(context: FormsContext): Endpoint[] {
         if (body.pay === true) {
           const live = await findLive(context, payload, form, req)
           const allowed = Boolean(live && await mayRespond({ req, form: live.form }))
-          status = await pay(context, payload, id, { mayStart: allowed && !live!.closed, paused: allowed && live!.paused })
+          // Someone who may not answer right now, for example because they are signed out, keeps what they were promised.
+          status = await pay(context, payload, id, { mayStart: allowed && !live!.closed, paused: Boolean(live && (live.paused || (!allowed && !live.closed))) })
         } else status = await (body.stop === true ? stopPaying : paymentStatus)(context, payload, id)
         return status ? reply(req, { ok: true, payment: status } satisfies PaymentResult, 200) : refuse(req, 'notFound')
       } catch (error) {

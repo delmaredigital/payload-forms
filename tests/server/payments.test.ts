@@ -820,6 +820,28 @@ describe('what a visitor can ask', () => {
     expect((await ask(id, token, { pay: true }, other)).payment).toMatchObject({ url: expect.any(String), heldUntil: expect.any(String) })
   }, 20_000)
 
+  it('keeps the place of someone who may not answer for a moment, such as when they are signed out', async () => {
+    let allowed = true
+    const own = { secretKey: 'sk_test_out', webhookSecret: 'whsec_sk_test_out' }
+    const other = await paidSite({ payments: payments(own), access: { respond: () => allowed } })
+    const { id } = await other.createForm({ definition: course({ amount: 25 }, { max: 1 }) })
+    stripe.trouble.push(...Array<'drop'>(3).fill('drop'))
+    const { token } = (await send(id, {}, {}, other)).body.payment
+    allowed = false
+    expect(await ask(id, token, { pay: true }, other)).toEqual({ ok: false, error: 'unavailable' })
+    const now = await one(id, other)
+    expect(now).toMatchObject({ payment: 'unpaid', booking: 'confirmed' })
+    expect(now.paymentAttempt.over).toBeUndefined()
+    expect(stripe.sessions().filter(({ metadata }) => metadata.payload_forms_response === now.id)).toHaveLength(0)
+    allowed = true
+    later(3)
+    expect((await ask(id, token, { pay: true }, other)).payment).toMatchObject({ url: expect.any(String) })
+    // A page that is already open can still be used, whatever happens to the form.
+    allowed = false
+    await other.payload.update({ collection: 'forms', id, data: { _status: 'draft' }, overrideAccess: true } as never)
+    expect((await ask(id, token, { pay: true }, other)).payment.url).toEqual(expect.any(String))
+  }, 20_000)
+
   it('gives no new page either when the keys come back but the form has closed', async () => {
     const keys: StripePaymentsOptions['keys'] = vi.fn(() => undefined)
     const own = { secretKey: 'sk_test_back', webhookSecret: 'whsec_sk_test_back' }
