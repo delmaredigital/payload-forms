@@ -56,6 +56,19 @@ describe('places for visitors', () => {
     expect(screen.queryByText('This is full. Pick something else.')).toBeNull()
   })
 
+  it('lets someone take back an optional choice', async () => {
+    const user = userEvent.setup()
+    const send = vi.fn(async (_: unknown): Promise<SendResult> => ({ ok: true }))
+    render(<PayloadForm form={form({ full: [] })} send={send} />)
+    expect(screen.queryByRole('button', { name: 'Clear' })).toBeNull()
+    await user.click(screen.getByRole('radio', { name: 'Monday' }))
+    await user.click(screen.getByRole('button', { name: 'Clear' }))
+    expect(document.activeElement).toBe(screen.getByRole('radio', { name: 'Monday' }))
+    expect(screen.queryByRole('button', { name: 'Clear' })).toBeNull()
+    await user.click(screen.getByRole('button', { name: 'Send' }))
+    expect(send).toHaveBeenCalledWith(expect.objectContaining({ answers: {} }))
+  })
+
   it('ends when the last place went while someone filled it in', async () => {
     const user = userEvent.setup()
     show(form({ full: [] }, { max: 1 }), async () => ({ ok: false, error: 'full' }))

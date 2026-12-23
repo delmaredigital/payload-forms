@@ -4,6 +4,14 @@
 
 ### Added
 
+- Places: a form or a single choice closes when it's full. One response can take several places, and visitors can see how many are left.
+- A waiting list. Your team gives and cancels places under Responses, and each follow-up says whether it's for those who have a place, those who wait, or everyone.
+- Visitors can take back their answer to an optional question with one choice.
+
+## [0.0.1]
+
+### Added
+
 - The form engine: question types, rules, pages, published versions, and a public route that checks every response on the server.
 - The form builder in the admin panel, with themes, page layouts, templates, rules and a test mode.
 - `PayloadForm` and `FormLoader` to show forms with React, and a Puck block.

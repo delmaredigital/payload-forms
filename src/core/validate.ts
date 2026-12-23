@@ -38,7 +38,7 @@ export function validateDefinition(input: unknown, types: QuestionTypes = defaul
   }
 
   // Questions seen so far: a rule may only look back.
-  const earlier = new Map<string, { type: QuestionType; settings: Record<string, unknown> }>()
+  const earlier = new Map<string, { type: QuestionType; settings: Record<string, unknown>; restricted: boolean }>()
   const ids = new Set<string>()
   const claim = (id: unknown, path: Path, what: string) => {
     if (!isId(id)) return report([...path, 'id'], `${what} has no valid id.`)
@@ -119,6 +119,8 @@ export function validateDefinition(input: unknown, types: QuestionTypes = defaul
       text(question.help, LIMITS.help, [...at, 'help'], 'The help text', true, id)
       if (question.required !== undefined && typeof question.required !== 'boolean') report([...at, 'required'], 'Required must be on or off.', id)
       if (question.restricted !== undefined && typeof question.restricted !== 'boolean') report([...at, 'restricted'], 'Restricted must be on or off.', id)
+      // How full a choice is shows on the form itself, so it would tell everyone what people answered.
+      if (question.restricted === true && isRecord(question.settings) && Array.isArray(question.settings.choices) && question.settings.choices.some((choice) => isRecord(choice) && choice.places !== undefined)) report([...at, 'restricted'], 'A question that only some people may see can’t have choices that can be full.', id)
       if (question.width !== undefined && question.width !== 'full' && question.width !== 'half') report([...at, 'width'], 'The width must be full or half.', id)
       rule(question.showWhen, [...at, 'showWhen'], id)
       // What is in it is for each extension to check. An extension may also be gone, and that must not stop anyone.
@@ -140,7 +142,7 @@ export function validateDefinition(input: unknown, types: QuestionTypes = defaul
       }
       const problem = issues.length === before ? type.checkSettings?.(settings) : undefined
       if (problem) report([...at, 'settings'], `${problem}.`, id)
-      if (isId(id)) earlier.set(id, { type, settings })
+      if (isId(id)) earlier.set(id, { type, settings, restricted: question.restricted === true })
     })
   })
   if (count > LIMITS.questions) report(['pages'], `A form can have up to ${LIMITS.questions} questions.`)
@@ -163,6 +165,7 @@ export function validateDefinition(input: unknown, types: QuestionTypes = defaul
   if (places.countBy !== undefined) {
     const source = earlier.get(places.countBy as string)
     if (source?.type.kind !== 'number') report(['places', 'countBy'], 'The question that says how many places someone needs is gone. Choose another one.', 'places')
+    else if (source.restricted) report(['places', 'countBy'], 'The question that says how many places someone needs can’t be one that only some people may see.', places.countBy)
     // Nobody can take half a place, or none.
     else if (source.settings.integer !== true || typeof source.settings.min !== 'number' || source.settings.min < 1) report(['places', 'countBy'], 'The question that says how many places someone needs must ask for a whole number of 1 or more.', places.countBy)
   }

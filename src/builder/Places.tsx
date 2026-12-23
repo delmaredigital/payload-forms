@@ -12,7 +12,7 @@ export function PlacesSettings() {
     const waiting = ops.patch(form.places?.waiting ?? {}, { [key]: write(form.places?.waiting?.[key], value) || undefined })
     return ops.setPlaces(form, { waiting: Object.keys(waiting).length ? waiting : undefined }, types)
   }, `waiting:${key}`)
-  const counts = ops.listQuestions(definition).filter(({ question }) => question.type === 'number' || question.id === places.countBy)
+  const counts = ops.listQuestions(definition).filter(({ question }) => (question.type === 'number' && !question.restricted) || question.id === places.countBy)
   return (
     <section>
       <h2>Places</h2>

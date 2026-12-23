@@ -233,13 +233,20 @@ export function setChoices(definition: FormDefinition, id: string, choices: Choi
 
 /* Places */
 
+/** Whether only some people may see the answers. How full a choice is would tell everyone, so its limits go. */
+export function setRestricted(definition: FormDefinition, id: string, on: boolean, types: QuestionTypes): FormDefinition {
+  const choices = findQuestion(definition, id)?.question.settings?.choices as Choice[] | undefined
+  const next = on && choices?.some(({ places }) => places) ? updateSettings(definition, id, { choices: choices.map((choice) => patch(choice, { places: undefined })) }) : definition
+  return prunePlaces(updateQuestion(next, id, { restricted: on || undefined }), types)
+}
+
 /** Removes what no longer means anything: the question that was counted, and all of it once nothing can be full. */
 export function prunePlaces(definition: FormDefinition, types: QuestionTypes): FormDefinition {
   const { places } = definition
   if (!places) return definition
   if (!placeLimits(definition).size) return patch(definition, { places: undefined })
   const counted = places.countBy && findQuestion(definition, places.countBy)?.question
-  return places.countBy && (!counted || types.get(counted.type)?.kind !== 'number') ? { ...definition, places: patch(places, { countBy: undefined }) } : definition
+  return places.countBy && (!counted || counted.restricted || types.get(counted.type)?.kind !== 'number') ? { ...definition, places: patch(places, { countBy: undefined }) } : definition
 }
 
 export function setPlaces(definition: FormDefinition, changes: Partial<Places>, types: QuestionTypes): FormDefinition {

@@ -1,7 +1,7 @@
 import { Boundary } from './Boundary.js'
 import { useEffect, useId, useState, type ComponentType, type ReactNode } from 'react'
 import {
-  defaultQuestionTypes, errorMessage, poolOf, resolveText, videoSource,
+  defaultQuestionTypes, errorMessage, FORM_POOL, poolOf, resolveText, videoSource,
   type AnswerError, type Choice, type FormImage, type Question, type QuestionTypes,
 } from '../core/index.js'
 import { inline, Prose } from './inline.js'
@@ -95,7 +95,8 @@ function placesOf(question: Question, choice: Choice, { places, waitingList, tex
   const pool = poolOf(question.id, choice.id)
   if (!choice.places || !places) return { full: false, note: '' }
   if (places.full.includes(pool)) return { full: !waitingList, note: texts(waitingList ? 'choiceWaiting' : 'choiceIsFull') }
-  const left = places.left?.[pool]
+  // With the whole form full, free places of one choice are no use to anyone.
+  const left = places.full.includes(FORM_POOL) ? undefined : places.left?.[pool]
   return { full: false, note: left === undefined ? '' : texts('choiceLeft', { count: left }) }
 }
 /** The label, and next to it what there is to know about its places. */
@@ -127,6 +128,10 @@ function Radios({ question, value, onChange, controlProps, context }: FieldProps
           </label>
         )
       })}
+      {/* A radio button can't be unticked, so without this there would be no way back. */}
+      {!question.required && value !== undefined && (
+        <button type="button" className="pf__link" onClick={(event) => { event.currentTarget.parentElement!.querySelector<HTMLElement>('input:checked')?.focus(); onChange(undefined) }}>{context.texts('clearChoice')}</button>
+      )}
     </div>
   )
 }

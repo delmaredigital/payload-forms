@@ -229,6 +229,95 @@ describe('groups', () => {
   })
 })
 
+describe('what can happen in between', () => {
+  const place = (response: any, booking: string, more: object = {}) => site.request('POST', `/form-responses/${response.id}/place`, { booking, ...more }, { as: site.tokens.editor })
+  const set = (id: unknown, data: object) => site.payload.db.updateOne({ collection: 'form-responses', id, data } as never)
+
+  it('counts again after a time without limits', async () => {
+    const { id } = await site.createForm({ definition: course({ max: 2 }) })
+    await send(id)
+    await publish(id, course())
+    await send(id, {}, { version: 2 })
+    later(30)
+    await publish(id, course({ max: 2 }))
+    expect((await send(id, {}, { version: 3 })).body.error).toBe('full')
+  })
+
+  it('knows what someone picked before that choice had a limit', async () => {
+    const { id } = await site.createForm({ definition: course({ max: 5 }) })
+    await send(id, { day: 'mon' })
+    // As if its answer were still on its way.
+    const [first] = await responses(id)
+    await set(first.id, { state: 'open', booking: null })
+    await publish(id, course({ max: 5 }, 1))
+    expect((await send(id, { day: 'mon' }, { version: 2 })).body.answers).toEqual({ day: { code: 'choiceFull' } })
+  })
+
+  it('notices a limit that came during the spam check', async () => {
+    let wait: Promise<unknown> | undefined
+    const own = await createSite({ submissions: { verify: async () => { await wait; return true } } })
+    const { id } = await own.createForm({ definition: course() })
+    let go = () => {}
+    wait = new Promise<void>((done) => { go = done })
+    const slow = send(id, {}, {}, own)
+    await new Promise((done) => setTimeout(done, 100))
+    await publish(id, course({ max: 1 }), own)
+    wait = undefined
+    expect((await send(id, {}, { version: 2 }, own)).status).toBe(200)
+    go()
+    expect((await slow).body.error).toBe('full')
+    expect(await booked(id, own)).toBe(1)
+  })
+
+  it('goes on where the server stopped while giving a place', async () => {
+    const { id } = await site.createForm({ definition: course({ max: 1, waitingList: true }), followUps: [email('in', undefined)] })
+    await send(id)
+    await send(id)
+    const [first, second] = await responses(id)
+    const at = Date.now()
+    // Stopped before it got a place.
+    await set(second.id, { state: 'granting', turn: 'a', todo: { files: [], followUps: second.later, at } })
+    // Nobody else can decide until then. The team still sees it.
+    expect((await place(second, 'canceled')).status).toBe(409)
+    expect((await site.request('GET', `/form-responses/${second.id}`, undefined, { as: site.tokens.editor })).body.booking).toBe('waiting')
+    later(3)
+    await runFormTasks(site.payload)
+    expect((await responses(id))[1]).toMatchObject({ booking: 'waiting', later: [expect.anything()] })
+    expect((await responses(id))[1].state ?? null).toBeNull()
+    // Stopped after it got one. The emails that belong to it still go out, once.
+    await place(first, 'canceled')
+    mail.mockClear()
+    const store = site.payload.db.updateOne.bind(site.payload.db)
+    vi.spyOn(site.payload.db, 'updateOne').mockImplementation(async (args: any) => { if (args.data.state === 'accepted') throw new Error('Gone'); return store(args) })
+    if (transactions) return void vi.restoreAllMocks()
+    expect((await place(second, 'confirmed')).status).toBe(503)
+    vi.restoreAllMocks()
+    expect((await responses(id))[1]).toMatchObject({ booking: 'waiting', state: 'granting' })
+    expect((await send(id)).body.booking).toBe('waiting')
+    later(6)
+    await runFormTasks(site.payload)
+    await runFormTasks(site.payload)
+    expect((await responses(id))[1]).toMatchObject({ booking: 'confirmed' })
+    expect(mail.mock.calls.map(([{ subject }]) => subject)).toEqual(['in'])
+    expect(Object.keys((await ledger(id)).taken)).toEqual([second.id])
+  })
+})
+
+describe('restricted answers', () => {
+  it('never show in how full something is', async () => {
+    const own = await createSite({ access: { readRestricted: () => false } })
+    const restrict = (definition: FormDefinition, ids: string[]): FormDefinition => ({ ...definition, pages: definition.pages.map((page) => ({ ...page, questions: page.questions.map((question) => (ids.includes(question.id) ? { ...question, restricted: true } : question)) })) })
+    await expect(own.createForm({ definition: restrict(course(undefined, 2), ['day']) })).rejects.toMatchObject({ data: { errors: [{ message: expect.stringContaining('can’t have choices that can be full') }] } })
+    await expect(own.createForm({ definition: restrict(course({ max: 5, countBy: 'people' }), ['people']) })).rejects.toMatchObject({ data: { errors: [{ message: expect.stringContaining('can’t be one that only some people may see') }] } })
+    // Sent while only some could see it, and open to all since then.
+    const { id } = await own.createForm({ definition: restrict(course(), ['day', 'people']) })
+    await send(id, { day: 'mon', people: 4 }, {}, own)
+    await publish(id, course({ max: 9, countBy: 'people' }, 3), own)
+    const { body } = await own.request('GET', `/forms/${id}/places`, undefined, { as: own.tokens.editor })
+    expect(body.pools).toEqual([{ pool: 'form', max: 9, taken: 1 }, { pool: 'day:mon', max: 3, taken: 0 }])
+  })
+})
+
 describe('when things go wrong halfway', () => {
   /** Stops right before a write that matches, does something else first, and goes on. */
   function before(matches: (args: any) => boolean, act: () => Promise<unknown>) {

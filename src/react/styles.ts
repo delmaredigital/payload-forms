@@ -49,7 +49,7 @@ select.pf__input{padding-inline-end:42px;background-image:linear-gradient(45deg,
 [dir=rtl] select.pf__input{background-position:15px 55%,21px 55%}
 .pf__input::placeholder{color:var(--pf-muted);opacity:1}
 .pf__input[aria-invalid=true]{border-color:var(--pf-error);box-shadow:inset 0 0 0 1px var(--pf-error)}
-.pf :is(.pf__input,.pf__button,a):focus-visible,.pf__choice:has(input:focus-visible),.pf__star:has(input:focus-visible){outline:3px solid var(--pf-mark);outline-offset:2px}
+.pf :is(.pf__input,.pf__button,.pf__link,a):focus-visible,.pf__choice:has(input:focus-visible),.pf__star:has(input:focus-visible){outline:3px solid var(--pf-mark);outline-offset:2px}
 .pf__choices{display:grid;gap:10px}
 .pf__drop{position:relative;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:4px;min-height:112px;padding:20px 16px;border:1px dashed var(--pf-line);border-radius:min(var(--pf-radius),14px);background:var(--pf-field);text-align:center;cursor:pointer}
 .pf__drop input{position:absolute;inset:0;width:100%;height:100%;margin:0;opacity:0;cursor:pointer}
@@ -70,6 +70,7 @@ select.pf__input{padding-inline-end:42px;background-image:linear-gradient(45deg,
 .pf__choice:has(input:checked){border-color:var(--pf-mark);box-shadow:inset 0 0 0 1px var(--pf-mark)}
 .pf__choice input{flex:none;width:20px;height:20px;margin:2px 0 0;accent-color:var(--pf-mark)}
 .pf__choice span{min-width:0;overflow-wrap:anywhere}
+.pf__link{justify-self:start;min-height:32px;padding:4px 0;border:0;background:none;color:var(--pf-muted);font:inherit;font-size:.95em;text-decoration:underline;text-underline-offset:3px;cursor:pointer}
 .pf__left{color:var(--pf-muted);font-size:.9em}
 .pf__choice[data-full]{cursor:not-allowed;background:var(--pf-soft);color:var(--pf-muted)}
 .pf__choice[data-full]:hover{border-color:var(--pf-line)}

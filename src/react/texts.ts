@@ -29,6 +29,7 @@ export const defaultTexts: Record<string, string> = {
   waitingMessage: 'We’ve got your answers. We’ll contact you if a place comes free.',
   placeLeft: '1 place left',
   placesLeftNow: '{count} places left',
+  clearChoice: 'Clear',
   choiceIsFull: 'full',
   choiceWaiting: 'full, waiting list',
   choiceLeft: '{count} left',

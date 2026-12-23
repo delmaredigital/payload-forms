@@ -21,7 +21,7 @@ describe('places', () => {
     const form = course({ max: 10, countBy: 'people' })
     expect(placesFor(form, { people: 3, day: 'mon', extras: ['lunch', 'tour'] }, defaultQuestionTypes)).toEqual({ amount: 3, picks: ['day:mon', 'extras:lunch', 'extras:tour'] })
     // A choice without a limit takes nothing, and whoever wasn't asked comes alone.
-    expect(placesFor(form, { day: 'tue' }, defaultQuestionTypes)).toEqual({ amount: 1, picks: [] })
+    expect(placesFor(form, { day: 'tue' }, defaultQuestionTypes)).toEqual({ amount: 1, picks: ['day:tue'] })
     expect(placesFor(course({ max: 10 }), { people: 3 }, defaultQuestionTypes).amount).toBe(1)
   })
 

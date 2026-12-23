@@ -1,7 +1,7 @@
 import { randomInt } from 'node:crypto'
 import type { CollectionConfig, Payload, PayloadRequest } from 'payload'
 import { countPlaces, LIMITS, placeLimits, placesFor, placesLeft, tooFullFor, type Answers, type PlacesTaken } from '../core/index.js'
-import { isRecord, stableStringify } from '../core/util.js'
+import { isRecord } from '../core/util.js'
 import { decrypt, encrypt, isEncrypted } from './encrypt.js'
 import { idField } from './ids.js'
 import { latestVersion, type VersionDoc } from './live.js'
@@ -26,8 +26,8 @@ interface Entry extends PlacesTaken {
   turn?: string
 }
 interface Ledger {
-  /** The limits it was made for. With others, earlier responses have to be counted again. */
-  rules: string
+  /** The published version it was counted for. After another one, all responses have to be counted again: it may not have had limits. */
+  version: string
   /** When stored responses were last counted. */
   counted: number
   taken: Record<string, Entry>
@@ -47,7 +47,7 @@ const MINUTE = 60_000
 const SETTLED = 10 * MINUTE
 const TRIES = 40
 
-const empty = (): Ledger => ({ rules: '', counted: 0, taken: {}, waiting: {} })
+const empty = (): Ledger => ({ version: '', counted: 0, taken: {}, waiting: {} })
 /** Nobody but the plugin itself gets to see or change a register. */
 const full = { depth: 0, showHiddenFields: true, overrideAccess: true } as const
 const secretOf = ({ options }: FormsContext, payload: Payload): string | undefined => {
@@ -101,48 +101,53 @@ async function decideOnce<Result>(context: FormsContext, payload: Payload, form:
   throw new Error('Too many people want a place in this form at the same moment.')
 }
 
-const rulesOf = (version: VersionDoc) => stableStringify([[...placeLimits(version.definition)], version.definition.places?.countBy ?? null])
-
 /**
  * Counts responses the register doesn't know: those sent before the form could
  * be full. What it knows stays as it is, also when what is counted changed since.
  */
 async function countStored(context: FormsContext, payload: Payload, form: Id, latest: VersionDoc, before: Ledger, req?: PayloadRequest): Promise<Ledger | undefined> {
-  const rules = rulesOf(latest)
   const published = Date.parse(latest.createdAt)
-  const changed = before.rules !== rules
+  const changed = before.version !== String(latest.id)
   // A response sent just before the limits were published can turn up a moment later.
   if (!changed && before.counted > published + SETTLED) return
   const now = Date.now()
   const { docs } = await payload.find({
-    collection: context.slugs.responses, pagination: false, ...full, req, select: { answers: true, createdAt: true } as never,
+    collection: context.slugs.responses, pagination: false, ...full, req, select: { answers: true, restricted: true, createdAt: true } as never,
     where: { and: [
       { form: { equals: form } }, { or: [{ state: { exists: false } }, { state: { equals: 'accepted' } }] }, { or: [{ booking: { exists: false } }, { booking: { equals: 'confirmed' } }] },
       ...(changed ? [] : [{ createdAt: { greater_than: new Date(published - SETTLED).toISOString() } }]),
     ] },
   })
   const taken = { ...before.taken }
-  for (const { id, answers, createdAt } of docs as unknown as { id: Id; answers: unknown; createdAt: string }[]) {
+  for (const response of docs as unknown as (Answered & { id: Id; createdAt: string })[]) {
+    const { id, createdAt } = response
     if (before.waiting[id]) continue
-    const { amount, picks } = placesFor(latest.definition, readable(answers), context.types)
+    const { amount, picks } = placesFor(latest.definition, readable(response), context.types)
     const known = taken[id]
     taken[id] = known ? { ...known, picks } : { amount, picks, at: Date.parse(createdAt) }
   }
-  return { ...before, rules, counted: now, taken }
+  return { ...before, version: String(latest.id), counted: now, taken }
 }
-const readable = (answers: unknown): Answers => (isRecord(answers) && !isEncrypted(answers) ? answers : {}) as Answers
+interface Answered { answers: unknown; restricted?: string[] | null }
+/** Without what only some people may see: how full a choice is would tell everyone about it. */
+const readable = ({ answers, restricted }: Answered): Answers =>
+  (isRecord(answers) && !isEncrypted(answers) ? Object.fromEntries(Object.entries(answers).filter(([id]) => !restricted?.includes(id))) : {}) as Answers
 
-/** Removes entries whose response is gone. Deleting one does this right away, unless the server stopped halfway. */
+/** Removes entries whose response is gone or says something else. Deleting one does this right away, unless the server stopped halfway. */
 async function dropGone(context: FormsContext, payload: Payload, form: Id, before: Ledger, req?: PayloadRequest): Promise<Ledger | undefined> {
   const old = (entry: Entry) => entry.at < Date.now() - SETTLED
   if (![...Object.values(before.taken), ...Object.values(before.waiting)].some(old)) return
   const { docs } = await payload.find({
-    collection: context.slugs.responses, pagination: false, ...full, req, select: {},
-    where: { and: [{ form: { equals: form } }, { or: [{ state: { exists: false } }, { state: { not_equals: 'cancelled' } }] }, { or: [{ booking: { exists: false } }, { booking: { not_equals: 'canceled' } }] }] },
+    collection: context.slugs.responses, pagination: false, ...full, req, select: { state: true, booking: true } as never,
+    where: { and: [{ form: { equals: form } }, { or: [{ state: { exists: false } }, { state: { not_equals: 'cancelled' } }] }] },
   })
-  const there = new Set((docs as { id: Id }[]).map(({ id }) => String(id)))
-  const keep = <Kind extends Entry>(entries: Record<string, Kind>) => Object.fromEntries(Object.entries(entries).filter(([id, entry]) => there.has(id) || !old(entry)))
-  const [taken, waiting] = [keep(before.taken), keep(before.waiting)]
+  const there = new Map((docs as unknown as { id: Id; state?: string | null; booking?: Booking | null }[]).map((doc) => [String(doc.id), doc]))
+  // While something happens to a response, what it says about its place may be behind.
+  const keep = <Kind extends Entry>(entries: Record<string, Kind>, as: Booking) => Object.fromEntries(Object.entries(entries).filter(([id, entry]) => {
+    const response = there.get(id)
+    return !old(entry) || (response && (response.state || (response.booking ?? 'confirmed') === as))
+  }))
+  const [taken, waiting] = [keep(before.taken, 'confirmed'), keep(before.waiting, 'waiting')]
   const count = (ledger: Pick<Ledger, 'taken' | 'waiting'>) => Object.keys(ledger.taken).length + Object.keys(ledger.waiting).length
   return count({ taken, waiting }) < count(before) ? { ...before, taken, waiting } : undefined
 }
@@ -166,7 +171,7 @@ export async function takePlaces(context: FormsContext, payload: Payload, { form
     if (req) throw new Error('This form was just changed.')
     await openRegister(context, payload, form)
   }
-  const { answers } = await payload.findByID({ collection: context.slugs.responses, id, ...full, req, select: { answers: true } as never }) as unknown as { answers: unknown }
+  const response = await payload.findByID({ collection: context.slugs.responses, id, ...full, req, select: { answers: true, restricted: true } as never }) as unknown as Answered
   let tidied = false
   return decideOnce<Outcome>(context, payload, form, req, async ({ ledger: before }) => {
     if (before.taken[id]) return { result: { booking: 'confirmed' } }
@@ -175,7 +180,7 @@ export async function takePlaces(context: FormsContext, payload: Payload, { form
     if (!latest) return { result: { booking: null } }
     const counted = await countStored(context, payload, form, latest, before, req)
     let ledger = counted ?? before
-    const wanted = placesFor(latest.definition, readable(answers), context.types)
+    const wanted = placesFor(latest.definition, readable(response), context.types)
     const never = tooFullFor(wanted, placeLimits(latest.definition))
     if (never.length) return { result: { full: never, left: placeLimits(latest.definition), never: true } }
     let { short, left } = shortFor(latest, ledger, wanted)
@@ -211,25 +216,24 @@ export async function givePlacesBack(context: FormsContext, payload: Payload, { 
   })
 }
 
-export type Granted = { ok: true } | { ok: false; full: string[] }
 /**
  * Gives a place to someone who waits or whose place was canceled. `over` also
- * when it is full. A place that is there already stays with the attempt that
- * gave it, unless this one is `sure` that the response says so.
+ * when it is full. A place that is still there from before now belongs to this
+ * `turn`, so whoever was about to take it back leaves it.
  */
-export async function grantPlaces(context: FormsContext, payload: Payload, { form, id, turn, over = false, sure = false }: { form: Id; id: Id; turn: string; over?: boolean; sure?: boolean }, req?: PayloadRequest): Promise<Granted> {
-  const { answers } = await payload.findByID({ collection: context.slugs.responses, id, ...full, req, select: { answers: true } as never }) as unknown as { answers: unknown }
-  return decideOnce<Granted>(context, payload, form, req, async ({ ledger: before }) => {
+export async function grantPlaces(context: FormsContext, payload: Payload, { form, id, turn, over = false }: { form: Id; id: Id; turn: string; over?: boolean }, req?: PayloadRequest): Promise<{ ok: boolean }> {
+  const response = await payload.findByID({ collection: context.slugs.responses, id, ...full, req, select: { answers: true, restricted: true } as never }) as unknown as Answered
+  return decideOnce<{ ok: boolean }>(context, payload, form, req, async ({ ledger: before }) => {
     const latest = await latestVersion(context, payload, form, req)
     if (!latest) return { result: { ok: true } }
     const ledger = (placeLimits(latest.definition).size ? await countStored(context, payload, form, latest, before, req) : undefined) ?? before
     const { [id]: waited, ...waiting } = ledger.waiting
     const had = ledger.taken[id]
-    const wanted = had ?? { ...placesFor(latest.definition, readable(answers), context.types), ...(waited && { amount: waited.amount }) }
+    const wanted = had ?? { ...placesFor(latest.definition, readable(response), context.types), ...(waited && { amount: waited.amount }) }
     // The team decides who is next, so others who wait don't count.
     const short = had ? [] : tooFullFor(wanted, placesLeft(placeLimits(latest.definition), countPlaces(Object.values(ledger.taken))))
-    if (short.length && !over && !sure) return { result: { ok: false, full: short } }
-    return { ledger: { ...ledger, waiting, taken: { ...ledger.taken, [id]: { amount: wanted.amount, picks: wanted.picks, at: had?.at ?? Date.now(), ...(had && !sure ? had.turn && { turn: had.turn } : { turn }) } } }, result: { ok: true } }
+    if (short.length && !over) return { result: { ok: false } }
+    return { ledger: { ...ledger, waiting, taken: { ...ledger.taken, [id]: { amount: wanted.amount, picks: wanted.picks, at: Date.now(), turn } } }, result: { ok: true } }
   })
 }
 

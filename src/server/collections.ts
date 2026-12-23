@@ -25,7 +25,7 @@ export function createCollections(context: FormsContext): CollectionConfig[] {
   const accepted = (access: Access): Access => async (args) => {
     const allowed = await access(args)
     if (!allowed) return false
-    return { and: [...(typeof allowed === 'object' ? [allowed] : []), { or: [{ state: { exists: false } }, { state: { equals: 'accepted' } }] }] }
+    return { and: [...(typeof allowed === 'object' ? [allowed] : []), { or: [{ state: { exists: false } }, { state: { in: ['accepted', 'granting'] } }] }] }
   }
   const [read, update, remove] = [likeForm(context, 'read'), likeForm(context, 'update'), likeForm(context, 'delete')]
   const group = 'Forms'

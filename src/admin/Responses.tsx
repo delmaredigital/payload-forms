@@ -182,7 +182,7 @@ export function Inbox({ form, settings: { slugs, actions, encrypted }, request, 
       <style href="payload-forms-builder" precedence="medium">{builderStyles}</style>
       <div className="pfb-inbox__bar">
         <Segments label="Status" value={status} options={[{ value: '', label: 'All' }, { value: 'new', label: 'New' }, { value: 'done', label: 'Done' }]} onChange={(value) => filter(() => setStatus(value))} />
-        {limited && <div style={{ width: 170 }}><Select aria-label="Place" value={booking} options={[{ value: '', label: 'With or without a place' }, ...Object.entries(BOOKINGS).map(([value, label]) => ({ value, label }))]} onChange={(value) => filter(() => setBooking(value))} /></div>}
+        {limited && <div className="pfb-inbox__place"><Select aria-label="Place" value={booking} options={[{ value: '', label: 'With or without a place' }, ...Object.entries(BOOKINGS).map(([value, label]) => ({ value, label }))]} onChange={(value) => filter(() => setBooking(value))} /></div>}
         {!encrypted && <input className="pfb-input" type="search" aria-label="Search responses" placeholder="Search responses" value={search} onChange={(event) => filter(() => setSearch(event.target.value))} />}
         <span role="status" className="pfb-status">{list ? `${list.totalDocs} ${list.totalDocs === 1 ? 'response' : 'responses'}` : 'Loading…'}</span>
         <a className="pfb-button" href={request.url(`/${slugs.forms}/${form}/export${status || booking ? `?${new URLSearchParams({ ...(status && { status }), ...(booking && { booking }) })}` : ''}`)} download>Download{status === 'new' ? ' new' : status === 'done' ? ' done' : ''} as CSV</a>

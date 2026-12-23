@@ -150,7 +150,8 @@ export function createEndpoints(context: FormsContext): Endpoint[] {
 
       const locale = toLocale(body.locale)
       const fileQuestions = new Set(version.definition.pages.flatMap(({ questions }) => questions).filter(({ type }) => type === 'file').map(({ id }) => id))
-      const limited = placeLimits(latest.definition).size > 0
+      // The spam check can take a while. Someone may have limited the places since.
+      const limited = placeLimits((await latestVersion(context, payload, form.id) ?? latest).definition).size > 0
       const todo: Todo = { files, ...(hidden && { restricted: hidden }), followUps: planFollowUps(version, seen) }
       const created: StartedResponse = { id: newId(), form: form.id, todo, state: files.length || todo.followUps.length || limited ? 'open' : null }
       let done: Completed | undefined

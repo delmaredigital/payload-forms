@@ -44,16 +44,15 @@ export function placeLimits({ places, pages }: FormDefinition): Map<string, numb
   return limits
 }
 
-/** What a response takes, from the answers the server has accepted. */
+/** What a response takes, from the answers the server has accepted. Also of choices without a limit: they can get one later. */
 export function placesFor(definition: FormDefinition, answers: Answers, types: QuestionTypes): PlacesTaken {
   const { countBy } = definition.places ?? {}
   const count = countBy === undefined ? undefined : own(answers, countBy)
-  const limits = placeLimits(definition)
   const picks = definition.pages.flatMap(({ questions }) => questions.flatMap(({ id, type }) => {
     const kind = types.get(type)?.kind
     const answer = own(answers, id)
     const picked = kind === 'choice' ? [answer] : kind === 'choices' && Array.isArray(answer) ? answer : []
-    return picked.filter((choice) => typeof choice === 'string').map((choice) => poolOf(id, choice)).filter((pool) => limits.has(pool))
+    return picked.filter((choice) => typeof choice === 'string').map((choice) => poolOf(id, choice))
   }))
   // The question can be hidden by a rule. Someone who wasn't asked comes alone.
   return { amount: Number.isInteger(count) && (count as number) > 0 ? (count as number) : 1, picks }
