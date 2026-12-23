@@ -5,12 +5,13 @@
 ### Added
 
 - Payments with Stripe: a form can ask for a set price, a calculated one, or an amount people enter, such as a donation. Visitors pay on Stripe's own page, so no card number reaches your site. `payments: stripePayments({ … })`, from `@delmaredigital/payload-forms/stripe`.
-  - It needs the package `stripe`, version 23, which is an optional peer dependency. Sites without payments need neither the package nor a migration.
-  - With `payments`, responses get new columns, so Postgres needs a migration. Set `serverURL` in your Payload config too, and `formURL` to send links to the payment page.
+  - It needs the package `stripe`, version 23, which is an optional peer dependency. Sites without payments don't need it.
+  - With `payments`, responses get new columns, so Postgres and SQLite need a migration. Without, payments add none, but see “Fixed” below for one that every site needs. Set `serverURL` in your Payload config too, and `formURL` to send links to the payment page.
   - Only test keys work until you set `live: true`.
-  - The server works out the amount, and only what Stripe says counts as paid. Hidden questions and numbers below zero can't lower it. A place is kept while someone pays, and comes free when they don't.
+  - The server works out the amount, and only what Stripe says counts as paid. Hidden questions and numbers below zero can't lower it, and each number that counts toward a calculated price needs a lowest number and says whether it takes decimals. A place is kept while someone pays, and comes free when they don't.
   - Follow-ups of a form with a payment run once it's paid, unless the editor chooses otherwise.
   - Responses show, filter and export payments, refunds and disputes.
+  - An unpaid response can only be deleted once its payment page is closed. If someone pays for a response that is gone, or pays twice, the inbox shows it.
   - `onPaid` of `PayloadForm` runs when someone is back from paying and the money has arrived.
   - Visitors load the part about paying only with a form that asks for money.
   - On a site for several tenants, `account` and `keys` give each its own Stripe account.
@@ -47,7 +48,7 @@
 ### Fixed
 
 - Saving a response, for example a note, no longer undoes what the server or a colleague changed at the same moment, such as a place, a payment, a status, a stage or who it is assigned to. No update through Payload writes the plugin's own bookkeeping anymore, so a follow-up that was sent isn't sent again.
-  - The status of a follow-up in the log (`form-deliveries`) has a default value in the database now, so Postgres needs a migration.
+  - The status of a follow-up in the log (`form-deliveries`) has a default value in the database now. Every site on Postgres or SQLite needs a migration for it.
 - On a MongoDB replica set, saving or deleting a response no longer fails when something else changes it at the same moment. It starts again by itself, with your hooks too. The Local API and GraphQL still give MongoDB's error.
 - On a database without transactions, deleting a response no longer reports a failure when the response is gone and only its place could not be given back yet.
 

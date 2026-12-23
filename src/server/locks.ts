@@ -3,6 +3,8 @@ import { isConflict } from './mongo.js'
 
 /** How notes about a deletion start. They stay until it is finished: see `deletions.ts`. */
 export const DELETION = 'gone:'
+/** How notes start that say a paid response was deleted. */
+export const DELETED = 'paid:'
 /** After this, whoever claimed something has stopped halfway. */
 const CLAIM_MINUTES = 10
 
@@ -24,6 +26,15 @@ export async function claim(payload: Payload, collection: CollectionSlug, key: s
 }
 export const release = (payload: Payload, collection: CollectionSlug, where: { key: string } | { olderThan: Date }) =>
   payload.db.deleteMany({ collection, where: 'key' in where ? { key: { equals: where.key } } : { and: [{ createdAt: { less_than: where.olderThan.toISOString() } }, { key: { not_like: DELETION } }] } })
+
+/** Whether there is such a note. */
+export const hasNote = async (payload: Payload, collection: CollectionSlug, key: string, req?: PayloadRequest): Promise<boolean> =>
+  (await payload.count({ collection, where: { key: { equals: key } }, overrideAccess: true, ...(req && { req }) })).totalDocs > 0
+/** Leaves a note that stays for some days. It is dated ahead, because the tasks delete what is older than a day. */
+export async function leaveNote(payload: Payload, collection: CollectionSlug, key: string, days: number, req: PayloadRequest): Promise<void> {
+  if (await hasNote(payload, collection, key, req)) return
+  await payload.create({ collection, data: { key, createdAt: new Date(Date.now() + days * 86_400_000).toISOString() } as never, depth: 0, overrideAccess: true, req })
+}
 
 const nobody = () => false
 export const lockCollection = (slug: string): CollectionConfig => ({

@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ClipboardEvent, type KeyboardEvent } from 'react'
-import { extensionData, extensionOf, isSafeUrl, LIMITS, MAX_FILES, videoSource, type Choice, type Confirmation, type FileKind, type FormImage, type Question } from '../core/index.js'
+import { extensionData, extensionOf, isSafeUrl, LIMITS, MAX_FILES, pricedBy, videoSource, type Choice, type Confirmation, type FileKind, type FormImage, type Question } from '../core/index.js'
 import { PanelBoundary } from '../extend/context.js'
 import { useEditor } from './editor.js'
 import { isStartLabel, labelFor, startChoices, typeInfo } from './meta.js'
@@ -9,7 +9,7 @@ import { CalculationPanel } from './Calculation.js'
 import { LinkSettings } from './Links.js'
 import { RuleEditor } from './RuleEditor.js'
 import { mark, useT } from './translate.js'
-import { Check, IconButton, NumberRow, Row, SelectRow, TextRow } from './ui.js'
+import { Check, IconButton, NumberRow, Row, Segments, SelectRow, TextRow } from './ui.js'
 
 function Choices({ question }: { question: Question }) {
   const t = useT()
@@ -109,8 +109,9 @@ const PURPOSES = [
 
 function TypeSettings({ question }: { question: Question }) {
   const t = useT()
-  const { edit, read, write, typeOptions, extensions } = useEditor()
+  const { definition, edit, read, write, typeOptions, extensions } = useEditor()
   const settings = (question.settings ?? {}) as Record<string, any>
+  const counts = definition.payment?.amountFrom !== undefined && definition.payment.amountFrom !== question.id && pricedBy(definition).has(question.id)
   const set = (changes: Record<string, unknown>) => edit((form) => ops.updateSettings(form, question.id, changes), `settings:${question.id}:${Object.keys(changes)[0]}`)
   const wholeOnly = (key: string) => (value: number | undefined) => { if (value === undefined || Number.isInteger(value)) set({ [key]: value }) }
   const text = (label: string, key: string) => {
@@ -137,7 +138,14 @@ function TypeSettings({ question }: { question: Question }) {
             <NumberRow label={t('Lowest')} value={settings.min} step="any" placeholder={t('No limit')} onChange={(min) => set({ min })} />
             <NumberRow label={t('Highest')} value={settings.max} step="any" placeholder={t('No limit')} onChange={(max) => set({ max })} />
           </div>
-          <Check label={t('Whole numbers only')} checked={settings.integer === true} onChange={(on) => set({ integer: on || undefined })} />
+          {counts ? (
+            // Leaving it open would let people pay for half a person.
+            <div>
+              <div className="pfb-label" aria-hidden="true">{t('Numbers it takes')}</div>
+              <Segments wide label={t('Numbers it takes')} value={typeof settings.integer === 'boolean' ? String(settings.integer) : ''} options={[{ value: 'true', label: t('Whole numbers only') }, { value: 'false', label: t('Decimals too') }]} onChange={(value) => set({ integer: value === 'true' })} />
+              <p className="pfb-hint">{t('It counts toward the price, so it also needs a lowest number. If that is 0, or people can leave the question empty, some may have nothing to pay.')}</p>
+            </div>
+          ) : <Check label={t('Whole numbers only')} checked={settings.integer === true} onChange={(on) => set({ integer: on || undefined })} />}
         </>
       )
     case 'date':

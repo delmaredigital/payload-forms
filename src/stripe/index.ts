@@ -44,6 +44,7 @@ const NAME = /^[\w-]{1,64}$/
 const RESPONSE = 'payload_forms_response'
 const FORM = 'payload_forms_form'
 const NUMBER = 'payload_forms_page'
+const SITE = 'payload_forms_site'
 const LOCALES = new Set(['bg', 'cs', 'da', 'de', 'el', 'en', 'en-GB', 'es', 'es-419', 'et', 'fi', 'fil', 'fr', 'fr-CA', 'hr', 'hu', 'id', 'it', 'ja', 'ko', 'lt', 'lv', 'ms', 'mt', 'nb', 'nl', 'pl', 'pt', 'pt-BR', 'ro', 'ru', 'sk', 'sl', 'sv', 'th', 'tr', 'vi', 'zh', 'zh-HK', 'zh-TW'])
 
 /** Only what helps to find it in Stripe's log. The message can quote a key or an address. */
@@ -58,7 +59,14 @@ const attempt = async <Result>(work: () => Promise<Result>): Promise<Result> => 
 /** Undefined when it isn't one of ours. */
 const pageIn = ({ id, metadata }: { id?: string; metadata?: Record<string, string> | null }): PaymentPage | undefined => {
   const [response, number] = [metadata?.[RESPONSE], Number(metadata?.[NUMBER])]
-  return id && response ? { response, session: id, ...(Number.isInteger(number) && { number }) } : undefined
+  return id && response ? { response, session: id, ...(Number.isInteger(number) && { number }), form: metadata?.[FORM], site: metadata?.[SITE] } : undefined
+}
+/** What someone says an event is about. Anyone can write that, so it proves nothing. */
+const claimIn = (body: Buffer): PaymentPage | undefined => {
+  try {
+    const { type, data } = JSON.parse(body.toString()) as Stripe.Event
+    return type.startsWith('checkout.session.') ? pageIn(data.object as { id?: string; metadata?: Record<string, string> | null }) : undefined
+  } catch { return undefined }
 }
 const idOf = (value: string | { id: string } | null | undefined) => (typeof value === 'string' ? value : value?.id)
 /** Anything else about a card or a bank can be tried again on the page. These end it. */
@@ -108,7 +116,7 @@ function connect(secretKey: string, webhookSecret: string, test: boolean, apiURL
   return {
     test,
     create: async (order) => {
-      const metadata = { [RESPONSE]: order.response, [FORM]: order.form, [NUMBER]: String(order.number) }
+      const metadata = { [RESPONSE]: order.response, [FORM]: order.form, [NUMBER]: String(order.number), [SITE]: order.site }
       const make = (email: string | undefined, key: string) => stripe.checkout.sessions.create({
         mode: 'payment',
         line_items: [{ quantity: 1, price_data: { currency: order.currency.toLowerCase(), unit_amount: order.units, product_data: { name: order.description } } }],
@@ -151,7 +159,7 @@ function connect(secretKey: string, webhookSecret: string, test: boolean, apiURL
         event = await stripe.webhooks.constructEventAsync(body, headers.get('stripe-signature') ?? '', webhookSecret)
       } catch (error) {
         // With a good signature, only the short format is refused, which says too little for every version of Stripe's package.
-        return error instanceof Stripe.errors.StripeSignatureVerificationError ? undefined : 'thin'
+        return error instanceof Stripe.errors.StripeSignatureVerificationError ? { unsigned: claimIn(body) } : 'thin'
       }
       if (!event.id || event.livemode === test) return 'other'
       // Only ids are read here: how the rest looks depends on the version that was chosen for the endpoint.

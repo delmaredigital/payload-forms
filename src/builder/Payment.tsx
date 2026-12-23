@@ -7,7 +7,7 @@ import { mark, useT } from './translate.js'
 import { Check, NumberRow, Row, Segments, SelectRow, TextRow } from './ui.js'
 
 /** Whether a form can take money right now. The server decides that; the builder only shows it. */
-export type PaymentConnection = { ready: true; /** No real money moves. */ test: boolean } | { ready: false; /** In English. */ message: string }
+export type PaymentConnection = { ready: true; /** No real money moves. */ test: boolean; /** What someone should look into, in English. */ warning?: string } | { ready: false; /** In English. */ message: string }
 
 type Mode = 'fixed' | 'calculation' | 'free'
 const MODES: readonly { value: Mode; label: string }[] = [
@@ -114,7 +114,12 @@ export function PaymentSettings({ connection, title, followUps }: { connection?:
 function Connected({ connection }: { connection: PaymentConnection }) {
   const t = useT()
   if (!connection.ready) return <p className="pfb-callout pfb-callout--bad">{t.message(connection.message)}</p>
-  return connection.test
-    ? <p className="pfb-callout"><strong>{t('Test mode')}</strong> {t('No real money moves. Pay with the card number 4242 4242 4242 4242, any later date and any three digits.')}</p>
-    : <p className="pfb-callout">{t('Payments are real: people are charged as soon as they pay.')}</p>
+  return (
+    <>
+      {connection.warning && <p className="pfb-callout pfb-callout--bad">{t.message(connection.warning)}</p>}
+      {connection.test
+        ? <p className="pfb-callout"><strong>{t('Test mode')}</strong> {t('No real money moves. Pay with the card number 4242 4242 4242 4242, any later date and any three digits.')}</p>
+        : <p className="pfb-callout">{t('Payments are real: people are charged as soon as they pay.')}</p>}
+    </>
+  )
 }

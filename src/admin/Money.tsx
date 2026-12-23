@@ -7,6 +7,7 @@ import type { Request } from './request.js'
 export interface Paying {
   payment?: PaymentState | null; paymentAmount?: number | null; paymentCurrency?: string | null; paymentRefunded?: number | null; paymentTest?: boolean | null
   paymentReference?: string | null; paymentLink?: string | null; paidAt?: string | null
+  paymentProblem?: { kind: 'twice' | 'deleted'; reference?: string; link?: string; amount?: number } | null
 }
 type WithPlace = Paying & { booking?: 'confirmed' | 'waiting' | 'canceled' | null }
 
@@ -16,15 +17,22 @@ export const PAYMENTS: Record<PaymentState, string> = {
 }
 export const NO_PLACE = mark('Paid, but no place')
 /** Someone has to do something about these: give them a place, or the money back. */
-export const lacksPlace = ({ payment, booking }: WithPlace) => isPaid(payment) && booking === 'canceled'
-export const sayPayment = (response: WithPlace, t: Translate) => (response.payment ? t(lacksPlace(response) ? NO_PLACE : PAYMENTS[response.payment]) : '')
+const lacksPlace = ({ payment, booking }: WithPlace) => isPaid(payment) && booking === 'canceled'
+const TROUBLE = { twice: mark('Paid twice'), deleted: mark('Paid, but deleted') }
+const troubleOf = ({ payment, paymentProblem }: Paying) => (isPaid(payment) && paymentProblem ? paymentProblem.kind : undefined)
+/** What someone has to look into, or how it stands. */
+function PaymentWords({ response }: { response: WithPlace }) {
+  const t = useT()
+  const trouble = troubleOf(response)
+  return <span className={trouble || lacksPlace(response) ? 'pfb-bad' : undefined}>{t(trouble ? TROUBLE[trouble] : lacksPlace(response) ? NO_PLACE : PAYMENTS[response.payment!])}</span>
+}
 const money = (amount: number | null | undefined, { paymentCurrency }: Paying, t: Translate) => formatMoney(amount ?? 0, paymentCurrency ?? '', t.locale)
 
 /** In the list: the amount, and how it stands. */
 export function PaymentCell({ response }: { response: WithPlace }) {
   const t = useT()
   if (!response.payment) return ''
-  return <><span className={lacksPlace(response) ? 'pfb-bad' : undefined}>{sayPayment(response, t)}</span> · {money(response.paymentAmount, response, t)}{response.paymentTest && <> <span className="pfb-testing">{t('Test')}</span></>}</>
+  return <><PaymentWords response={response} /> · {money(response.paymentAmount, response, t)}{response.paymentTest && <> <span className="pfb-testing">{t('Test')}</span></>}</>
 }
 
 /** Where a filter looks. */
@@ -38,8 +46,11 @@ export function paymentWhere(where: URLSearchParams, payment: string): void {
 /** What there is to know and to do about it, in words. */
 function advise(response: WithPlace, t: Translate): string {
   const { payment, booking } = response
+  const trouble = troubleOf(response)
+  if (trouble === 'deleted') return t('This payment came in after the response had been deleted, so its answers are gone. Open it in Stripe to see who paid, and refund it there if they should have their money back.')
+  if (trouble === 'twice') return t('They paid for this a second time. Refund one of the two payments in Stripe.')
   if (lacksPlace(response)) return t('They paid, but have no place: it was canceled, or their payment came in too late. Give them a place, or refund them in Stripe.')
-  if (payment === 'unpaid') return booking === 'waiting' ? t('They pay once you give them a place.') : booking === 'canceled' ? t('They didn’t pay, and their place is free for others. Nothing was charged.') : t('They haven’t finished paying. Nothing was charged.')
+  if (payment === 'unpaid') return booking === 'waiting' ? t('They pay once you give them a place.') : booking === 'canceled' ? t('We haven’t heard of a payment, and their place is free for others. Check with Stripe if they say that they paid.') : t('We haven’t heard of a payment yet. Check with Stripe if they say that they paid.')
   if (payment === 'processing') return t('Their bank is still working on it. That can take a few days, and Stripe tells us how it ends.')
   if (payment === 'failed') return t('The payment didn’t go through, and nothing was charged. They can try again.')
   if (payment === 'disputed') return t('They asked their bank for the money back. Answer in Stripe, before the deadline it names.')
@@ -72,11 +83,12 @@ export function PaymentDetails({ response, request, path, onChanged }: { respons
     return { text: t('The link is copied.') }
   })
   const advice = advise(response, t)
+  const second = troubleOf(response) === 'twice' ? response.paymentProblem?.link : undefined
   return (
     <div className="pfb-money" role="group" aria-label={t('Payment')}>
       <div className="pfb-money__top">
         <strong>{money(response.paymentAmount, response, t)}</strong>
-        <span className={lacksPlace(response) ? 'pfb-bad' : undefined}>{sayPayment(response, t)}</span>
+        <PaymentWords response={response} />
         {paymentTest && <span className="pfb-testing">{t('Test payment')}</span>}
       </div>
       {paymentRefunded ? <p>{t('{amount} given back.', { amount: money(paymentRefunded, response, t) })}</p> : null}
@@ -84,6 +96,7 @@ export function PaymentDetails({ response, request, path, onChanged }: { respons
       {advice && <p>{advice}</p>}
       <div className="pfb-money__links">
         {paymentLink && <a href={paymentLink} target="_blank" rel="noopener noreferrer">{t('Open in Stripe')}</a>}
+        {second && <a href={second} target="_blank" rel="noopener noreferrer">{t('Open the second payment in Stripe')}</a>}
         {(payment === 'unpaid' || payment === 'failed') && booking !== 'waiting' && <button type="button" className="pfb-link" disabled={busy} onClick={() => void copy()}>{t('Copy the link to pay')}</button>}
         {!(isOwed(payment) && booking === 'waiting') && <button type="button" className="pfb-link" disabled={busy} onClick={() => void check()}>{t('Check with Stripe now')}</button>}
       </div>

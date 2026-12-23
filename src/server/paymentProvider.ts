@@ -7,9 +7,10 @@ import type { FormInfo } from './options.js'
  */
 
 export interface PaymentOrder {
-  /** Ids of the response and its form, so that the service can say which one an event is about. */
+  /** Ids of the response and its form, and the mark of this site, so that the service can say which one an event is about. */
   response: string
   form: string
+  site: string
   /** Stays the same when the same page is asked for again. Two requests with one key make one page. */
   key: string
   /** Which page of this response it is, from 1. */
@@ -29,7 +30,7 @@ export interface PaymentOrder {
 }
 
 /** Which page of which response something at the payment service is about, by what it was made with. */
-export interface PaymentPage { response: string; session: string; number?: number }
+export interface PaymentPage { response: string; session: string; number?: number; form?: string; /** Several sites can share one account, such as a copy to try things on. */ site?: string }
 
 /** How a payment page and its payment stand right now. */
 export type PaymentLook =
@@ -49,8 +50,8 @@ export interface PaymentAccount {
   look(id: string): Promise<PaymentLook>
   /** Closes a page, if nobody has paid there yet, and says how it stands then. */
   close(id: string): Promise<PaymentLook>
-  /** Undefined when the signature is wrong, `other` when it is about something else, `thin` when the endpoint was set up with a format that can't be read. */
-  read(body: Buffer, headers: Headers): Promise<PaymentPage | { /** The payment, when the event names nothing else. */ reference: string } | 'other' | 'thin' | undefined>
+  /** `unsigned` when the signature is wrong, with what it claims to be about. `other` when it is about something else, `thin` when the endpoint was set up with a format that can't be read. */
+  read(body: Buffer, headers: Headers): Promise<PaymentPage | { /** The payment, when the event names nothing else. */ reference: string } | 'other' | 'thin' | { unsigned: PaymentPage | undefined }>
   /** Which page a payment was made on. */
   pageOf(reference: string): Promise<PaymentPage | undefined>
 }

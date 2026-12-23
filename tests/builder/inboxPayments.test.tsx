@@ -87,9 +87,23 @@ describe('payments in the inbox', () => {
     expect(money().getByText('€10.00 given back.')).toBeTruthy()
   })
 
+  it('says what to do about money nobody expected', async () => {
+    const other = stripe.replace('pi_1', 'pi_2')
+    Object.assign(docs[1], { paymentProblem: { kind: 'twice', link: other, reference: 'pi_2' } })
+    Object.assign(docs[2], { paymentProblem: { kind: 'deleted' }, answers: {} })
+    // Once the money is back, there is nothing left to do.
+    Object.assign(docs[3], { payment: 'refunded', paymentProblem: { kind: 'deleted' } })
+    await open('Grace')
+    expect(screen.getAllByRole('row').slice(2, 5).map((row) => within(row).getAllByRole('cell')[4]!.textContent)).toEqual(['Paid twice · €25.00 Test', 'Paid, but deleted · €25.00 Test', 'Refunded · €25.00 Test'])
+    expect(money().getByText('They paid for this a second time. Refund one of the two payments in Stripe.')).toBeTruthy()
+    expect(money().getAllByRole('link').map((link) => link.getAttribute('href'))).toEqual([stripe, other])
+    await user.click(screen.getByRole('cell', { name: /Paid, but deleted/ }))
+    expect(money().getByText(/^This payment came in after the response had been deleted/)).toBeTruthy()
+  })
+
   it('passes on where to pay, and can ask Stripe again', async () => {
     await open('Ada')
-    expect(money().getByText('They haven’t finished paying. Nothing was charged.')).toBeTruthy()
+    expect(money().getByText('We haven’t heard of a payment yet. Check with Stripe if they say that they paid.')).toBeTruthy()
     await user.click(money().getByRole('button', { name: 'Copy the link to pay' }))
     expect(await money().findByText('The link is copied.')).toBeTruthy()
     expect(await navigator.clipboard.readText()).toBe('http://x/form/3?pf-payment=t')

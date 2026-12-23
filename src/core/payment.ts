@@ -106,6 +106,20 @@ const linkable = (payment: Pick<Payment, 'amountFrom' | 'times'>, asked: Asked, 
 /** The hidden questions that anyone could change the price with. */
 export const hiddenBehindPrice = ({ payment, pages }: Pick<FormDefinition, 'payment' | 'pages'>, types: QuestionTypes = defaultQuestionTypes): Question[] => (payment ? linkable(payment, askedIn(pages), types) : [])
 
+/**
+ * Number questions that count toward the price while nobody has said what they take. Then 0.02 people would pay for
+ * 0.02 people, and 0 nothing. What an amount is rounded to is up to its currency, so there only the lowest matters.
+ */
+const loose = (payment: Pick<Payment, 'amountFrom' | 'times'>, asked: Asked) => [...behindPrice(payment, asked).values()].flatMap((question): { question: Question; needs: 'min' | 'integer' }[] => {
+  const { id, type, settings: { min, integer } = {} } = question
+  if (type !== 'number') return []
+  if (typeof min !== 'number' || min < 0) return [{ question, needs: 'min' }]
+  return typeof integer === 'boolean' || id === payment.amountFrom ? [] : [{ question, needs: 'integer' }]
+})
+/** The questions that keep a form from taking any responses, because someone could choose their own price with them. */
+export const openBehindPrice = (form: Pick<FormDefinition, 'payment' | 'pages'>, types: QuestionTypes = defaultQuestionTypes): Question[] =>
+  (form.payment ? [...hiddenBehindPrice(form, types), ...loose(form.payment, askedIn(form.pages)).map(({ question }) => question)] : [])
+
 export interface Due { amount: number; currency: string }
 /** What these answers cost, why that can't be paid, or undefined when there is nothing to pay. Expects checked answers. */
 export function paymentDue({ payment }: Pick<FormDefinition, 'payment'>, answers: Answers): Due | { question?: string; error: AnswerError } | undefined {
@@ -139,9 +153,10 @@ export function priceBasis({ payment, pages }: Pick<FormDefinition, 'payment' | 
 
 interface Source { type: QuestionType; settings: Record<string, unknown>; restricted: boolean; question: Question; page?: Rule }
 /** Everything that keeps a payment from working, with the place it belongs to. `checkText` says what is wrong with a text. */
-export function paymentProblems(input: unknown, questions: ReadonlyMap<string, Source>, types: QuestionTypes, checkText: (value: unknown) => string | undefined): [key: string, message: string][] {
+export function paymentProblems(input: unknown, questions: ReadonlyMap<string, Source>, types: QuestionTypes, checkText: (value: unknown) => string | undefined): [key: string, message: string, /** Of the question to change, if it isn't something about the payment itself. */ question?: string][] {
   if (!isRecord(input)) return [['', 'The payment is not valid.']]
-  const problems: [string, string][] = []
+  const problems: [string, string, string?][] = []
+  const nameOf = ({ id, label }: Question) => (typeof label === 'string' || isRecord(label) ? String(resolveText(label, 'en')) : '').trim() || id
   const { amount, times, amountFrom, currency, description, email, donation, holdMinutes } = input
   for (const key of Object.keys(input)) if (!['amount', 'times', 'amountFrom', 'currency', 'description', 'email', 'donation', 'holdMinutes'].includes(key)) problems.push([key, `Unknown property "${key}".`])
   const known = typeof currency === 'string' ? own(CURRENCIES, currency) : undefined
@@ -152,9 +167,8 @@ export function paymentProblems(input: unknown, questions: ReadonlyMap<string, S
     if (!source || source.type.kind !== 'number' || source.type.name === 'rating') return void problems.push([key, gone])
     if (source.restricted) problems.push([key, 'The price can’t come from an answer that only some people may see, because everyone who sees responses sees what was paid.'])
     const open = linkable({ amountFrom: id as string }, questions, types)
-    for (const { id: hidden, label } of open) {
-      const question = (typeof label === 'string' || isRecord(label) ? String(resolveText(label, 'en')) : '').trim() || hidden
-      problems.push([key, `The price depends on the hidden question “${question}”, which anyone can fill in with a link. Show that question to visitors, or take it out of the price and out of the rules it depends on.`])
+    for (const hidden of open) {
+      problems.push([key, `The price depends on the hidden question “${nameOf(hidden)}”, which anyone can fill in with a link. Show that question to visitors, or take it out of the price and out of the rules it depends on.`])
     }
     if (source.question.hidden && !open.length) problems.push([key, 'The price can’t come from a hidden question, because visitors have to see what they pay.'])
     return source
@@ -162,6 +176,9 @@ export function paymentProblems(input: unknown, questions: ReadonlyMap<string, S
   if (amountFrom !== undefined) {
     if (amount !== undefined || times !== undefined) problems.push(['amountFrom', 'The payment is not valid.'])
     const source = from('amountFrom', amountFrom, 'The question that says how much to pay is gone. Choose another one.')
+    if (source) for (const { question, needs } of loose({ amountFrom: amountFrom as string }, questions)) problems.push(['amountFrom', needs === 'min'
+      ? `The question “${nameOf(question)}” counts toward the price, so it needs a lowest number of 0 or more.`
+      : `The question “${nameOf(question)}” counts toward the price. Choose whether it takes whole numbers only or decimals too.`, question.id])
     if (source?.type.name === CALCULATION && source.settings.currency !== undefined && source.settings.currency !== currency) problems.push(['currency', 'The payment and the calculation it comes from need the same currency.'])
   } else if (amount === undefined) problems.push(['amount', 'Say how much people pay.'])
   else if (known) {

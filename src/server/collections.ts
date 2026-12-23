@@ -15,7 +15,7 @@ import { keepInReach, keepResponses, noteRestore, refuseShorter } from './moves.
 import { claim, lockCollection, release } from './locks.js'
 import { clearDeletion, finishDeletions, noteDeletion } from './deletions.js'
 import { inTransaction, isConflict, sayConflict } from './mongo.js'
-import { formPage, keepWhilePaying, paymentFields, readyFor, sayNotReady } from './payments.js'
+import { formPage, keepWhilePaying, paymentFields, readyFor, sayNotReady, stopInTrash } from './payments.js'
 import { deleteRegister, givePlacesBack, placesCollection } from './places.js'
 import { safeMessage } from './log.js'
 import { ACCEPTED, lookAgain } from './responses.js'
@@ -284,6 +284,7 @@ export function createCollections(context: FormsContext): CollectionConfig[] {
     endpoints: [...createResponseEndpoints(context), ...saveAgain(slugs.responses)],
     hooks: {
       beforeChange: [keepAssignee(context), keepStage(context)],
+      ...(options.payments && { afterChange: [stopInTrash(context)] }),
       beforeDelete: [...(options.payments ? [keepWhilePaying(context)] : []), remember(context, slugs.deliveries, 'response'), ...(options.uploads ? [remember(context, slugs.files, 'response')] : []), rememberForm(context)],
       afterDelete: [forget(context), async ({ id, req }) => {
         const form = formsOf(req).get(id)

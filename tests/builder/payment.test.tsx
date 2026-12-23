@@ -62,10 +62,29 @@ describe('a payment in the builder', () => {
     await saved(({ definition }) => expect(definition.payment).toMatchObject({ amountFrom: 'total', currency: 'EUR' }))
     // Visitors see the calculation in the currency they pay in.
     await choose('Currency', 'British Pound (GBP)')
-    await saved(({ definition }) => { expect(definition.payment!.currency).toBe('GBP'); expect(definition.pages[0]!.questions[2]!.settings!.currency).toBe('GBP'); expect(validateDefinition(definition)).toEqual([]) })
+    await saved(({ definition }) => { expect(definition.payment!.currency).toBe('GBP'); expect(definition.pages[0]!.questions[2]!.settings!.currency).toBe('GBP') })
+    // Nobody has said yet whether half a person can come.
+    await saved(({ definition }) => expect(validateDefinition(definition)).toMatchObject([{ id: 'people', message: 'The question “How many are you?” counts toward the price. Choose whether it takes whole numbers only or decimals too.' }]))
+    await user.click(button('Build'))
+    await user.click(screen.getByText('How many are you?', { selector: '.pfb-item__name' }))
+    const kinds = within(screen.getByRole('group', { name: 'Numbers it takes' }))
+    expect(kinds.queryByRole('button', { pressed: true })).toBeNull()
+    await user.click(kinds.getByRole('button', { name: 'Decimals too' }))
+    await saved(({ definition }) => { expect(definition.pages[0]!.questions[1]!.settings).toEqual({ min: 0, integer: false }); expect(validateDefinition(definition)).toEqual([]) })
+    await user.click(kinds.getByRole('button', { name: 'Whole numbers only' }))
+    await saved(({ definition }) => expect(definition.pages[0]!.questions[1]!.settings).toEqual({ min: 0, integer: true }))
+    await user.click(button('Settings'))
     await user.click(button('What they enter'))
     await user.click(box('This is a donation'))
     await saved(({ definition }) => { expect(definition.payment).toMatchObject({ amountFrom: 'people', donation: true }); expect(definition.payment).not.toHaveProperty('amount') })
+  })
+
+  it('says when Stripe’s messages can’t be accepted', async () => {
+    const warning = 'Stripe’s messages about payments reach this site, but it can’t accept them.'
+    open({ definition: { ...definition, payment: { currency: 'EUR', amount: 5, description: 'x' } } }, { connection: { ready: true, test: true, warning } })
+    await user.click(button('Settings'))
+    expect(await screen.findByText(warning)).toBeTruthy()
+    expect(screen.getByText(/No real money moves\. Pay with the card number 4242/)).toBeTruthy()
   })
 
   it('adds the question for the amount when there is none', async () => {

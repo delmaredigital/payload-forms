@@ -166,7 +166,7 @@ export function validateDefinition(input: unknown, types: QuestionTypes = defaul
 
   if (input.payment !== undefined) {
     // An issue somewhere else can make a question look as if it were gone.
-    for (const [key, message] of paymentProblems(input.payment, earlier, types, (value) => checkText(value, 250))) report(['payment', ...(key ? [key] : [])], message, 'payment')
+    for (const [key, message, question] of paymentProblems(input.payment, earlier, types, (value) => checkText(value, 250))) report(['payment', ...(key ? [key] : [])], message, question ?? 'payment')
   }
   const { places } = input
   if (places === undefined) return issues

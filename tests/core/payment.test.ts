@@ -3,7 +3,7 @@ import { createQuestionTypes, errorMessage, evaluateForm, formatMoney, hiddenBeh
 import { fromUnits, toUnits } from '../../src/core/payment.js'
 
 const people: Question = { id: 'people', type: 'number', label: 'People', settings: { min: 1, integer: true } }
-const gift: Question = { id: 'gift', type: 'number', label: 'Gift' }
+const gift: Question = { id: 'gift', type: 'number', label: 'Gift', settings: { min: 0, integer: false } }
 const email: Question = { id: 'email', type: 'email', label: 'Email' }
 const sum = (settings: object = { currency: 'EUR' }): Question => ({ id: 'sum', type: 'calculation', label: 'Total', settings: { parts: [{ question: 'people', each: 10 }], ...settings } })
 const form = (payment: object | undefined, questions: Question[] = [people, gift, email, sum()]): FormDefinition => ({ pages: [{ id: 'p', questions }], ...(payment && { payment: { currency: 'EUR', description: 'Course', ...payment } as Payment }) })
@@ -39,7 +39,7 @@ describe('what there is to pay', () => {
     const other: Question = { id: 'other', type: 'number', label: 'Other' }
     const inner: Question = { ...sum({ parts: [{ question: 'extra' }] }), id: 'inner' }
     const total = sum({ start: 100, parts: [{ question: 'inner', times: 'gift' }] })
-    const all = [extra, gift, other, inner, total]
+    const all = [extra, { ...gift, settings: {} }, other, inner, total]
     const seen = (answers: object, payment: object | null = { amountFrom: 'sum' }) => evaluateForm(form(payment ?? undefined, all), answers)
     // Directly, as a multiplier, through another calculation, and also when the question itself allows it.
     expect(seen({ extra: -5, gift: 1 }).errors).toEqual({ extra: { code: 'tooSmall', limit: 0 } })
@@ -94,6 +94,22 @@ describe('publishing a form with a payment', () => {
     expect(problems(payment, questions).join(' ')).toContain(message)
     expect(validateDefinition(form(payment, questions)).find((issue) => issue.message.includes(message))!.id).toBe('payment')
   })
+  it('needs to know what each number may be that a calculated price comes from, and says at which question', () => {
+    const lowest = 'The question “People” counts toward the price, so it needs a lowest number of 0 or more.'
+    const kind = 'The question “People” counts toward the price. Choose whether it takes whole numbers only or decimals too.'
+    const issues = (settings: object | undefined, payment: object = { amountFrom: 'sum' }, more: Question[] = [sum()]) => validateDefinition(form(payment, [{ ...people, settings } as Question, ...more])).map(({ id, message }) => [id, message])
+    for (const settings of [undefined, {}, { integer: true }, { min: -1, integer: true }, { max: 5 }]) expect(issues(settings), JSON.stringify(settings)).toEqual([['people', lowest]])
+    expect(issues({ min: 0 })).toEqual([['people', kind]])
+    for (const settings of [{ min: 0, integer: true }, { min: 0.5, integer: false }]) expect(issues(settings), JSON.stringify(settings)).toEqual([])
+    // As a multiplier, and through another calculation.
+    expect(issues({ min: 0 }, undefined, [gift, sum({ currency: 'EUR', parts: [{ question: 'gift', times: 'people' }] } as never)])).toEqual([['people', kind]])
+    expect(issues({}, undefined, [{ ...sum({}), id: 'inner' }, sum({ currency: 'EUR', parts: [{ question: 'inner' }] } as never)])).toEqual([['people', lowest]])
+    // An amount someone enters is rounded to the currency, so only the lowest counts.
+    expect(issues({ min: 1 }, { amountFrom: 'people' })).toEqual([])
+    expect(issues({}, { amountFrom: 'people' })).toEqual([['people', lowest]])
+    // It counts toward nothing here.
+    expect(issues(undefined, { amount: 25 })).toEqual([])
+  })
 })
 
 describe('a price that a link could change', () => {
@@ -136,7 +152,7 @@ describe('a price that a link could change', () => {
     expect(validateDefinition(form, types).map(({ message }) => message).join()).toContain('“Code”')
   })
   it('leaves negative numbers alone that only a rule looks at', () => {
-    const form = of({ amountFrom: 'sum' }, { questions: [gift, { ...bare, showWhen: when('gift', -5) }, total([{ question: 'people', each: 10 }])] })
+    const form = of({ amountFrom: 'sum' }, { questions: [{ ...gift, settings: {} }, { ...bare, showWhen: when('gift', -5) }, total([{ question: 'people', each: 10 }])] })
     expect(evaluateForm(form, { gift: -5, people: 2 })).toMatchObject({ errors: {}, answers: { sum: 20 } })
   })
   it('doesn’t trip over a form that isn’t one', () => {

@@ -32,7 +32,7 @@ const course = (payment: Partial<Payment> | undefined, places?: FormDefinition['
   pages: [{ id: 'p', questions: [
     { id: 'email', type: 'email', label: 'Email', required: true },
     { id: 'people', type: 'number', label: 'How many are you?', settings: { min: 1, integer: true } },
-    { id: 'gift', type: 'number', label: 'How much do you want to give?' },
+    { id: 'gift', type: 'number', label: 'How much do you want to give?', settings: { min: 0 } },
     { id: 'sum', type: 'calculation', label: 'Total', settings: { parts: [{ question: 'people', each: 12.5 }], ...(payment?.currency === undefined && { currency: 'EUR' }) } },
   ] }],
 })
@@ -137,7 +137,28 @@ describe('a price that a link could change', () => {
     const { id } = await site.createForm({ definition })
     await site.payload.db.updateMany({ collection: 'form-versions', where: { form: { equals: id } }, data: { definition: open } } as never)
     expect((await send(id, { people: 1, code: 'x' })).body).toEqual({ ok: false, error: 'unavailable' })
-    expect([await all(id), errors.join()]).toEqual([[], expect.stringContaining('depends on hidden questions')])
+    expect([await all(id), errors.join()]).toEqual([[], expect.stringContaining('could choose their own price')])
+  })
+})
+
+describe('a number that counts toward the price', () => {
+  const taking = (settings: object | undefined) => { const form = course({ amountFrom: 'sum' }); form.pages[0]!.questions[1]!.settings = settings as never; return form }
+  it('is taken only as the owner allows it', async () => {
+    const { id } = await site.createForm({ definition: taking({ min: 1, integer: true }) })
+    const before = created().length
+    for (const [people, code] of [[0.02, 'notWhole'], [0, 'tooSmall'], [-1, 'tooSmall']] as const) expect((await send(id, { people })).body, String(people)).toMatchObject({ ok: false, error: 'invalidAnswers', answers: { people: { code } } })
+    expect([await all(id), created().length]).toEqual([[], before])
+    // Half an hour is fine where the owner said so, and nothing is free unless they allow 0.
+    const hours = await site.createForm({ definition: taking({ min: 0, integer: false }) })
+    expect((await send(hours.id, { people: 0.5 })).body.payment.amount).toBe(6.25)
+    expect((await send(hours.id, { people: 0 })).body).toEqual({ ok: true })
+  })
+  it('can’t be left open when publishing, and a stored form that did takes nothing', async () => {
+    for (const settings of [undefined, { min: 0 }, { integer: true }]) await expect(site.createForm({ definition: taking(settings) })).rejects.toMatchObject({ data: { errors: [{ message: expect.stringContaining('The question “How many are you?” counts toward the price') }] } })
+    const { id } = await site.createForm({ definition: taking({ min: 1, integer: true }) })
+    await site.payload.db.updateMany({ collection: 'form-versions', where: { form: { equals: id } }, data: { definition: taking(undefined) } } as never)
+    expect((await send(id, { people: 0.05 })).body).toEqual({ ok: false, error: 'unavailable' })
+    expect(await all(id)).toEqual([])
   })
 })
 
@@ -280,6 +301,30 @@ describe('the webhook', () => {
     expect(errors.join()).not.toMatch(/Snapshot/)
     expect(await hook(thin(stripe.accountOf(KEY).webhookSecret))).toMatchObject({ status: 400, body: { ok: false } })
     expect(errors.at(-1)).toMatch(/“Thin”.*“Snapshot”/)
+  })
+
+  it('tells the team when messages from Stripe can’t be accepted, and asks Stripe soon', async () => {
+    const other = await paidSite()
+    const { id } = await other.createForm({ definition: course({ amount: 25 }) })
+    const about = async () => (await other.request('GET', `/forms/${id}/payments`, undefined, { as: other.tokens.editor })).body
+    const { payment } = (await send(id, {}, {}, other)).body
+    await stripe.pay(sessionIn(payment.url))
+    const event = stripe.events.at(-1)!
+    // Anyone can send something with a wrong signature. That says nothing about ours.
+    const made = (session: object) => hook(stripe.eventFor(stripe.accountOf(KEY), 'checkout.session.completed', session, { secret: 'whsec_wrong' }), other)
+    const session = JSON.parse(event.body).data.object
+    for (const forged of [{ ...session, id: 'cs_test_guess' }, { ...session, metadata: {} }]) expect((await made(forged)).status).toBe(400)
+    await runFormTasks(other.payload)
+    expect([await about(), (await one(id, other)).payment]).toEqual([{ ready: true, test: true }, 'unpaid'])
+    expect((await made(session)).status).toBe(400)
+    // It proves nothing, so nothing changes before Stripe has said so itself.
+    expect((await one(id, other)).payment).toBe('unpaid')
+    expect(await about()).toEqual({ ready: true, test: true, warning: expect.stringContaining('check the webhook secret') })
+    await runFormTasks(other.payload)
+    expect((await one(id, other)).payment).toBe('paid')
+    // Once one arrives as it should, there is nothing left to warn about.
+    expect((await hook(event, other)).status).toBe(200)
+    expect(await about()).toEqual({ ready: true, test: true })
   })
 
   it('believes what Stripe says now, not what an event says', async () => {
@@ -695,6 +740,144 @@ describe('the team', () => {
     expect((await remove(third)).status).toBe(200)
   })
 
+  it('can’t delete what someone could still pay for while the keys are missing', async () => {
+    let keys = true
+    const other = await paidSite({ payments: stripePayments({ apiURL: stripe.url, account: () => 'a', keys: () => (keys ? { secretKey: 'sk_test_gone', webhookSecret: 'whsec_sk_test_gone' } : undefined) }) })
+    const { id } = await other.createForm({ definition: course({ amount: 25 }) })
+    const remove = async () => other.request('DELETE', `/form-responses/${(await one(id, other)).id}`, undefined, editor(other))
+    const { url } = (await send(id, {}, {}, other)).body.payment
+    keys = false
+    const { status, body } = await remove()
+    expect([status, body.errors[0].message]).toEqual([409, expect.stringContaining('Ask your developer to check the Stripe keys, then delete it again.')])
+    expect(errors.join()).toMatch(/no working key for the payment account “a”/)
+    // The page of a test closes by itself.
+    vi.useFakeTimers({ toFake: ['Date'], now: Date.now() + 25 * 3_600_000 })
+    await other.payload.delete({ collection: 'form-responses', id: (await one(id, other)).id, overrideAccess: true } as never)
+    vi.useRealTimers()
+    // With the keys back, it works right away, and closes the page.
+    keys = true
+    const second = (await send(id, {}, {}, other)).body.payment
+    expect((await remove()).status).toBe(200)
+    expect(stripe.session(sessionIn(second.url)).status).toBe('expired')
+    expect(stripe.session(sessionIn(url)).status).toBe('open')
+  })
+
+  it('waits a month for the keys when the money is real', async () => {
+    let keys = true
+    const other = await paidSite({ payments: stripePayments({ apiURL: stripe.url, account: () => 'a', keys: () => (keys ? { secretKey: 'sk_test_real', webhookSecret: 'whsec_sk_test_real' } : undefined) }) })
+    const { id } = await other.createForm({ definition: course({ amount: 25 }) })
+    await send(id, {}, {}, other)
+    const doc = await one(id, other)
+    await other.payload.db.updateOne({ collection: 'form-responses', id: doc.id, data: { paymentTest: false } } as never)
+    keys = false
+    const remove = () => other.payload.delete({ collection: 'form-responses', id: doc.id, overrideAccess: true } as never).then(() => 'gone', (error: { status: number }) => error.status)
+    for (const [days, status] of [[0, 409], [20, 409], [32, 'gone']] as const) {
+      vi.useFakeTimers({ toFake: ['Date'], now: Date.now() + days * 86_400_000 })
+      expect(await remove(), `after ${days} days`).toBe(status)
+      vi.useRealTimers()
+    }
+  })
+
+  /** As if the response had been deleted some other way, for example by putting back an older copy of the database. */
+  const vanish = async (doc: { id: string }) => { await site.payload.db.deleteOne({ collection: 'form-responses', where: { id: { equals: doc.id } } } as never) }
+
+  it('sees money that came in for a response that is gone', async () => {
+    const { id } = await site.createForm({ definition: course({ amount: 25 }, { max: 3 }), followUps: [email('thanks')] })
+    const { url } = (await send(id)).body.payment
+    const doc = await one(id)
+    await vanish(doc)
+    await stripe.pay(sessionIn(url))
+    const event = stripe.events.at(-1)!
+    expect((await Promise.all([hook(event), hook(event)])).map(({ status }) => status)).toEqual([200, 200])
+    expect(errors.join()).toMatch(new RegExp(`€25\\.00 was paid for response ${doc.id} to form ${id}, which has been deleted\\. Refund .*https://dashboard\\.stripe\\.com/test/payments/pi_`))
+    const kept = await one(id)
+    expect(kept).toMatchObject({ id: doc.id, answers: {}, status: 'new', booking: 'canceled', payment: 'paid', paymentAmount: 25, paymentCurrency: 'EUR', paymentTest: true, paymentProblem: { kind: 'deleted' }, paymentReference: stripe.session(sessionIn(url)).payment_intent, paymentLink: expect.stringContaining('/test/payments/pi_') })
+    expect(subjects()).toEqual([])
+    // What happens in Stripe afterwards shows here too, and then it can go for good.
+    online()
+    await stripe.refund(sessionIn(url))
+    expect((await one(id)).payment).toBe('refunded')
+    expect((await site.request('DELETE', `/form-responses/${doc.id}`, undefined, editor())).status).toBe(200)
+    await hook(event)
+    expect(await all(id)).toEqual([])
+  })
+
+  it('doesn’t get back what they deleted themselves, or what another site or form lost', async () => {
+    const { id } = await site.createForm({ definition: course({ amount: 25 }) })
+    online()
+    const { url } = (await send(id)).body.payment
+    await stripe.pay(sessionIn(url))
+    const paid = stripe.events.at(-1)!
+    expect((await site.request('DELETE', `/form-responses/${(await one(id)).id}`, undefined, editor())).status).toBe(200)
+    expect((await hook(paid)).status).toBe(200)
+    expect(await all(id)).toEqual([])
+    // Also long after, while Stripe can still send it again.
+    vi.useFakeTimers({ toFake: ['Date'], now: Date.now() + 25 * 86_400_000 })
+    await runFormTasks(site.payload)
+    vi.useRealTimers()
+    expect((await hook(paid)).status).toBe(200)
+    expect(await all(id)).toEqual([])
+    // A copy of the site has the same form and hears of the same events.
+    const next = (await send(id)).body.payment
+    await vanish(await one(id))
+    stripe.listen(undefined)
+    await stripe.pay(sessionIn(next.url))
+    const session = stripe.session(sessionIn(next.url))
+    const real = session.metadata
+    session.metadata = { ...real, payload_forms_site: 'another' }
+    expect((await hook(stripe.eventFor(stripe.accountOf(KEY), 'checkout.session.completed', session))).status).toBe(200)
+    expect(await all(id)).toEqual([])
+    // Without the form there is nowhere to show it, so the log has to do.
+    errors.length = 0
+    session.metadata = { ...real, payload_forms_form: '999999' }
+    expect((await hook(stripe.eventFor(stripe.accountOf(KEY), 'checkout.session.completed', session))).status).toBe(200)
+    expect(errors.join()).toMatch(/to form 999999, which has been deleted\. Refund/)
+  })
+
+  it('sees that someone paid twice, until one of the two is refunded', async () => {
+    const { id } = await site.createForm({ definition: course({ amount: 25 }) })
+    online()
+    const { url, token } = (await send(id)).body.payment
+    const first = sessionIn(url)
+    const doc = await one(id)
+    // Someone put back an older copy of the response, and it got another page.
+    await site.payload.db.updateOne({ collection: 'form-responses', id: doc.id, data: { paymentAttempt: { ...doc.paymentAttempt, number: 1, session: undefined, over: true } } } as never)
+    const second = sessionIn((await ask(id, token, { pay: true })).payment.url)
+    expect(second).not.toBe(first)
+    await stripe.pay(second)
+    await stripe.pay(first)
+    const intent = (session: string) => stripe.session(session).payment_intent
+    expect(await one(id)).toMatchObject({ payment: 'paid', paymentReference: intent(second), paymentProblem: { kind: 'twice', reference: intent(first), link: expect.stringContaining(intent(first)!), amount: 25, currency: 'EUR' } })
+    expect(errors.join()).toMatch(/was paid twice\. Refund one of the two payments in Stripe/)
+    // They refund the one that is shown, so from now on the other one counts.
+    await stripe.refund(second)
+    const now = await one(id)
+    expect(now).toMatchObject({ payment: 'paid', paymentReference: intent(first) })
+    expect(now.paymentProblem ?? null).toBeNull()
+    await stripe.refund(first)
+    expect((await one(id)).payment).toBe('refunded')
+  })
+
+  it('stops a payment by putting the response in the trash', async () => {
+    const other = await paidSite({ overrides: { responses: (responses) => ({ ...responses, trash: true }) } })
+    const { id } = await other.createForm({ definition: course({ amount: 25 }, { max: 1 }) })
+    const { url, token } = (await send(id, {}, {}, other)).body.payment
+    expect((await send(id, {}, {}, other)).body).toMatchObject({ ok: false })
+    const trash = async (deletedAt: string | null) => other.request('PATCH', `/form-responses/${(await one(id, other)).id}?trash=true`, { deletedAt }, editor(other))
+    const stored = async () => (await other.payload.find({ collection: 'form-responses', where: { form: { equals: id } }, trash: true, showHiddenFields: true, overrideAccess: true } as never)).docs[0] as any
+    expect((await trash(new Date().toISOString())).status).toBe(200)
+    expect((await ask(id, token, { pay: true }, other)).payment).toMatchObject({ state: 'unpaid', closed: true })
+    await runFormTasks(other.payload)
+    expect(stripe.session(sessionIn(url)).status).toBe('expired')
+    expect(await stored()).toMatchObject({ payment: 'unpaid', booking: 'canceled' })
+    // Out of the trash again, they can pay for it.
+    expect((await other.request('PATCH', `/form-responses/${(await stored()).id}?trash=true`, { deletedAt: null }, editor(other))).status).toBe(200)
+    const again = (await ask(id, token, { pay: true }, other)).payment
+    expect(again).toMatchObject({ state: 'unpaid', url: expect.any(String), heldUntil: expect.any(String) })
+    expect(again.url).not.toBe(url)
+    expect(errors).toEqual([])
+  })
+
   it('can ask Stripe again and pass on where to pay', async () => {
     const { id } = await site.createForm({ definition: course({ amount: 25 }) })
     const { payment } = (await send(id)).body
@@ -716,7 +899,7 @@ describe('the team', () => {
     await site.request('PATCH', `/form-responses/${response}`, { payment: 'paid', paymentAmount: 1, status: 'done' }, editor())
     expect(await one(id)).toMatchObject({ payment: 'unpaid', paymentAmount: 25, status: 'done' })
     const { body } = await site.request('GET', `/form-responses/${response}`, undefined, editor())
-    expect(Object.keys(body).filter((name) => /^pay|^paid/.test(name)).sort()).toEqual(['paidAt', 'payment', 'paymentAmount', 'paymentCurrency', 'paymentLink', 'paymentReference', 'paymentRefunded', 'paymentTest'].filter((name) => name in body).sort())
+    expect(Object.keys(body).filter((name) => /^pay|^paid/.test(name)).sort()).toEqual(['paidAt', 'payment', 'paymentAmount', 'paymentCurrency', 'paymentLink', 'paymentProblem', 'paymentReference', 'paymentRefunded', 'paymentTest'].filter((name) => name in body).sort())
     expect(body).not.toHaveProperty('paymentAttempt')
     expect(body).not.toHaveProperty('paymentAccount')
   })
