@@ -1,5 +1,6 @@
 import type { ComponentType, ReactNode } from 'react'
 import type { TypeOptions } from '../builder/editor.js'
+import type { Translations } from '../builder/translate.js'
 import type { Answers, ExtensionCheck, FormDefinition, Question } from '../core/index.js'
 import type { VisitorExtension } from '../react/extensions.js'
 import type { Request } from '../admin/request.js'
@@ -58,6 +59,12 @@ export interface AdminExtension<Settings = any, Value = any> {
   name: string
   /** What editors see, such as the heading above its settings. */
   label: string
+  /**
+   * Its texts in other languages, by the English ones: `{ de: { 'Their name': 'Name' } }`.
+   * For its panels, with `useT`, and for its label, the names it gives to
+   * things and the messages of its `check`. They change nothing else.
+   */
+  translations?: Translations
   /** What visitors get, so the builder can show and test it. */
   visitor?: Omit<VisitorExtension, 'name'>
   /** Names, starting settings and settings panels for its question types, by their short names. */
