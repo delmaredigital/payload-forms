@@ -1,6 +1,6 @@
 import { beforeAll, describe, expect, it } from 'vitest'
 import type { FormDefinition } from '../../src/index.js'
-import { createSite, type Site } from './fixture.js'
+import { createSite, orAgain, type Site } from './fixture.js'
 
 /*
  * Payload writes back the whole document that it read when someone began to
@@ -18,7 +18,7 @@ beforeAll(async () => {
 const definition = (max = 5): FormDefinition => ({ places: { max, waitingList: true }, pages: [{ id: 'p', questions: [{ id: 'email', type: 'email', label: 'Email', required: true }] }] })
 const all = async (collection: string, where: object = {}) => (await site.payload.find({ collection, where, pagination: false, sort: 'createdAt', showHiddenFields: true, overrideAccess: true } as never)).docs as any[]
 const editor = () => ({ as: site.tokens.editor })
-const patch = async (id: string, data: object) => { expect((await site.request('PATCH', `/form-responses/${id}`, data, editor())).status).toBe(200) }
+const patch = async (id: string, data: object) => { expect((await orAgain(() => site.request('PATCH', `/form-responses/${id}`, data, editor()), ({ status }) => status === 200)).status).toBe(200) }
 const sent = async (form: unknown, count = 1) => {
   for (let i = 0; i < count; i++) expect((await site.submit(form, { answers: { email: `a${i}@example.com` } })).body.ok).toBe(true)
   return all('form-responses', { form: { equals: form } })
@@ -67,7 +67,7 @@ describe('a follow-up', () => {
     await sent(id)
     const [delivery] = await all('form-deliveries', { form: { equals: id } })
     const direct = (collection: string, own: { id: unknown }, data: object) => site.payload.db.updateOne({ collection, id: own.id, data } as never)
-    const update = (collection: string, own: { id: unknown }, data: object) => site.payload.update({ collection, id: own.id, data, overrideAccess: true } as never)
+    const update = (collection: string, own: { id: unknown }, data: object) => orAgain(() => site.payload.update({ collection, id: own.id, data, overrideAccess: true } as never))
     during = () => direct('form-deliveries', delivery, { status: 'failed', attempts: 4, tries: 9 })
     await update('form-deliveries', delivery, { followUp: delivery.followUp })
     expect((await all('form-deliveries', { form: { equals: id } }))[0]).toMatchObject({ status: 'failed', attempts: 4, tries: 9 })

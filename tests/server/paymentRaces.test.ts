@@ -1,7 +1,7 @@
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 import { runFormTasks, type FollowUp, type FormDefinition } from '../../src/index.js'
 import { stripePayments } from '../../src/stripe/index.js'
-import { createSite, type Site } from './fixture.js'
+import { createSite, orAgain, type Site } from './fixture.js'
 import { fakeStripe, type FakeEvent, type FakeStripe } from './fakeStripe.js'
 
 /*
@@ -64,11 +64,12 @@ const pagesOf = (id: string) => stripe.sessions().filter(({ metadata }) => metad
 const as = () => ({ as: site.tokens.editor })
 const later = (minutes: number) => vi.useFakeTimers({ toFake: ['Date'], now: Date.now() + minutes * 60_000 })
 
+const ok = ({ status }: { status: number }) => status === 200
 /** Every way in which a team, or the site's own code, changes a response. */
 const edits: Record<string, (id: string, data: object) => Promise<unknown>> = {
-  'the API': async (id, data) => { const { status } = await site.request('PATCH', `/form-responses/${id}`, data, as()); expect(status).toBe(200) },
-  'the API, many at once': async (id, data) => { const { status } = await site.request('PATCH', `/form-responses?where[id][equals]=${id}`, data, as()); expect(status).toBe(200) },
-  'the Local API': (id, data) => site.payload.update({ collection: 'form-responses', id, data, overrideAccess: true } as never),
+  'the API': async (id, data) => { const { status } = await orAgain(() => site.request('PATCH', `/form-responses/${id}`, data, as()), ok); expect(status).toBe(200) },
+  'the API, many at once': async (id, data) => { const { status } = await orAgain(() => site.request('PATCH', `/form-responses?where[id][equals]=${id}`, data, as()), ok); expect(status).toBe(200) },
+  'the Local API': (id, data) => orAgain(() => site.payload.update({ collection: 'form-responses', id, data, overrideAccess: true } as never)),
 }
 
 beforeAll(async () => { stripe = await fakeStripe(); site = await paidSite() })
@@ -279,6 +280,7 @@ describe('a response that is deleted', () => {
   it('can’t be paid for afterwards', async () => {
     const { id } = await site.createForm({ definition: course(5_000) })
     const wrong: string[] = []
+    const left: (() => Promise<{ status: number }>)[] = []
     let [overlaps, deleted] = [0, 0]
     const fast = slowly()
     online()
@@ -287,15 +289,20 @@ describe('a response that is deleted', () => {
         const first = await send(id)
         const response = responseOf(first.token)
         await stripe.expire(sessionIn(first.url))
-        const [reply, gone] = await Promise.all([ask(id, first.token, { pay: true }).catch(() => undefined), wait(Math.random() * 150).then(() => site.request('DELETE', `/form-responses/${response}`, undefined, as()))])
+        const remove = () => site.request('DELETE', `/form-responses/${response}`, undefined, as())
+        const [reply, gone] = await Promise.all([ask(id, first.token, { pay: true }).catch(() => undefined), wait(Math.random() * 150).then(remove)])
         overlaps++
+        if (gone.status !== 200) left.push(remove)
         const there = await get(response)
-        if (!there) deleted++
+        if (gone.status === 200) deleted++
         if (!there && reply?.url && stripe.session(sessionIn(reply.url)).status === 'open') wrong.push(`deleted, but payable (${gone.status})`)
         if (there && gone.status === 200) wrong.push('still there')
       })
     } finally { fast() }
-    console.info(`Deletions during Pay: ${overlaps}, went through: ${deleted}, wrong: ${wrong.length}`)
+    // On MongoDB with transactions, others who are getting a place in this form come first. Afterwards it works.
+    if (!process.env.MONGODB_URL) expect(left).toHaveLength(0)
+    for (const remove of left) expect((await orAgain(remove, ok)).status).toBe(200)
+    console.info(`Deletions during Pay: ${overlaps}, at the first try: ${deleted}, wrong: ${wrong.length}`)
     expect(wrong).toEqual([])
   }, TIME)
 })

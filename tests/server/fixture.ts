@@ -29,6 +29,21 @@ export const transactions = databaseName === 'postgres'
 /** Whether there are transactions where a test asks for them. */
 export const canHaveTransactions = !mongodb || mongodb === 'fake-replica' || mongodb.includes('replicaSet=')
 
+/**
+ * MongoDB with transactions refuses a write when someone else changed the document since Payload read it. Nothing
+ * is lost, but the person has to save again, and more than once while others keep changing it. Everywhere else,
+ * the first try has to work.
+ */
+export async function orAgain<Result>(work: () => Promise<Result>, worked: (result: Result) => boolean = () => true): Promise<Result> {
+  if (!process.env.MONGODB_URL || !canHaveTransactions) return work()
+  for (let tries = 0; tries < 8; tries++) {
+    const done = await work().then((result) => (worked(result) ? { result } : undefined), () => undefined)
+    if (done) return done.result
+    await new Promise((next) => setTimeout(next, 20 * tries))
+  }
+  return work()
+}
+
 async function mongoDatabase(url: string) {
   const { mongooseAdapter } = await import('@payloadcms/db-mongodb')
   if (url.startsWith('fake')) return mongooseAdapter({ url: 'mongodb://fake', afterCreateConnection: ({ connection }) => fakeMongo(connection as never, { transactions: url !== 'fake', strict: url === 'fake-strict' }) })

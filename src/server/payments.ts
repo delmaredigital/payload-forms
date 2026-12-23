@@ -14,6 +14,7 @@ import type { AccountProblem, PaymentAccount, PaymentLook, PaymentPage } from '.
 import { pause, type Booking } from './places.js'
 import { complete, dueNow, settleGrant, type StartedResponse } from './responses.js'
 import { newId } from './ids.js'
+import { inTransaction, isMongo } from './mongo.js'
 import { inTurn } from './turns.js'
 import { updateIf } from './updateIf.js'
 
@@ -585,6 +586,8 @@ export const keepWhilePaying = (context: FormsContext): CollectionBeforeDeleteHo
     if (await updateIf(payload, context.slugs.responses, { and: [{ id: { equals: id } }, { paymentRevision: { equals: paymentRevision ?? 0 } }] }, {
       paymentRevision: (paymentRevision ?? 0) + 1, ...(attempt && { paymentAttempt: { ...attempt, over: true, leaving: Date.now() } }),
     }, req)) return
+    // A transaction on MongoDB goes on seeing the response as it was. Only a new one can work.
+    if (isMongo(payload) && await inTransaction(req)) break
     await pause(tries)
   }
   throw refuse('Someone is paying for this response right now. Try again in a moment.')
