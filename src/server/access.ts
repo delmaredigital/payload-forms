@@ -5,9 +5,6 @@ import type { FormsContext } from './options.js'
 /** Sites often have customer logins too, so being signed in is not enough. */
 export const isAdminUser: Access = ({ req }) => Boolean(req.user) && req.user?.collection === req.payload.config.admin.user
 
-/** Puts a condition on something else than it was written for. Everything it says is kept, at any depth. */
-const rewrite = (where: Where, rename: (key: string) => string): Where => Object.fromEntries(Object.entries(where).map(([key, value]) =>
-  (/^(and|or)$/i.test(key) && Array.isArray(value) ? [key, value.map((part) => rewrite(part, rename))] : [rename(key), value]))) as Where
 /**
  * The same condition, where being a draft counts for nothing. Whoever may open
  * drafts may work on a form, but that says nothing about who gets what visitors
@@ -16,25 +13,17 @@ const rewrite = (where: Where, rename: (key: string) => string): Where => Object
 export const byOwner = (where: Where): Where => ({ and: Object.entries(where).map(([key, value]) =>
   (key === '_status' ? { id: { in: [] } } : { [key]: /^(and|or)$/i.test(key) && Array.isArray(value) ? value.map(byOwner) : value }) as Where) })
 
-const DIRECT = new Set(['equals', 'in', 'like', 'contains', 'greater_than', 'greater_than_equal', 'less_than', 'less_than_equal'])
-/** Whether a condition means the same through a relationship. */
-const isDirect = (where: Where): boolean => Object.entries(where).every(([key, value]) => (/^(and|or)$/i.test(key) && Array.isArray(value)
-  ? value.every(isDirect)
-  : isRecord(value) && Object.entries(value).every(([operator, one]) => DIRECT.has(operator) && (Array.isArray(one) ? one : [one]).every(isPlain))))
-/** What has no value also has none when the form itself is gone. */
-const isPlain = (one: unknown) => one !== undefined && one !== null && one !== 'null' && typeof one !== 'object'
 /**
  * Turns a condition on forms into one on what belongs to them. `link` is what
  * points to the form there. In Payload's own history of a form, that is
  * `parent`. So it asks the form and not what the form was back then: a form
  * that moved to another team takes its history along.
  *
- * Through a relationship, "not" means something else for a field with several
- * values: Payload is content when any one of them differs. So then the forms
- * are asked first.
+ * The forms are asked first, and not through the relationship. There, "not"
+ * means something else for a field with several values, and what has no form
+ * counts as a form without values.
  */
 export async function ofForm({ slugs }: FormsContext, req: PayloadRequest, where: Where, link = 'form'): Promise<Where> {
-  if (isDirect(where)) return rewrite(where, (key) => `${link}.${key}`)
   const { docs } = await req.payload.find({ collection: slugs.forms, where, select: {}, depth: 0, pagination: false, trash: true, overrideAccess: true, req })
   return { [link]: { in: docs.map((doc) => (doc as { id: number | string }).id) } }
 }

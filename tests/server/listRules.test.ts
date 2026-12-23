@@ -63,19 +63,25 @@ it('keeps files of restricted questions from those who may not see the answers, 
 
 it.each<[string, Where]>([
   ['in', { tag: { in: ['open', null as never] } }],
+  ['in as text', { tag: { in: 'open,null' } }],
+  ['a number that is none', { size: { equals: 'x' } }],
+  ['a day that is none', { day: { equals: '' } }],
   ['equals', { tag: { equals: null } }],
   ['exists', { tag: { exists: false } }],
 ])('shows nothing whose form is gone to those who may see forms without a value: %s', async (_, where) => {
   const site = await createSite({
     submissions: { rateLimit: false }, access: { manage: () => where },
-    overrides: { forms: (forms) => ({ ...forms, fields: [...forms.fields, { name: 'tag', type: 'text' }] }) },
+    overrides: { forms: (forms) => ({ ...forms, fields: [...forms.fields, { name: 'tag', type: 'text' }, { name: 'size', type: 'number' }, { name: 'day', type: 'date' }] }) },
   })
   const { id: form } = await site.createForm()
   // The database keeps a form that has responses, but the log of follow-ups can outlive one.
   const entry = async (data: object) => (await site.payload.create({ collection: 'form-deliveries', data: { followUp: {}, status: 'sent', attempts: 1, tries: 1, ...data } as never, overrideAccess: true })).id
   const kept = await entry({ form })
-  await entry({})
+  const orphan = await entry({})
   const { status, body } = await site.request('GET', '/form-deliveries?limit=50&depth=0', undefined, { as: site.tokens.editor })
   expect(status).toBe(200)
-  expect(body.docs.map(({ id }: any) => id)).toEqual([kept])
+  expect(body.docs.map(({ id }: any) => id)).not.toContain(orphan)
+  // The same rule shows the form itself or not, and its entry with it.
+  const forms = (await site.request('GET', '/forms?depth=0', undefined, { as: site.tokens.editor })).body.docs
+  expect(body.docs.map(({ id }: any) => id)).toEqual(forms.length ? [kept] : [])
 }, 60_000)
