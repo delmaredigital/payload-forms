@@ -1,9 +1,9 @@
-import { APIError, type Access, type CollectionAfterDeleteHook, type CollectionBeforeDeleteHook, type CollectionConfig, type CollectionSlug, type PayloadRequest } from 'payload'
+import { APIError, type Access, type CollectionAfterDeleteHook, type CollectionBeforeDeleteHook, type CollectionConfig, type CollectionSlug, type Payload, type PayloadRequest } from 'payload'
 import { checkExtensions, outdated, validateDefinition, validateFollowUps, VERSIONS, type FormDefinition } from '../core/index.js'
 import { isRecord, stableStringify } from '../core/util.js'
 import { encryptionHooks } from './encrypt.js'
 import { idField } from './ids.js'
-import { isAdminUser, likeForm, readHistory } from './access.js'
+import { addedFields, formMatches, isAdminUser, likeForm, readHistory } from './access.js'
 import { createEndpoints, createResponseEndpoints } from './endpoints.js'
 import { planAutomatic } from './extensions.js'
 import { fileCollection } from './files.js'
@@ -131,8 +131,10 @@ export function createCollections(context: FormsContext): CollectionConfig[] {
         async ({ doc, operation, overrideAccess, req }) => {
           // Payload can't check a query before something exists. Nobody may make a form for a team that isn't theirs, or
           // one in the builder that is gone right away because it belongs to none.
-          if (operation === 'create' && req.user && !overrideAccess && (req.query?.start === 'true' || typeof await manage({ req }) === 'object')) {
-            const mine = await req.payload.findByID({ collection: slugs.forms, id: doc.id, draft: true, depth: 0, disableErrors: true, req, overrideAccess: false })
+          if (operation === 'create' && req.user && !overrideAccess) {
+            const allowed = await manage({ req })
+            const mine = (typeof allowed !== 'object' || await formMatches(context, req, doc.id, allowed))
+              && (req.query?.start !== 'true' || await req.payload.findByID({ collection: slugs.forms, id: doc.id, draft: true, depth: 0, disableErrors: true, req, overrideAccess: false }))
             if (!mine) {
               // For databases without transactions. The user made it a moment ago.
               await req.payload.delete({ collection: slugs.forms, id: doc.id, depth: 0, req, overrideAccess: true })
@@ -271,11 +273,6 @@ export function createCollections(context: FormsContext): CollectionConfig[] {
   return (Object.entries(all) as [keyof typeof slugs, CollectionConfig][]).map(([name, collection]) => options.overrides?.[name]?.(collection) ?? collection)
 }
 
-const PAYLOADS = new Set(['id', 'createdAt', 'updatedAt', 'deletedAt', 'createdBy', 'updatedBy', '_status'])
-/** The fields a site or another plugin added to a collection. `own` are the plugin's. */
-export const addedFields = ({ fields }: Pick<CollectionConfig, 'fields'>, own: ReadonlySet<string> = new Set()): string[] =>
-  fields.flatMap((field) => ('name' in field && field.type !== 'ui' && !own.has(field.name) && !PAYLOADS.has(field.name) ? [field.name] : []))
-
 /**
  * Keeps a permanent copy of what was published, unless nothing changed. It runs
  * after the form itself is saved, in the same transaction where the database
@@ -339,7 +336,10 @@ const forget: CollectionAfterDeleteHook = async ({ id, req, collection }) => {
   const parts = partsOf(req)
   const owner = `${collection.slug}:${id}`
   for (const [part, ids] of parts.get(owner) ?? []) {
-    if (ids.length) await req.payload.delete({ collection: part, where: { id: { in: ids } }, depth: 0, req, overrideAccess: true })
+    if (!ids.length) continue
+    const { errors } = await req.payload.delete({ collection: part, where: { id: { in: ids } }, depth: 0, req, overrideAccess: true })
+    // Payload only lists them. With transactions this brings everything back. Without, `deleteLeftovers` finishes it.
+    if (errors.length) throw new APIError(`Not everything that belongs to this could be deleted: ${errors.map(({ message }) => message).join(' ')}`, 500, null, true)
   }
   parts.delete(owner)
 }
@@ -363,4 +363,11 @@ async function thinVersions(slug: string, req: PayloadRequest, id: number | stri
   if (!previous?.version.autosaved || previous.version._status !== 'draft') return
   if (!before || Date.parse(newest!.createdAt) - Date.parse(before.createdAt) >= CHECKPOINT) return
   await req.payload.db.deleteVersions({ collection: slug as never, where: { id: { equals: previous.id } }, req })
+}
+
+/** Finishes deletions that stopped halfway. The database has emptied the relationship by then. Files are tidied up with the abandoned ones. */
+export async function deleteLeftovers({ slugs }: FormsContext, payload: Payload): Promise<void> {
+  for (const [collection, field] of [[slugs.deliveries, 'response'], [slugs.versions, 'form']] as const) {
+    await payload.delete({ collection, where: { [field]: { exists: false } }, depth: 0, overrideAccess: true })
+  }
 }

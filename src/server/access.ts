@@ -1,4 +1,5 @@
-import type { Access, PayloadRequest, Where } from 'payload'
+import type { Access, CollectionConfig, PayloadRequest, Where } from 'payload'
+import { isRecord } from '../core/util.js'
 import type { FormsContext } from './options.js'
 
 /** Sites often have customer logins too, so being signed in is not enough. */
@@ -10,8 +11,12 @@ const rewrite = (where: Where, rename: (key: string) => string): Where => Object
 /** Turns a condition on forms into one on what belongs to them. */
 export const ofForm = (where: Where): Where => rewrite(where, (key) => `form.${key}`)
 
-/** Turns a condition on forms into one on Payload's own history of them. */
-const ofVersion = (where: Where): Where => rewrite(where, (key) => (key === 'id' ? 'parent' : `version.${key}`))
+/**
+ * Turns a condition on forms into one on Payload's own history of them. It asks
+ * the form and not what the form was back then: a form that moved to another
+ * team takes its history along.
+ */
+const ofVersion = (where: Where): Where => rewrite(where, (key) => `parent.${key}`)
 
 /**
  * What belongs to a form is open to those who may do the same with the form.
@@ -41,6 +46,21 @@ export async function formMatches({ slugs }: FormsContext, req: Pick<PayloadRequ
   return totalDocs > 0
 }
 
-/** The fields of a form that a condition looks at. */
+/** The fields of a form that a condition looks at, such as `tenant` or `place.city`. */
 export const fieldsIn = (where: Where): string[] => [...new Set(Object.entries(where).flatMap(([key, value]) =>
-  (/^(and|or)$/i.test(key) && Array.isArray(value) ? value.flatMap(fieldsIn) : [key.split('.')[0]!])))].filter((name) => name !== 'id')
+  (/^(and|or)$/i.test(key) && Array.isArray(value) ? value.flatMap(fieldsIn) : [key])))].filter((path) => path !== 'id')
+
+/** What is at a path, up to the first relationship: what comes after it isn't part of the form. */
+export function valueAt(doc: unknown, path: string): unknown {
+  let value = doc
+  for (const part of path.split('.')) {
+    if (!isRecord(value) || (value !== doc && ('id' in value || 'relationTo' in value))) break
+    value = value[part]
+  }
+  return value
+}
+
+const PAYLOADS = new Set(['id', 'createdAt', 'updatedAt', 'deletedAt', 'createdBy', 'updatedBy', '_status'])
+/** The fields a site or another plugin added to a collection. `own` are the plugin's. */
+export const addedFields = ({ fields }: Pick<CollectionConfig, 'fields'>, own: ReadonlySet<string> = new Set()): string[] =>
+  fields.flatMap((field) => ('name' in field && field.type !== 'ui' && !own.has(field.name) && !PAYLOADS.has(field.name) ? [field.name] : []))

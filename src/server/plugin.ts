@@ -1,6 +1,7 @@
 import type { Payload, Plugin, PayloadRequest, Where } from 'payload'
 import { createQuestionTypes } from '../core/index.js'
-import { addedFields, createCollections } from './collections.js'
+import { addedFields } from './access.js'
+import { createCollections, deleteLeftovers } from './collections.js'
 import { applyExtensions } from './extensions.js'
 import { deleteAbandonedFiles } from './files.js'
 import { deleteExpired, deliverDue } from './followUps.js'
@@ -60,6 +61,7 @@ export async function runFormTasks(payload: Payload, { limit = 50 }: { limit?: n
   const context = contextOf(payload)
   await settleStarted(context, payload)
   await deleteAbandonedFiles(context, payload)
+  await deleteLeftovers(context, payload)
   // Long after anyone could still be working on the same thing.
   await release(payload, context.slugs.locks, { olderThan: new Date(Date.now() - 86_400_000) })
   return { ...(await deliverDue(context, payload, limit)), deleted: await deleteExpired(context, payload) }

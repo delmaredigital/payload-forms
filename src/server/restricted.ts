@@ -1,7 +1,7 @@
 import { APIError, type Access, type CollectionBeforeChangeHook, type Field, type FieldHook, type PayloadRequest, type Where } from 'payload'
 import type { FormDefinition } from '../core/index.js'
 import { isRecord, stableStringify } from '../core/util.js'
-import { fieldsIn, formMatches, ofForm } from './access.js'
+import { addedFields, fieldsIn, formMatches, ofForm, valueAt } from './access.js'
 import { isEncrypted } from './encrypt.js'
 import { safeMessage } from './log.js'
 import type { FormsContext } from './options.js'
@@ -10,16 +10,18 @@ import type { FormsContext } from './options.js'
 export const restrictedIn = ({ pages }: FormDefinition): string[] => pages.flatMap(({ questions }) => questions).filter(({ restricted }) => restricted).map(({ id }) => id)
 
 /** On which forms this user may see them: all, none, or those that meet a condition. Without a rule nobody may, so taking the rule away never opens anything. */
-export function seesRestricted({ options }: FormsContext, req: PayloadRequest): Promise<boolean | Where> {
+export const seesRestricted = async (context: FormsContext, req: PayloadRequest): Promise<boolean | Where> => (await askRestricted(context, req)) ?? false
+/** The same, or nothing when the rule failed. */
+function askRestricted({ options }: FormsContext, req: PayloadRequest): Promise<boolean | Where | undefined> {
   const rule = options.access?.readRestricted
   if (!rule) return Promise.resolve(false)
   // Asked once per request, not once per response. The user is part of the key, because a request can be reused for someone else.
-  const known = (req.context.payloadFormsSees ??= new Map()) as Map<unknown, Promise<boolean | Where>>
+  const known = (req.context.payloadFormsSees ??= new Map()) as Map<unknown, Promise<boolean | Where | undefined>>
   const before = known.get(req.user)
   if (before) return before
   const answer = Promise.resolve().then(() => rule({ req })).then((may) => (isRecord(may) ? may as Where : may === true), (error: unknown) => {
     req.payload.logger.error({ msg: `[payload-forms] \`access.readRestricted\` failed, so nobody sees restricted answers: ${safeMessage(error)}` })
-    return false
+    return undefined
   })
   known.set(req.user, answer)
   return answer
@@ -71,14 +73,16 @@ const plain = (value: unknown): string => stableStringify(isRecord(value) && 'id
  */
 export const keepRestricted = (context: FormsContext): CollectionBeforeChangeHook => async ({ data, operation, originalDoc, overrideAccess, req }) => {
   if (operation !== 'update' || overrideAccess || !req.user || !context.options.access?.readRestricted) return data
-  const sees = await seesRestricted(context, req)
-  if (typeof sees !== 'object') return data
+  const sees = await askRestricted(context, req)
+  if (typeof sees === 'boolean') return data
   const id = originalDoc.id as number | string
   const { forms, responses } = context.slugs
   // Compared with the form itself and not with its latest draft, because the form decides.
   const form = await req.payload.findByID({ collection: forms, id, draft: false, depth: 0, disableErrors: true, showHiddenFields: true, req, overrideAccess: true }) as unknown as Record<string, unknown> | null
-  const changed = fieldsIn(sees).filter((name) => name in data && plain(data[name]) !== plain(form?.[name]))
-  if (!changed.length || await formMatches(context, req, id, sees)) return data
+  // When the rule failed, any field that was added could be the one that decides.
+  const paths = sees ? fieldsIn(sees) : addedFields(req.payload.collections[forms]!.config, context.fields.get(forms))
+  const changed = paths.filter((path) => { const value = valueAt(data, path); return value !== undefined && plain(value) !== plain(valueAt(form, path)) })
+  if (!changed.length || (sees && await formMatches(context, req, id, sees))) return data
   if (!(await req.payload.count({ collection: responses, where: { form: { equals: id } }, req, overrideAccess: true })).totalDocs) return data
   throw new APIError(`You can’t change ${changed.map((name) => `“${name}”`).join(', ')} on this form, because it decides who sees its restricted answers. Ask someone who may see them.`, 403, null, true)
 }

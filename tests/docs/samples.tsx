@@ -70,7 +70,11 @@ export const d = <PayloadForm form={form} extensions={extensions} />
 
 declare const teamsLedBy: (user: unknown) => number[]
 export const teams = formsPlugin({
-  access: { manage: ({ req }) => (req.user ? { team: { in: teamsLedBy(req.user) } } : false), readRestricted: ({ req }) => ({ tenant: { in: teamsLedBy(req.user) } }) },
+  access: { manage: ({ req }) => (req.user ? { team: { in: teamsLedBy(req.user) } } : false) },
+  overrides: { forms: (forms) => ({ ...forms, fields: [...forms.fields, { name: 'team', type: 'relationship', relationTo: 'teams' as never, required: true, defaultValue: ({ user }: { user: { teams?: number[] } | null }) => user?.teams?.[0] }] }) },
+})
+export const tenants = formsPlugin({
+  access: { readRestricted: ({ req }) => ({ tenant: { in: teamsLedBy(req.user) } }) },
   followUps: {
     from: async ({ payload, form }) => {
       const tenant = await payload.findByID({ collection: 'tenants' as never, id: form.doc.tenant as number, overrideAccess: true }) as unknown as { name: string }
@@ -78,7 +82,6 @@ export const teams = formsPlugin({
     },
     actions: [createRecord({ name: 'lead', label: 'Create a lead', collection: 'leads' as never, fields: [{ name: 'email', label: 'Email', required: true }], data: (inputs, { form }) => ({ ...inputs, tenant: form.doc.tenant }) })],
   },
-  overrides: { forms: (forms) => ({ ...forms, fields: [...forms.fields, { name: 'team', type: 'relationship', relationTo: 'teams' as never, required: true, defaultValue: ({ user }: { user: { teams?: number[] } | null }) => user?.teams?.[0] }] }) },
 })
 export async function leave(id: number, data: unknown) {
   const where = { tenant: { equals: id } }

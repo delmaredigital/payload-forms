@@ -4,8 +4,8 @@ import { join } from 'node:path'
 import { multiTenantPlugin } from '@payloadcms/plugin-multi-tenant'
 import type { CollectionConfig, PayloadRequest, Where } from 'payload'
 import { beforeAll, describe, expect, it, vi } from 'vitest'
-import { createRecord, deleteForms, getFormsInPage, getLiveForm, type FormDefinition, type FormInfo, type FormsPluginOptions } from '../../src/index.js'
-import { createSite, type Site } from './fixture.js'
+import { createRecord, deleteForms, getFormsInPage, getLiveForm, runFormTasks, type FormDefinition, type FormInfo, type FormsPluginOptions } from '../../src/index.js'
+import { createSite, relabeled, type Site } from './fixture.js'
 
 type Id = number | string
 interface Member { email: string; tenants?: { tenant: Id | { id: Id }; lead?: boolean }[] }
@@ -203,8 +203,12 @@ describe.each([['Payload’s multi-tenant plugin', official], ['a rule of the si
 
   it('follows a form that moves, and deletes everything when a tenant leaves', async () => {
     const move = (id: Id, tenant: Id) => site.payload.update({ collection: 'forms' as never, id, data: { tenant, _status: 'published' } as never, overrideAccess: true })
+    // A draft moves nothing yet.
+    await site.payload.update({ collection: 'forms' as never, id: formA, draft: true, data: { tenant: b, _status: 'draft' } as never, overrideAccess: true })
+    expect(await list('form-responses', people.ann)).toHaveLength(1)
     await move(formA, b)
     expect(await list('form-responses', people.ann)).toEqual([])
+    expect(((await get('/forms/versions?limit=100&depth=0', people.ann)).body.docs as { parent: Id }[]).map(({ parent }) => parent)).not.toContain(formA)
     expect(await list('form-responses', people.bob)).toHaveLength(2)
     await move(formA, a)
     // Nobody works there anymore.
@@ -220,6 +224,7 @@ describe.each([['Payload’s multi-tenant plugin', official], ['a rule of the si
 
 describe('what a rule on forms means for what belongs to them', () => {
   let rule: boolean | Where
+  let openToAll = false
   let site: Site
   let own: Id
   const forms: Id[] = []
@@ -227,7 +232,7 @@ describe('what a rule on forms means for what belongs to them', () => {
     const teams: CollectionConfig = { slug: 'tenants', fields: [{ name: 'name', type: 'text' }, { name: 'tags', type: 'select', hasMany: true, options: ['x', 'y'] }] }
     site = await createSite({
       access: { manage: ({ req }) => (req.user?.collection === 'users' ? rule : false) },
-      overrides: { forms: (collection) => ({ ...collection, access: { ...collection.access, read: ({ req }) => (req.user?.collection === 'users' ? rule : true) }, fields: [
+      overrides: { forms: (collection) => ({ ...collection, access: { ...collection.access, read: ({ req }) => (req.user?.collection === 'users' && !openToAll ? rule : true) }, fields: [
         ...collection.fields, { ...tenantField, required: false }, { name: 'others', type: 'relationship', relationTo: 'tenants' as never, hasMany: true }, { name: 'rank', type: 'number', hidden: true }, { name: 'place', type: 'group', fields: [{ name: 'city', type: 'text' }] },
       ] }) },
     }, { collections: [teams] })
@@ -261,10 +266,38 @@ describe('what a rule on forms means for what belongs to them', () => {
     if (rule === true) expect(seen).toHaveLength(4)
   })
 
+  it('a rule that fails keeps the fields that could decide, and a group is compared by what decides', async () => {
+    let answer = (): boolean | Where => ({ 'place.city': { equals: 'Rome' } })
+    const other = await createSite({
+      access: { readRestricted: () => answer() },
+      overrides: { forms: (collection) => ({ ...collection, fields: [...collection.fields, { name: 'place', type: 'group', fields: [{ name: 'city', type: 'text' }, { name: 'zip', type: 'text' }] }] }) },
+    })
+    const { id } = await other.createForm({ place: { city: 'Oslo', zip: '1' } })
+    await other.submit(id, { answers: { email: 'a@example.com' } })
+    const change = async (data: object) => (await other.request('PATCH', `/forms/${id}`, { ...data, _status: 'published' }, { as: other.tokens.editor })).status
+    expect(await change({ place: { zip: '2' } })).toBe(200)
+    expect(await change({ place: { city: 'Oslo', zip: '3' } })).toBe(200)
+    expect(await change({ place: { city: 'Rome' } })).toBe(403)
+    answer = () => { throw new Error('No connection') }
+    expect(await change({ title: 'New' })).toBe(200)
+    expect(await change({ place: { city: 'Rome' } })).toBe(403)
+  })
+
   it('a stricter rule on the collection alone counts everywhere', async () => {
     const strict = await createSite({ overrides: { forms: (collection) => ({ ...collection, access: { ...collection.access, read: () => ({ title: { equals: 'Open' } }) } }) } })
     for (const title of ['Open', 'Closed']) await strict.submit((await strict.createForm({ title })).id, { answers: { email: 'a@example.com' } })
     for (const path of ['/forms', '/forms/versions', '/form-versions', '/form-responses']) expect((await strict.request('GET', path, undefined, { as: strict.tokens.editor })).body.docs, path).toHaveLength(1)
+  })
+
+  it('nobody makes a form outside their own query, also when they could read it', async () => {
+    rule = { tenant: { equals: own } }
+    openToAll = true
+    const make = (tenant?: Id) => site.request('POST', '/forms?depth=0', { title: 'Made', definition: relabeled('Email'), tenant, _status: 'published' }, { as: site.tokens.editor })
+    const refused = await make()
+    expect([refused.status, refused.body.errors[0].message]).toEqual([400, expect.stringContaining('wouldn’t be able to open')])
+    const { status, body } = await make(own)
+    expect(status).toBe(201)
+    await site.payload.delete({ collection: 'forms' as never, id: body.doc.id, overrideAccess: true })
   })
 
   it('opening forms to everyone opens nothing else', async () => {
@@ -307,4 +340,19 @@ it('says what to do when responses are listed for the tenant plugin too', async 
   const warn = vi.spyOn(site.payload.logger, 'warn')
   await site.config.onInit!(site.payload)
   expect(warn.mock.calls.map(([entry]) => (entry as { msg: string }).msg)).toEqual([expect.stringMatching(/"form-responses" has the field "tenant".*list only "forms"/)])
+})
+
+it('says when something could not be deleted, and finishes it later', async () => {
+  let broken = true
+  const site = await createSite({ overrides: { deliveries: (collection) => ({ ...collection, hooks: { ...collection.hooks, beforeDelete: [() => { if (broken) throw new Error('Storage is away') }] } }) } })
+  const form = await site.createForm({ followUps: [{ id: 'mail', type: 'email', to: { addresses: ['team@example.com'] }, subject: 'New', message: 'Hi' }] })
+  site.payload.sendEmail = vi.fn()
+  await site.submit(form.id, { answers: { email: 'a@example.com' } })
+  const left = async () => (await site.payload.count({ collection: 'form-deliveries' as never, overrideAccess: true })).totalDocs
+  expect(await left()).toBe(1)
+  await expect(deleteForms(site.payload, { where: { id: { equals: form.id } } })).rejects.toThrow('could not delete the responses')
+  broken = false
+  await deleteForms(site.payload, { where: { id: { equals: form.id } } })
+  await runFormTasks(site.payload)
+  expect(await left()).toBe(0)
 })
