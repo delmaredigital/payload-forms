@@ -6,10 +6,11 @@ import { createTexts } from '../react/texts.js'
 import type { Template } from '../templates/index.js'
 import * as ops from './ops.js'
 import { builderStyles } from './styles.js'
+import { DraftForm, type DraftFormProps } from './DraftForm.js'
 import { Select } from './ui.js'
 
 /** The first thing a visitor would see, drawn small. */
-function Cover({ definition, context, fonts }: { definition: FormDefinition; context: FormContext; fonts: Record<string, string> }) {
+export function Cover({ definition, context, fonts }: { definition: FormDefinition; context: FormContext; fonts: Record<string, string> }) {
   const box = useRef<HTMLSpanElement>(null)
   useLayoutEffect(() => {
     const element = box.current!
@@ -42,6 +43,8 @@ export interface TemplatePickerProps {
   /** Forms the team saved as templates. */
   own?: readonly { id: string | number; name: string; definition: FormDefinition; rest?: TemplateRest }[]
   onPick: (name: string, definition: FormDefinition, rest?: TemplateRest) => void
+  /** Asks the site's model for a draft. Without it, there is only the list. */
+  draft?: DraftFormProps['draft']
   busy?: boolean
   error?: string
   origin?: string
@@ -50,7 +53,7 @@ export interface TemplatePickerProps {
   fonts: Record<string, string>
 }
 
-export function TemplatePicker({ templates, own = [], onPick, busy, error, origin, questionTypes, components, fonts }: TemplatePickerProps) {
+export function TemplatePicker({ templates, own = [], onPick, draft, busy, error, origin, questionTypes, components, fonts }: TemplatePickerProps) {
   const [search, setSearch] = useState('')
   const [category, setCategory] = useState('')
   const cards = [
@@ -70,6 +73,7 @@ export function TemplatePicker({ templates, own = [], onPick, busy, error, origi
         </div>
       </div>
       {error && <p role="alert" className="pfb-problem" style={{ marginBottom: 16 }}>{error}</p>}
+      {draft && <DraftForm draft={draft} busy={busy} onUse={onPick} cover={(definition) => <Cover definition={definition} context={context(definition)} fonts={fonts} />} />}
       <div className="pfb-cards">
         {cards.map((card) => (
           <button key={card.key} type="button" className="pfb-card" disabled={busy} onClick={() => onPick(card.key === 'blank' ? '' : card.name, card.definition, card.rest)}>

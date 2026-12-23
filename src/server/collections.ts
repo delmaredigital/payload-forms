@@ -36,7 +36,7 @@ export function createCollections(context: FormsContext): CollectionConfig[] {
   const actions = (options.followUps?.actions ?? []).map(({ name, label, description, inputs, hidden }) => ({ name, label, description, inputs, ...(hidden && { hidden }) }))
   const media = options.media === undefined ? undefined : [options.media].flat()
 
-  const custom = { payloadForms: { formURL: options.formURL, media, slugs, users: context.users, actions, encrypted: Boolean(encrypt), uploads: Boolean(options.uploads), restricted: Boolean(options.access?.readRestricted), extensions: extensions.map(({ name, version = 1, admin }) => ({ name, version, ...(admin && { admin: true }) })) } satisfies BuilderSettings }
+  const custom = { payloadForms: { formURL: options.formURL, media, slugs, users: context.users, actions, encrypted: Boolean(encrypt), uploads: Boolean(options.uploads), restricted: Boolean(options.access?.readRestricted), drafts: Boolean(options.drafts), extensions: extensions.map(({ name, version = 1, admin }) => ({ name, version, ...(admin && { admin: true }) })) } satisfies BuilderSettings }
 
   const encryption = encrypt ? encryptionHooks(encrypt) : undefined
   const upgrades = (upgrade: typeof upgradeDefinition) => (extensions.length ? { hooks: upgradeHooks(extensions, upgrade) } : {})

@@ -4,6 +4,7 @@ import { isRecord, own } from '../core/util.js'
 import { findLive, followUpsOf, forVisitors, latestVersion, toId, type FormLookup, type VersionDoc } from './live.js'
 import type { FormsContext, SaveArgs, VerifyArgs } from './options.js'
 import { art } from './art.js'
+import { createDraftEndpoint } from './drafts.js'
 import { changeBooking } from './bookings.js'
 import { columns, heading, responseRow, row } from './csv.js'
 import { addCounts, isCounted } from './counts.js'
@@ -433,7 +434,7 @@ export function createEndpoints(context: FormsContext): Endpoint[] {
     },
   }
 
-  return [picture, read, submit, test, places, exportCsv, ...(options.uploads ? [upload] : []), ...(options.insights === false ? [] : createInsightsEndpoints(context, { limit, mayRespond, usableVersion }))]
+  return [...(options.drafts ? [createDraftEndpoint(context)] : []), picture, read, submit, test, places, exportCsv, ...(options.uploads ? [upload] : []), ...(options.insights === false ? [] : createInsightsEndpoints(context, { limit, mayRespond, usableVersion }))]
 }
 
 const PLACE: Record<string, string> = { confirmed: 'Has a place', waiting: 'Waiting', canceled: 'Canceled' }

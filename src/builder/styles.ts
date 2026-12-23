@@ -171,6 +171,12 @@ textarea.pfb-input{resize:vertical;field-sizing:content;max-height:320px}
 .pfb-start__head p{margin-top:4px;color:var(--mut)}
 .pfb-start__tools{display:flex;flex-wrap:wrap;gap:10px}
 .pfb-start__tools .pfb-input{width:220px}
+.pfb-draft{display:grid;grid-template-columns:minmax(0,1fr);gap:18px 24px;margin-bottom:30px;padding:18px 20px 20px;border:1px solid var(--line);border-radius:8px;background:var(--soft)}
+.pfb-draft:has(.pfb-draft__result){grid-template-columns:minmax(0,1fr) minmax(0,320px)}
+.pfb-draft label{display:block;margin-bottom:8px;font-size:15px;font-weight:600;color:var(--strong)}
+.pfb-draft textarea{min-height:104px}
+.pfb-draft__result b{display:block;margin-top:10px;font-size:15px;font-weight:600;color:var(--strong)}
+@media (max-width:760px){.pfb-draft:has(.pfb-draft__result){grid-template-columns:minmax(0,1fr)}}
 .pfb-cards{display:grid;align-items:start;grid-template-columns:repeat(auto-fill,minmax(250px,1fr));gap:26px 20px}
 .pfb-card{display:block;width:100%;padding:0;border:0;background:none;text-align:start}
 .pfb-card__cover{position:relative;display:block;height:176px;overflow:hidden;border:1px solid var(--line);border-radius:8px}

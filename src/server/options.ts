@@ -2,6 +2,7 @@ import type { Access, CollectionConfig, CollectionSlug, Payload, PayloadRequest,
 import type { ActionInfo, AnswerCheck, AnswerError, Answers, FormDefinition, QuestionType, QuestionTypes } from '../core/index.js'
 import type { FormAction } from './actions.js'
 import type { ServerExtension } from './extensions.js'
+import type { DraftOptions } from './drafts.js'
 import type { RateLimitStore } from './rateLimit.js'
 
 export interface FormInfo {
@@ -109,6 +110,12 @@ export interface FormsPluginOptions {
    * nothing about who it was. `false` turns the counting and the tab off.
    */
   insights?: boolean
+  /**
+   * Lets editors describe a form and start from a draft that a model wrote. You
+   * bring the model: the plugin sends nothing anywhere by itself. Editors see
+   * the draft first, and publish the form themselves.
+   */
+  drafts?: DraftOptions
   responses?: {
     /**
      * Encrypts answers in the database. `true` uses a key made from Payload's
@@ -205,6 +212,8 @@ export interface BuilderSettings {
   uploads: boolean
   /** Whether the site says who sees restricted answers. */
   restricted?: boolean
+  /** Whether a model can draft a form. */
+  drafts?: boolean
   /** The extensions of the site. `admin` when they have a part in the admin panel. */
   extensions?: { name: string; version: number; admin?: boolean }[]
 }

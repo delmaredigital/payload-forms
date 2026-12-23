@@ -6,6 +6,7 @@ import type { ClientCollectionConfig, Data } from 'payload'
 import { formatAdminURL } from 'payload/shared'
 import { useCallback, useContext, useEffect, useMemo, useRef, useState, type ComponentProps } from 'react'
 import { Builder, withArt, type BuilderExtensions, type SaveResult } from '../builder/Builder.js'
+import type { DraftResult } from '../builder/DraftForm.js'
 import { TemplatePicker, type TemplateRest } from '../builder/TemplatePicker.js'
 import type { Draft } from '../builder/useDraft.js'
 import { defaultDesign, fullName, isRecord, outdated, readStages, stamped, VERSIONS, withFullNames, type Answers, type FollowUp, type FormDefinition, type FormImage } from '../core/index.js'
@@ -95,7 +96,7 @@ export function FormBuilder(props: FormBuilderProps) {
   if (!doc) {
     return (
       <>{incomplete}<Start
-        slug={slug} request={request} versions={settings.extensions} templates={[...templates, ...builtInTemplates]} artBase={artBase} additions={additions} origin={serverURL}
+        slug={slug} request={request} versions={settings.extensions} templates={[...templates, ...builtInTemplates]} artBase={artBase} additions={additions} origin={serverURL} drafts={settings.drafts}
         // In a drawer there's no page to go to, so the builder opens in place.
         onCreated={(form) => { if (drawer?.drawerSlug) { setCreated(form); void drawer.onSave?.({ doc: form, operation: 'create', result: form }) } else open(form) }}
       /></>
@@ -110,8 +111,8 @@ export function FormBuilder(props: FormBuilderProps) {
   )
 }
 
-function Start({ slug, request, versions, templates, artBase, additions, origin, onCreated }: {
-  slug: string; request: Request; versions: BuilderSettings['extensions']; templates: readonly Template[]; artBase: string; additions: BuilderExtensions; origin?: string; onCreated: (form: FormDoc) => void
+function Start({ slug, request, versions, templates, artBase, additions, origin, drafts, onCreated }: {
+  slug: string; request: Request; versions: BuilderSettings['extensions']; templates: readonly Template[]; artBase: string; additions: BuilderExtensions; origin?: string; drafts?: boolean; onCreated: (form: FormDoc) => void
 }) {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
@@ -135,11 +136,17 @@ function Start({ slug, request, versions, templates, artBase, additions, origin,
     setError(result.message ?? 'The form couldn’t be created. Try again.')
     setBusy(false)
   }
+  const draft = useCallback(async (description: string, signal: AbortSignal): Promise<DraftResult> => {
+    try {
+      const response = await fetch(request.url('/draft'), { method: 'POST', credentials: 'include', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ description }), signal })
+      return (await response.json()) as DraftResult
+    } catch { return { ok: false, error: 'offline' } }
+  }, [request])
   const fonts = { ...fontStacks, ...Object.fromEntries(Object.entries(additions.fonts ?? {}).map(([name, { stack }]) => [name, stack])) }
   return (
     <>
       <SetStepNav nav={[{ label: 'Forms', url: `/collections/${slug}` }, { label: 'New form' }]} />
-      <TemplatePicker templates={ready} own={own} onPick={(...picked) => void pick(...picked)} busy={busy} error={error} origin={origin} questionTypes={additions.questionTypes} components={additions.components} fonts={fonts} />
+      <TemplatePicker draft={drafts ? draft : undefined} templates={ready} own={own} onPick={(...picked) => void pick(...picked)} busy={busy} error={error} origin={origin} questionTypes={additions.questionTypes} components={additions.components} fonts={fonts} />
     </>
   )
 }
