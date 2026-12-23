@@ -1,6 +1,9 @@
-import { expect, it } from 'vitest'
+import { mkdtempSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { beforeAll, describe, expect, it } from 'vitest'
 import { fromFormBuilder, getFormsInPage, validateDefinition, validateFollowUps } from '../../src/index.js'
-import { createSite } from './fixture.js'
+import { createSite, type Site } from './fixture.js'
 
 const lexical = (...children: object[]) => ({ root: { type: 'root', children } })
 const p = (...children: object[]) => ({ type: 'paragraph', children })
@@ -40,7 +43,47 @@ it('turns a form of the official plugin into one that can be published', () => {
     { id: 'email-1-copy-1', type: 'email', to: { addresses: ['boss@example.com'] }, replyTo: 'email', subject: 'From {{full-name}}', message: '{{answers}}' },
     { id: 'email-2', type: 'email', to: { question: 'email' }, subject: 'Thanks', message: 'Hi {{full-name}}' },
   ])
-  expect(notes).toEqual([expect.stringContaining('no longer starts with a value'), expect.stringContaining('It was “country”'), expect.stringContaining('file uploads are not supported'), expect.stringContaining('had copies'), expect.stringContaining('its own sender')])
+  expect(notes).toEqual([expect.stringContaining('no longer starts with a value'), expect.stringContaining('It was “country”'), '“CV” was left out: give `payload` to `fromFormBuilder` to bring it along.', expect.stringContaining('had copies'), expect.stringContaining('its own sender')])
+})
+
+describe('upload fields', () => {
+  const upload = (more: object = {}) => ({ blockType: 'upload', name: 'cv', label: 'CV', uploadCollection: 'media', ...more })
+  const types = (...list: string[]) => ({ mimeTypes: list.map((mimeType, at) => ({ id: String(at), mimeType })) })
+  let site: Site
+  beforeAll(async () => { site = await createSite({ uploads: { maxBytes: 2_000_000, staticDir: mkdtempSync(join(tmpdir(), 'form-files-')) } }) })
+  const move = (more?: object) => { const { definition, notes } = fromFormBuilder({ ...old, fields: [upload(more)], emails: [] }, { payload: site.payload }); return { question: definition.pages[0]!.questions[0], notes } }
+
+  it('become file questions that take the same files', () => {
+    expect(move({ ...types('application/pdf', 'image/*'), required: true, width: 50, maxFileSize: 2_000_000 })).toEqual({ question: { id: 'cv', type: 'file', label: 'CV', required: true, width: 'half', settings: { kinds: ['image', 'pdf'] } }, notes: [] })
+    expect(move({ ...types('application/pdf'), multiple: true })).toEqual({ question: { id: 'cv', type: 'file', label: 'CV', settings: { kinds: ['pdf'], maxFiles: 10 } }, notes: ['“CV” took any number of files. Now it takes up to 10.'] })
+  })
+
+  it('say what they take now when that is not the same', () => {
+    expect(move()).toEqual({ question: { id: 'cv', type: 'file', label: 'CV' }, notes: ['“CV” took any file. Now it takes images, PDFs, documents and spreadsheets.'] })
+    expect(move({ ...types('image/png', 'video/mp4'), maxFileSize: 10_485_760 })).toEqual({
+      question: { id: 'cv', type: 'file', label: 'CV', settings: { kinds: ['image'] } },
+      notes: ['“CV” took image/png and video/mp4. Now it takes images.', '“CV” took files up to 10.5 MB. Now it’s 2 MB, as set in `uploads.maxBytes` for all forms.'],
+    })
+    expect(move(types('video/*'))).toMatchObject({ question: undefined, notes: { 0: '“CV” was left out: files can’t be video/* here.' } })
+    expect(move({ mimeTypes: [null, {}, { mimeType: ' ' }], maxFileSize: 'x' }).question).toEqual({ id: 'cv', type: 'file', label: 'CV' })
+  })
+
+  it('can be published and answered, and stay in the emails', async () => {
+    const { definition, followUps, notes } = fromFormBuilder(old, { payload: site.payload })
+    expect(followUps.at(-1)).toMatchObject({ message: 'Hi {{full-name}} {{cv}}' })
+    expect(notes).toContainEqual(expect.stringContaining('Now it takes images, PDFs'))
+    const { id } = await site.createForm({ definition, followUps })
+    const pdf = Buffer.from('%PDF-1.7 test')
+    const { body } = await site.request('POST', `/forms/${id}/files?question=cv&ending=pdf&version=1`, undefined, { raw: pdf as never, headers: { 'content-type': 'application/octet-stream' } })
+    expect(body).toEqual({ ok: true, file: expect.any(String) })
+  })
+
+  it('are left out where the site takes no files', async () => {
+    const without = await createSite()
+    const { definition, notes } = fromFormBuilder(old, { payload: without.payload })
+    expect(definition.pages[0]!.questions.some(({ type }) => type === 'file')).toBe(false)
+    expect(notes).toContain('“CV” was left out: this site takes no files. Turn on `uploads` to bring it along.')
+  })
 })
 
 it('never throws, whatever it gets', () => {

@@ -68,7 +68,7 @@ export async function runFormTasks(payload: Payload, { limit = 50 }: { limit?: n
   return { ...(await deliverDue(context, payload, limit)), deleted: await deleteExpired(context, payload) }
 }
 
-function contextOf(payload: Payload): FormsContext {
+export function contextOf(payload: Payload): FormsContext {
   const context = contexts.get((payload.config.custom?.[MARK] as object | undefined) ?? {})
   if (!context) throw new Error('[payload-forms] Add formsPlugin() to your Payload config first.')
   return context

@@ -39,7 +39,7 @@ export const plugin = formsPlugin({
 })
 export async function c(data: unknown) {
   await runFormTasks(payload)
-  const { title, definition, followUps, notes } = fromFormBuilder(data)
+  const { title, definition, followUps, notes } = fromFormBuilder(data, { payload })
   await payload.create({ collection: 'new-forms' as never, draft: true, data: { title, definition, followUps } as never, overrideAccess: true })
   return <FormsProvider forms={await getFormsInPage(payload, data, { block: 'ContactForm' })}>{notes}</FormsProvider>
 }

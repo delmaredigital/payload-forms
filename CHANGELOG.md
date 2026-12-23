@@ -7,6 +7,7 @@
 - Places: a form or a single choice closes when it's full. One response can take several places, and visitors can see how many are left.
 - A waiting list. Your team gives and cancels places under Responses, and each follow-up says whether it's for those who have a place, those who wait, or everyone.
 - Visitors can take back their answer to an optional question with one choice.
+- `fromFormBuilder` turns upload fields into file questions when you give it `payload` and `uploads` is on.
 
 ## [0.0.1]
 
