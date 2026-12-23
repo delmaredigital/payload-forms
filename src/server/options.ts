@@ -7,8 +7,8 @@ import type { RateLimitStore } from './rateLimit.js'
 export interface FormInfo {
   id: number | string
   title: string
-  /** The stored form, with every field you or another plugin added to it, such as a tenant. Relationships are ids. */
-  doc: Readonly<Record<string, any>>
+  /** The stored form as it is at that moment, with every field you or another plugin added to it, such as a tenant. Relationships are ids. */
+  doc: Readonly<Record<string, unknown>>
 }
 
 export interface VerifyArgs {
@@ -48,6 +48,7 @@ export interface FormsPluginOptions {
      * It can return a query on forms, such as `{ tenant: { in: mine } }`.
      * Responses, files and everything else that belongs to a form follow the
      * form, also when another plugin or `overrides.forms` limits who sees it.
+     * Those can only limit it: opening forms to more people never opens responses.
      */
     manage?: Access
     /** Who may open and answer a published form. Default: everyone. */

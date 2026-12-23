@@ -19,8 +19,13 @@ const definition: FormDefinition = { pages: [{ id: 'p', questions: [
   { id: 'scan', type: 'file', label: 'Scan', restricted: true },
 ] }] }
 const pdf = Buffer.from('%PDF-1.7\n1 0 obj\n<<>>\nendobj\ntrailer\n<<>>\n%%EOF')
-const tenants: CollectionConfig = { slug: 'tenants', fields: [{ name: 'name', type: 'text' }, { name: 'from', type: 'text' }] }
-const leads: CollectionConfig = { slug: 'leads', fields: [{ name: 'email', type: 'text' }] }
+const tenants: CollectionConfig = {
+  slug: 'tenants',
+  // As the documentation says: Payload alone would keep forms that have responses.
+  hooks: { beforeDelete: [async ({ id, req }) => { await deleteForms(req.payload, { where: { tenant: { equals: id } }, req }) }] },
+  fields: [{ name: 'name', type: 'text' }, { name: 'from', type: 'text' }],
+}
+const leads: CollectionConfig = { slug: 'leads', versions: false, fields: [{ name: 'email', type: 'text' }] }
 const lead = { name: 'lead', type: 'checkbox' as const }
 const tenantField = { name: 'tenant', type: 'relationship' as const, relationTo: 'tenants' as never, required: true }
 
@@ -66,7 +71,7 @@ describe.each([['Payload’s multi-tenant plugin', official], ['a rule of the si
       ...options, uploads: { staticDir: mkdtempSync(join(tmpdir(), 'form-files-')) }, submissions: { rateLimit: false },
       access: { ...options.access, readRestricted: ({ req }) => isOwner(req.user) || { tenant: { in: memberOf(req, true) } }, respond: ({ form }) => { seen.push(form); return true } },
       followUps: {
-        from: async ({ payload, form }) => ((await payload.findByID({ collection: 'tenants' as never, id: form.doc.tenant, depth: 0, overrideAccess: true })) as { from?: string }).from ?? undefined,
+        from: async ({ payload, form }) => ((await payload.findByID({ collection: 'tenants' as never, id: form.doc.tenant as number, depth: 0, overrideAccess: true })) as { from?: string }).from ?? undefined,
         actions: [createRecord({ name: 'lead', label: 'Create a lead', collection: 'leads' as never, fields: [{ name: 'email', label: 'Email' }], data: (inputs, { form }) => ({ ...inputs, tenant: form.doc.tenant }) })],
       },
     }, extra as never)
@@ -139,6 +144,33 @@ describe.each([['Payload’s multi-tenant plugin', official], ['a rule of the si
     expect((await site.text(`/forms/${formA}/export`, people.both)).body).not.toContain('Health of of-a')
   })
 
+  it('keeps the history of a form and new forms with their tenant', async () => {
+    const history = async (as: string) => { const { status, body } = await get('/forms/versions?limit=100&depth=0', as); expect(status).toBe(200); return new Set((body.docs as { parent: Id }[]).map(({ parent }) => parent)) }
+    expect([...await history(people.ann)]).toEqual([formA])
+    expect([...await history(people.bob)]).toEqual([formB])
+    const planted = await site.request('POST', '/forms?depth=0', { title: 'Planted', definition, tenant: a, _status: 'published' }, { as: people.bob })
+    expect(planted.status).toBe(400)
+    expect(await list('forms', people.ann)).toHaveLength(1)
+  })
+
+  it('lets nobody see restricted answers by moving a form to where they may', async () => {
+    const { both } = people
+    const move = (id: Id, tenant: Id, query = '') => site.request('PATCH', `/forms/${id}?depth=0${query}`, { tenant, _status: query ? 'draft' : 'published' }, { as: both })
+    for (const query of ['', '&draft=true']) {
+      const refused = await move(formA, b, query)
+      expect(refused.status).toBe(403)
+      expect(refused.body.errors[0].message).toContain('“tenant”')
+    }
+    const many = await site.request('PATCH', `/forms?where[id][equals]=${formA}&depth=0`, { tenant: b, _status: 'published' }, { as: both })
+    expect(many.body.docs ?? []).toEqual([])
+    expect(JSON.stringify((await get('/form-responses', both)).body)).not.toContain('Health of of-a')
+    // Everything else about it can still be changed, and those who may see the answers can move it.
+    expect((await site.request('PATCH', `/forms/${formA}`, { title: 'A', tenant: a, _status: 'published' }, { as: both })).status).toBe(200)
+    expect((await move(formB, a)).status).toBe(200)
+    expect((await move(formB, b)).status).toBe(403)
+    await site.payload.update({ collection: 'forms' as never, id: formB, data: { tenant: b, _status: 'published' } as never, overrideAccess: true })
+  })
+
   it('tells the site whose form it is', async () => {
     expect(seen.length).toBeGreaterThan(0)
     expect(seen.every(({ id, doc }) => doc.tenant === (id === formA ? a : b))).toBe(true)
@@ -175,13 +207,93 @@ describe.each([['Payload’s multi-tenant plugin', official], ['a rule of the si
     expect(await list('form-responses', people.ann)).toEqual([])
     expect(await list('form-responses', people.bob)).toHaveLength(2)
     await move(formA, a)
-    expect(await deleteForms(site.payload, { where: { tenant: { equals: a } } })).toEqual({ forms: 1, responses: 1 })
+    // Nobody works there anymore.
+    await site.payload.delete({ collection: 'users', where: { email: { in: ['ann@example.com', 'both@example.com'] } }, overrideAccess: true })
+    await site.payload.delete({ collection: 'tenants' as never, id: a, overrideAccess: true })
     for (const collection of ['forms', 'form-versions', 'form-responses', 'form-files']) {
       const { docs } = await site.payload.find({ collection: collection as never, depth: 0, overrideAccess: true }) as unknown as { docs: { id: Id; form?: Id }[] }
       expect(docs.length).toBeGreaterThan(0)
       expect(docs.every(({ id, form }) => (collection === 'forms' ? id : form) === formB)).toBe(true)
     }
   })
+})
+
+describe('what a rule on forms means for what belongs to them', () => {
+  let rule: boolean | Where
+  let site: Site
+  let own: Id
+  const forms: Id[] = []
+  beforeAll(async () => {
+    const teams: CollectionConfig = { slug: 'tenants', fields: [{ name: 'name', type: 'text' }, { name: 'tags', type: 'select', hasMany: true, options: ['x', 'y'] }] }
+    site = await createSite({
+      access: { manage: ({ req }) => (req.user?.collection === 'users' ? rule : false) },
+      overrides: { forms: (collection) => ({ ...collection, access: { ...collection.access, read: ({ req }) => (req.user?.collection === 'users' ? rule : true) }, fields: [
+        ...collection.fields, { ...tenantField, required: false }, { name: 'others', type: 'relationship', relationTo: 'tenants' as never, hasMany: true }, { name: 'rank', type: 'number', hidden: true }, { name: 'place', type: 'group', fields: [{ name: 'city', type: 'text' }] },
+      ] }) },
+    }, { collections: [teams] })
+    const team = async (name: string, tags: string[]) => ((await site.payload.create({ collection: 'tenants' as never, data: { name, tags } as never, overrideAccess: true })) as unknown as { id: Id }).id
+    const [one, two] = [await team('One', ['x']), await team('Two', ['y'])]
+    own = one
+    for (const data of [{ tenant: one, rank: 1, place: { city: 'Rome' } }, { tenant: two, rank: 2, others: [one] }, { rank: 3, others: [one, two] }, {}]) {
+      forms.push((await site.createForm({ title: `Form ${forms.length}`, ...data })).id)
+      await site.submit(forms.at(-1), { answers: { email: 'a@example.com' } })
+    }
+  }, 60_000)
+
+  // Whoever sees a form sees what belongs to it, and nobody else does. In every way that a rule can be written.
+  it.each<[string, () => boolean | Where]>([
+    ['everything', () => true], ['nothing', () => false], ['an empty query', () => ({})], ['an id', () => ({ id: { equals: forms[1] } })], ['ids', () => ({ id: { not_in: [forms[0]] } })],
+    ['a relationship', () => ({ tenant: { equals: own } })], ['any but one', () => ({ tenant: { not_equals: own } })], ['none of a list', () => ({ tenant: { not_in: [own] } })], ['an empty list', () => ({ tenant: { in: [] } })],
+    ['one that is not set', () => ({ tenant: { exists: false } })], ['a field of a relationship', () => ({ 'tenant.name': { equals: 'Two' } })], ['a list in a relationship', () => ({ 'tenant.tags': { in: ['x'] } })],
+    ['several relationships', () => ({ others: { in: [own] } })], ['a hidden field', () => ({ rank: { greater_than: 1 } })], ['a group', () => ({ 'place.city': { equals: 'Rome' } })],
+    ['several at once', () => ({ tenant: { equals: own }, rank: { equals: 1 } })], ['or', () => ({ or: [{ tenant: { equals: own } }, { rank: { equals: 3 } }] })],
+    ['and with or in it', () => ({ and: [{ or: [{ rank: { equals: 1 } }, { rank: { equals: 2 } }] }, { tenant: { not_equals: own } }] })], ['or next to a field', () => ({ rank: { less_than: 3 }, or: [{ tenant: { equals: own } }, { id: { equals: forms[2] } }] })],
+  ])('a rule with %s', async (_, make) => {
+    rule = make()
+    const see = async (path: string, key: string) => {
+      const { status, body } = await site.request('GET', `${path}?limit=100&depth=0`, undefined, { as: site.tokens.editor })
+      return status === 403 ? [] : (expect(status).toBe(200), [...new Set((body.docs as Record<string, Id>[]).map((doc) => doc[key]!))].sort())
+    }
+    const seen = await see('/forms', 'id')
+    expect(await see('/form-responses', 'form')).toEqual(seen)
+    expect(await see('/form-versions', 'form')).toEqual(seen)
+    expect(await see('/forms/versions', 'parent')).toEqual(seen)
+    if (rule === true) expect(seen).toHaveLength(4)
+  })
+
+  it('opening forms to everyone opens nothing else', async () => {
+    rule = true
+    for (const as of [undefined, site.tokens.customer]) {
+      expect((await site.request('GET', '/forms', undefined, { as })).body.docs).toHaveLength(4)
+      for (const path of ['/form-responses', '/form-versions', '/form-deliveries', '/forms/versions']) expect((await site.request('GET', path, undefined, { as })).status).toBe(403)
+      expect((await site.text(`/forms/${forms[0]}/export`, as)).status).toBeGreaterThanOrEqual(403)
+    }
+  })
+})
+
+it('asks again when a request is used for someone else', async () => {
+  const site = await createSite({ access: { readRestricted: ({ req }) => ({ title: { equals: req.user?.email === 'users@example.com' ? 'Mine' : 'None' } }) } })
+  const form = await site.createForm({ title: 'Mine', definition: { pages: [{ id: 'p', questions: [{ id: 'health', type: 'shortText', label: 'Health', restricted: true }] }] } })
+  await site.submit(form.id, { answers: { health: 'Secret' } })
+  const [user, other] = [await site.payload.find({ collection: 'users', overrideAccess: true }).then(({ docs }) => ({ ...docs[0]!, collection: 'users' })), { id: 999, email: 'other@example.com', collection: 'users' }]
+  const req = { user, context: {} } as unknown as PayloadRequest
+  // Without the form, so that what is stored has to be looked up.
+  const read = async () => JSON.stringify((await site.payload.find({ collection: 'form-responses' as never, select: { answers: true } as never, req, overrideAccess: false })).docs)
+  expect(await read()).toContain('Secret')
+  req.user = other as never
+  expect(await read()).not.toContain('Secret')
+})
+
+it('starts a form for the team that the site picks', async () => {
+  const site = await createSite({
+    access: { manage: ({ req }) => (req.user ? { tenant: { equals: 1 } } : false) },
+    overrides: { forms: (collection) => ({ ...collection, fields: [...collection.fields, { ...tenantField, defaultValue: ({ req }: { req: PayloadRequest }) => (req.headers.get('x-team') ? Number(req.headers.get('x-team')) : undefined) } as never] }) },
+  }, { collections: [{ slug: 'tenants', fields: [{ name: 'name', type: 'text' }] }] })
+  for (const name of ['One', 'Two']) await site.payload.create({ collection: 'tenants' as never, data: { name } as never, overrideAccess: true })
+  const start = (team?: string) => site.request('POST', '/forms?draft=true&depth=0&start=true', { title: 'New', definition, _status: 'draft' }, { as: site.tokens.editor, ...(team && { headers: { 'x-team': team } }) })
+  expect((await start('1')).body.doc).toMatchObject({ tenant: 1 })
+  expect((await start('2')).status).toBe(400)
+  expect((await start()).status).toBe(400)
 })
 
 it('says what to do when responses are listed for the tenant plugin too', async () => {

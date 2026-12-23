@@ -88,7 +88,8 @@ export async function getLiveForm(payload: Payload, id: number | string, { req, 
 /**
  * Deletes forms together with their responses and files, which can't be undone.
  * For when a tenant leaves: Payload alone keeps forms that have responses.
- * It checks no access, so call it from code that has.
+ * It checks no access, so call it from code that has. If it fails halfway, what
+ * is deleted stays deleted, and calling it again goes on with the rest.
  */
 export async function deleteForms(payload: Payload, { where, req }: { where: Where; req?: PayloadRequest }): Promise<{ forms: number; responses: number }> {
   const { slugs } = contextOf(payload)

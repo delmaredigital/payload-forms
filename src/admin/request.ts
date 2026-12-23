@@ -19,6 +19,9 @@ export function createRequest(base: string): Request {
 
 /** Payload's error messages, the ones about a field included. */
 function errorOf(body: unknown): string | undefined {
-  const errors = (body as { errors?: { message?: string; data?: { errors?: { message?: string }[] } }[] } | undefined)?.errors
-  return errors?.flatMap(({ message, data }) => data?.errors?.map((error) => error.message) ?? [message]).filter(Boolean).join(' ') || undefined
+  const errors = (body as { errors?: { message?: string; data?: { errors?: { message?: string; path?: string; label?: unknown }[] } }[] } | undefined)?.errors
+  // The plugin's own say what is wrong. Of others, such as "This field is required.", nobody could tell which field it is.
+  const named = ({ message, path, label }: { message?: string; path?: string; label?: unknown }) =>
+    (message && path && !['definition', 'followUps', 'extensions'].includes(path) ? `${typeof label === 'string' && label ? label : path}: ${message}` : message)
+  return errors?.flatMap(({ message, data }) => data?.errors?.map(named) ?? [message]).filter(Boolean).join(' ') || undefined
 }

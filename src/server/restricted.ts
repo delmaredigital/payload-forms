@@ -1,7 +1,7 @@
-import type { Access, Field, FieldHook, PayloadRequest, Where } from 'payload'
+import { APIError, type Access, type CollectionBeforeChangeHook, type Field, type FieldHook, type PayloadRequest, type Where } from 'payload'
 import type { FormDefinition } from '../core/index.js'
-import { isRecord } from '../core/util.js'
-import { formMatches, ofForm } from './access.js'
+import { isRecord, stableStringify } from '../core/util.js'
+import { fieldsIn, formMatches, ofForm } from './access.js'
 import { isEncrypted } from './encrypt.js'
 import { safeMessage } from './log.js'
 import type { FormsContext } from './options.js'
@@ -37,17 +37,18 @@ async function hidden(context: FormsContext, { siblingData, req, overrideAccess 
   const formId = (isRecord(form) ? form.id : form) as number | string | undefined
   if (Array.isArray(restricted) && (!sees || formId !== undefined)) return sees && await seesThere(context, req, formId!, sees) ? undefined : restricted as string[]
   // It is stored with every response, but whoever asks can leave it out of what they ask for.
-  const known = (req.context.payloadFormsRestricted ??= new Map()) as Map<unknown, Promise<string[] | 'all' | undefined>>
-  if (!known.has(id)) known.set(id, lookUp(context, req, id, sees))
-  return known.get(id)
-}
-async function lookUp(context: FormsContext, req: PayloadRequest, id: number | string | undefined, sees: false | Where): Promise<string[] | 'all' | undefined> {
   if (id === undefined) return 'all'
-  // Only to find out what this user must not get.
-  const doc = await req.payload.findByID({ collection: context.slugs.responses, id, depth: 0, disableErrors: true, select: { restricted: true, form: true } as never, req, overrideAccess: true }) as { form: number | string; restricted?: string[] | null } | null
+  // Only what is stored is kept, and not what follows from it: a request can be reused for someone else.
+  const known = (req.context.payloadFormsRestricted ??= new Map()) as Map<unknown, ReturnType<typeof lookUp>>
+  if (!known.has(id)) known.set(id, lookUp(context, req, id))
+  const doc = await known.get(id)
   if (!doc) return 'all'
   if (!doc.restricted?.length || (sees && await seesThere(context, req, doc.form, sees))) return
   return doc.restricted
+}
+async function lookUp(context: FormsContext, req: PayloadRequest, id: number | string) {
+  // Only to find out what this user must not get.
+  return await req.payload.findByID({ collection: context.slugs.responses, id, depth: 0, disableErrors: true, select: { restricted: true, form: true } as never, req, overrideAccess: true }) as { form: number | string; restricted?: string[] | null } | null
 }
 
 /** Asked once per form and request, because a list of responses mostly has only one. */
@@ -58,6 +59,28 @@ function seesThere(context: FormsContext, req: PayloadRequest, form: number | st
   const forms = known.get(where)!
   if (!forms.has(form)) forms.set(form, formMatches(context, req, form, where))
   return forms.get(form)!
+}
+
+/** Relationships as ids, so that the same one always looks the same. */
+const plain = (value: unknown): string => stableStringify(isRecord(value) && 'id' in value ? value.id : value ?? null)
+
+/**
+ * Where a condition decides who sees restricted answers, changing the form can
+ * change who does. Someone could move a form to a team they lead, and read what
+ * they weren't meant to. So only those who may see the answers can do that.
+ */
+export const keepRestricted = (context: FormsContext): CollectionBeforeChangeHook => async ({ data, operation, originalDoc, overrideAccess, req }) => {
+  if (operation !== 'update' || overrideAccess || !req.user || !context.options.access?.readRestricted) return data
+  const sees = await seesRestricted(context, req)
+  if (typeof sees !== 'object') return data
+  const id = originalDoc.id as number | string
+  const { forms, responses } = context.slugs
+  // Compared with the form itself and not with its latest draft, because the form decides.
+  const form = await req.payload.findByID({ collection: forms, id, draft: false, depth: 0, disableErrors: true, showHiddenFields: true, req, overrideAccess: true }) as unknown as Record<string, unknown> | null
+  const changed = fieldsIn(sees).filter((name) => name in data && plain(data[name]) !== plain(form?.[name]))
+  if (!changed.length || await formMatches(context, req, id, sees)) return data
+  if (!(await req.payload.count({ collection: responses, where: { form: { equals: id } }, req, overrideAccess: true })).totalDocs) return data
+  throw new APIError(`You can’t change ${changed.map((name) => `“${name}”`).join(', ')} on this form, because it decides who sees its restricted answers. Ask someone who may see them.`, 403, null, true)
 }
 
 /** Leaves restricted answers out before anything gets to someone who may not see them. Runs after they are decrypted. */

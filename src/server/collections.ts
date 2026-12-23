@@ -3,18 +3,16 @@ import { checkExtensions, outdated, validateDefinition, validateFollowUps, VERSI
 import { isRecord, stableStringify } from '../core/util.js'
 import { encryptionHooks } from './encrypt.js'
 import { idField } from './ids.js'
-import { likeForm } from './access.js'
+import { isAdminUser, likeForm, onVersions } from './access.js'
 import { createEndpoints, createResponseEndpoints } from './endpoints.js'
 import { planAutomatic } from './extensions.js'
 import { fileCollection } from './files.js'
-import { hideRestricted, noFilters, readFiles, restrictedFields, restrictedIn } from './restricted.js'
+import { hideRestricted, keepRestricted, noFilters, readFiles, restrictedFields, restrictedIn } from './restricted.js'
 import { upgradeDefinition, upgradeHooks, upgradeSettings } from './versions.js'
 import { latestVersion, type VersionDoc } from './live.js'
 import { claim, lockCollection, release } from './locks.js'
 import type { BuilderSettings, FormsContext } from './options.js'
 
-/** Sites often have customer logins too, so being signed in is not enough. */
-const isAdminUser: Access = ({ req }) => Boolean(req.user) && req.user?.collection === req.payload.config.admin.user
 const nobody: Access = () => false
 
 export function createCollections(context: FormsContext): CollectionConfig[] {
@@ -55,7 +53,7 @@ export function createCollections(context: FormsContext): CollectionConfig[] {
         custom,
       }),
     },
-    access: { create: manage, read: manage, readVersions: manage, update: manage, delete: manage },
+    access: { create: manage, read: manage, readVersions: onVersions(manage), update: manage, delete: manage },
     // No limit from Payload: it would remove what people saved themselves. `thinVersions` tidies up what the builder saved.
     versions: { drafts: true, maxPerDoc: 0 },
     fields: [
@@ -113,6 +111,7 @@ export function createCollections(context: FormsContext): CollectionConfig[] {
     endpoints: createEndpoints(context),
     hooks: {
       beforeChange: [
+        keepRestricted(context),
         async ({ data, originalDoc, operation, req }) => {
           // The builder says which version it started from, so two people can't undo each other's work unseen.
           const seen = req.query?.seen
@@ -129,9 +128,10 @@ export function createCollections(context: FormsContext): CollectionConfig[] {
         },
       ],
       afterChange: [
-        async ({ doc, operation, req }) => {
-          // Otherwise the form would be gone for whoever just made it, for example when it belongs to none of their teams.
-          if (operation === 'create' && req.user && req.query?.start === 'true') {
+        async ({ doc, operation, overrideAccess, req }) => {
+          // Payload can't check a query before something exists. Nobody may make a form for a team that isn't theirs, or
+          // one in the builder that is gone right away because it belongs to none.
+          if (operation === 'create' && req.user && !overrideAccess && (req.query?.start === 'true' || typeof await manage({ req }) === 'object')) {
             const mine = await req.payload.findByID({ collection: slugs.forms, id: doc.id, draft: true, depth: 0, disableErrors: true, req, overrideAccess: false })
             if (!mine) {
               // For databases without transactions. The user made it a moment ago.

@@ -1,21 +1,38 @@
 import type { Access, PayloadRequest, Where } from 'payload'
 import type { FormsContext } from './options.js'
 
+/** Sites often have customer logins too, so being signed in is not enough. */
+export const isAdminUser: Access = ({ req }) => Boolean(req.user) && req.user?.collection === req.payload.config.admin.user
+
+/** Puts a condition on something else than it was written for. Everything it says is kept, at any depth. */
+const rewrite = (where: Where, rename: (key: string) => string): Where => Object.fromEntries(Object.entries(where).map(([key, value]) =>
+  (/^(and|or)$/i.test(key) && Array.isArray(value) ? [key, value.map((part) => rewrite(part, rename))] : [rename(key), value]))) as Where
 /** Turns a condition on forms into one on what belongs to them. */
-export function ofForm(where: Where): Where {
-  return Object.fromEntries(Object.entries(where).map(([key, value]) =>
-    (/^(and|or)$/i.test(key) && Array.isArray(value) ? [key, value.map(ofForm)] : [`form.${key}`, value]))) as Where
+export const ofForm = (where: Where): Where => rewrite(where, (key) => `form.${key}`)
+
+/** Turns a condition on forms into one on Payload's own history of them. */
+export const onVersions = (manage: Access): Access => async (args) => {
+  const allowed = await manage(args)
+  return typeof allowed === 'object' ? rewrite(allowed, (key) => (key === 'id' ? 'parent' : `version.${key}`)) : allowed
 }
 
 /**
  * What belongs to a form is open to those who may do the same with the form.
  * It asks the finished collection, so rules count whoever added them: the
  * plugin's options, the site, or a plugin that keeps tenants apart.
+ *
+ * `access.manage` always counts as well. A site can let everyone read its
+ * forms, and that must never open the responses.
  */
-export const likeForm = ({ slugs }: FormsContext, operation: 'read' | 'update' | 'delete'): Access => async ({ req }) => {
+export const likeForm = ({ options, slugs }: FormsContext, operation: 'read' | 'update' | 'delete'): Access => async ({ req }) => {
+  const wheres: Where[] = []
   // Without an id: it would be the one of the response, and not of the form.
-  const allowed = await req.payload.collections[slugs.forms]!.config.access[operation]({ req })
-  return typeof allowed === 'object' ? ofForm(allowed) : allowed
+  for (const rule of [options.access?.manage ?? isAdminUser, req.payload.collections[slugs.forms]!.config.access[operation]]) {
+    const allowed = await rule({ req })
+    if (!allowed) return false
+    if (typeof allowed === 'object') wheres.push(ofForm(allowed))
+  }
+  return wheres.length > 1 ? { and: wheres } : wheres[0] ?? true
 }
 
 /** Whether a form meets a condition. The condition is the site's own, so it may use any field. */
@@ -23,3 +40,7 @@ export async function formMatches({ slugs }: FormsContext, req: Pick<PayloadRequ
   const { totalDocs } = await req.payload.count({ collection: slugs.forms, where: { and: [{ id: { equals: id } }, where] }, overrideAccess: true, ...('context' in req && { req }) })
   return totalDocs > 0
 }
+
+/** The fields of a form that a condition looks at. */
+export const fieldsIn = (where: Where): string[] => [...new Set(Object.entries(where).flatMap(([key, value]) =>
+  (/^(and|or)$/i.test(key) && Array.isArray(value) ? value.flatMap(fieldsIn) : [key.split('.')[0]!])))].filter((name) => name !== 'id')
