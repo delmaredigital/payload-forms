@@ -152,7 +152,7 @@ describe('deleting a response', () => {
     expect(await all(site, 'form-responses')).toEqual([])
   })
 
-  it('says so when someone else is getting a place at that moment, and leaves it there', async () => {
+  it('waits for someone who is getting a place at that moment, and says so when that takes too long', async () => {
     const site = await createSite({}, { mongo: 'fake-replica' })
     const { payload } = site
     const { id } = await site.createForm({ definition: limited(2) })
@@ -162,10 +162,14 @@ describe('deleting a response', () => {
     const transactionID = await payload.db.beginTransaction()
     await payload.db.updateOne({ collection: 'form-places' as never, id: register.id, data: { revision: register.revision + 1 }, req: { transactionID, payload } as never })
     const remove = () => site.request('DELETE', `/form-responses/${response.id}`, undefined, { as: site.tokens.editor })
+    let clock = Date.now()
+    const time = vi.spyOn(Date, 'now').mockImplementation(() => clock += 50)
     expect(await remove()).toMatchObject({ status: 409, body: { errors: [{ message: expect.stringContaining('getting a place') }] } })
     expect(await all(site, 'form-responses')).toHaveLength(1)
-    await payload.db.rollbackTransaction(transactionID!)
-    expect((await remove()).status).toBe(200)
+    time.mockRestore()
+    const [{ status }] = await Promise.all([remove(), new Promise((done) => setTimeout(done, 150)).then(() => payload.db.rollbackTransaction(transactionID!))])
+    expect(status).toBe(200)
+    expect(await all(site, 'form-responses')).toEqual([])
   })
 })
 
@@ -705,7 +709,7 @@ describe('saving a response while something else changes it, on MongoDB with tra
     let status = 0
     during = async (id) => { await set(id, { status: ['new', 'open'][++status % 2] }) }
     const start = Date.now()
-    vi.spyOn(Date, 'now').mockImplementation(() => start + tries * 5_000)
+    vi.spyOn(Date, 'now').mockImplementation(() => start + tries * 1_500)
     const reply = await site.request('PATCH', `/form-responses/${doc.id}`, { note: 'Called' }, as())
     expect([reply.status, reply.body.errors[0].message]).toEqual([409, 'Someone else changed this at the same moment. Try again.'])
     expect(tries).toBeGreaterThan(2)

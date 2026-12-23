@@ -1,4 +1,4 @@
-import { addDataAndFileToRequest, type Endpoint, type PayloadHandler, type PayloadRequest } from 'payload'
+import { addDataAndFileToRequest, APIError, type Endpoint, type PayloadHandler, type PayloadRequest } from 'payload'
 import { isConflict, isMongo, sayConflict } from './mongo.js'
 import { Starts, Undone } from './together.js'
 
@@ -34,7 +34,8 @@ async function isUnclear(reply: Response): Promise<boolean> {
 }
 
 async function untilSaved(req: PayloadRequest, save: PayloadHandler): Promise<Response> {
-  const starts = new Starts(req.payload)
+  // Someone is looking at a button. Hardly anything takes more than a second.
+  const starts = new Starts(req.payload, 5_000)
   // What was sent can be read only once. Without a body, Payload takes what is there.
   await addDataAndFileToRequest(req)
   Object.defineProperty(req, 'body', { value: null, configurable: true })
@@ -47,7 +48,8 @@ async function untilSaved(req: PayloadRequest, save: PayloadHandler): Promise<Re
       if (!starts.mayBeHidden || !(await isUnclear(reply)) || !(await starts.again(new Undone()))) return reply
     } catch (error) {
       if (await starts.again(error)) continue
-      throw isConflict(error) ? sayConflict('Someone else changed this at the same moment. Try again.') : error
+      // Those of the plugin say themselves what is going on.
+      throw isConflict(error) && !(error instanceof APIError) ? sayConflict('Someone else changed this at the same moment. Try again.') : error
     }
   }
 }

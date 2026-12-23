@@ -42,10 +42,10 @@ const UNCLEAR = 3
  * databases let them wait.
  */
 export class Starts {
-  private readonly until = Date.now() + PATIENCE
+  private readonly until: number
   private count = 0
   private unclear = 1
-  constructor(private readonly payload: Payload) {}
+  constructor(private readonly payload: Payload, patience = PATIENCE) { this.until = Date.now() + patience }
   /** `save` can catch such an error and go on, or take it for something else. A real problem is still there the next time. */
   get mayBeHidden() { return isMongo(this.payload) && this.unclear < UNCLEAR }
   /** Whether to begin again after an error. Waits a moment before. */
