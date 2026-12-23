@@ -14,7 +14,7 @@ let sent: [string, string, any][]
 const push = vi.fn()
 const settings = { slugs: { forms: 'forms', versions: 'form-versions', responses: 'form-responses', deliveries: 'form-deliveries', files: 'form-files', locks: 'form-locks', places: 'form-places', counts: 'form-counts' }, actions: [{ name: 'people/save', label: 'Add to people', hidden: true }], encrypted: false, uploads: false, restricted: false, extensions: [{ name: 'people', version: 1, admin: true }] as { name: string; version: number; admin?: boolean }[] }
 vi.mock('@payloadcms/ui', () => ({
-  DefaultEditView: () => null, SetStepNav: () => null, useAuth: () => ({ user: { email: 'me@example.com' } }), useDocumentDrawerContext: () => undefined, useListDrawer: () => [() => null, () => null, {}],
+  DefaultEditView: () => null, SetStepNav: () => null, useAuth: () => ({ user: { email: 'me@example.com' } }), useDocumentDrawerContext: () => undefined, useListDrawer: () => [() => null, () => null, {}], useTranslation: () => ({ i18n: { language: 'en', translations: {} } }),
   useConfig: () => ({ config: { collections: [], serverURL: '', routes: { api: '/api', admin: '/admin' } }, getEntityConfig: () => ({ admin: { custom: { payloadForms: settings } } }) }),
   useDocumentInfo: () => ({ id: doc?.id, data: doc, collectionSlug: 'forms', hasSavePermission: true, hasDeletePermission: true, hasPublishedDoc: false, setDocumentTitle: () => {} }),
 }))

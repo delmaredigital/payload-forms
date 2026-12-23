@@ -4,6 +4,7 @@ import {
 } from '../core/index.js'
 import { pruneParts } from '../core/calculation.js'
 import { valueFits } from '../core/validate.js'
+import { mark } from './translate.js'
 
 /*
  * Every change the builder makes to a form. Each function returns a new
@@ -155,9 +156,9 @@ export function freeLinkName(definition: FormDefinition, label: string): string 
   return name
 }
 export function linkProblem(definition: FormDefinition, { id, link }: Question): string | undefined {
-  if (!link) return 'It needs a name.'
-  if (!isLinkName(link)) return 'Start with a letter, and use only letters, numbers, - and _.'
-  if (linkedQuestions(definition).some((other) => other.id !== id && other.link.toLowerCase() === link.toLowerCase())) return 'Another question has this name.'
+  if (!link) return mark('It needs a name.')
+  if (!isLinkName(link)) return mark('Start with a letter, and use only letters, numbers, - and _.')
+  if (linkedQuestions(definition).some((other) => other.id !== id && other.link.toLowerCase() === link.toLowerCase())) return mark('Another question has this name.')
 }
 
 export function removeQuestion(definition: FormDefinition, id: string, types: QuestionTypes): FormDefinition {

@@ -1,5 +1,6 @@
 import { useEffect, useId, useRef, useState, type InputHTMLAttributes, type KeyboardEvent, type ReactNode, type Ref } from 'react'
 import { icons, type IconName } from './icons.js'
+import { useT } from './translate.js'
 
 export const Icon = ({ name, size = 16 }: { name: IconName; size?: number }) => (
   <svg aria-hidden="true" className="pfb-icon" width={size} height={size} viewBox="0 0 16 16"><path d={icons[name]} /></svg>
@@ -121,6 +122,7 @@ export function Menu({ label, icon, items }: { label: string; icon: IconName; it
 
 /** Asks before something that can't be undone. */
 export function Confirm({ title, children, action, onConfirm, onClose }: { title: string; children: ReactNode; action: string; onConfirm: () => void; onClose: () => void }) {
+  const t = useT()
   const ref = useRef<HTMLDialogElement>(null)
   const id = useId()
   useEffect(() => { if (!ref.current?.open) ref.current?.showModal?.() }, [])
@@ -129,7 +131,7 @@ export function Confirm({ title, children, action, onConfirm, onClose }: { title
       <h2 id={id}>{title}</h2>
       <p>{children}</p>
       <div className="pfb-dialog__actions">
-        <button type="button" className="pfb-button" onClick={onClose}>Cancel</button>
+        <button type="button" className="pfb-button" onClick={onClose}>{t('Cancel')}</button>
         <button type="button" className="pfb-button pfb-button--main" onClick={() => { onClose(); onConfirm() }}>{action}</button>
       </div>
     </dialog>

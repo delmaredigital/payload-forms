@@ -3,26 +3,29 @@ import { canLink, linkedQuestions, linkWith, resolveText, type Choice, type Give
 import { useEditor } from './editor.js'
 import { nameOf } from './meta.js'
 import * as ops from './ops.js'
+import { useT } from './translate.js'
 import { Check, Row, SelectRow, TextRow } from './ui.js'
 
 /** Whether a link may answer this question, and whether visitors see it at all. */
 export function LinkSettings({ question }: { question: Question }) {
+  const t = useT()
   const { definition, types, edit, read } = useEditor()
   const { id, link, hidden } = question
   if (!canLink(types.get(question.type)) && link === undefined) return null
+  const linkProblem = ops.linkProblem(definition, question)
   const set = (changes: Partial<Question>, tag?: string) => edit((form) => ops.updateQuestion(form, id, changes), tag && `${tag}:${id}`)
   return (
     <>
       <Check
-        label="A link can answer this" checked={link !== undefined} hint="Opens the form with this question filled in."
+        label={t('A link can answer this')} checked={link !== undefined} hint={t('Opens the form with this question filled in.')}
         onChange={(on) => set(on ? { link: ops.freeLinkName(definition, read(question.label).value || read(question.label).hint) } : { link: undefined, hidden: undefined })}
       />
       {link !== undefined && (
         <>
-          <TextRow label="Its name in the link" value={link} error={ops.linkProblem(definition, question)} hint={`As in ?${link}=…  Links you’ve already shared use this name.`} onChange={(value) => set({ link: value.trim() }, 'link')} />
+          <TextRow label={t('Its name in the link')} value={link} error={linkProblem && t(linkProblem)} hint={t('As in ?{name}=…  Links you’ve already shared use this name.', { name: link })} onChange={(value) => set({ link: value.trim() }, 'link')} />
           <Check
-            label="Hide it from visitors" checked={hidden === true} onChange={(on) => set({ hidden: on || undefined, ...(on && { required: undefined }) })}
-            hint="You still see the answer with each response. Anyone can change a link, so don’t rely on it for prices or access."
+            label={t('Hide it from visitors')} checked={hidden === true} onChange={(on) => set({ hidden: on || undefined, ...(on && { required: undefined }) })}
+            hint={t('You still see the answer with each response. Anyone can change a link, so don’t rely on it for prices or access.')}
           />
         </>
       )}
@@ -32,6 +35,7 @@ export function LinkSettings({ question }: { question: Question }) {
 
 /** One field for each question a link can answer. */
 export function LinkFields({ given, onChange }: { given: Given; onChange: (given: Given) => void }) {
+  const t = useT()
   const { definition, types, words, context } = useEditor()
   return linkedQuestions(definition).map((question) => {
     const { id, link, settings } = question
@@ -41,14 +45,14 @@ export function LinkFields({ given, onChange }: { given: Given; onChange: (given
     const label = nameOf(question, words)
     const choices = kind === 'choice' || kind === 'choices' ? (settings?.choices ?? []) as Choice[] : undefined
     if (choices && kind === 'choice') {
-      return <SelectRow key={id} label={label} value={String(value)} onChange={set} options={[{ value: '', label: 'Leave it empty' }, ...choices.map((choice) => ({ value: choice.id, label: resolveText(choice.label, context.locale, context.fallbackLocale) || 'Untitled' }))]} />
+      return <SelectRow key={id} label={label} value={String(value)} onChange={set} options={[{ value: '', label: t('Leave it empty') }, ...choices.map((choice) => ({ value: choice.id, label: resolveText(choice.label, context.locale, context.fallbackLocale) || t('Untitled') }))]} />
     }
     if (choices) {
       const picked = Array.isArray(value) ? value as string[] : []
       return (
         <fieldset key={id} className="pfb-row pfb-fieldset">
           <legend className="pfb-label">{label}</legend>
-          {choices.map((choice) => <Check key={choice.id} label={resolveText(choice.label, context.locale, context.fallbackLocale) || 'Untitled'} checked={picked.includes(choice.id)} onChange={(on) => set(on ? [...picked, choice.id] : picked.filter((one) => one !== choice.id))} />)}
+          {choices.map((choice) => <Check key={choice.id} label={resolveText(choice.label, context.locale, context.fallbackLocale) || t('Untitled')} checked={picked.includes(choice.id)} onChange={(on) => set(on ? [...picked, choice.id] : picked.filter((one) => one !== choice.id))} />)}
         </fieldset>
       )
     }
@@ -59,6 +63,7 @@ export function LinkFields({ given, onChange }: { given: Given; onChange: (given
 
 /** Writes a link that opens the form with some answers filled in. */
 export function LinkMaker({ liveURL }: { liveURL?: string }) {
+  const t = useT()
   const { definition } = useEditor()
   const [given, setGiven] = useState<Given>({})
   const [copied, setCopied] = useState(false)
@@ -70,18 +75,18 @@ export function LinkMaker({ liveURL }: { liveURL?: string }) {
   const url = `${address}${query && (address.includes('?') ? '&' : '?')}${query}${hash === undefined ? '' : `#${hash}`}`
   return (
     <section>
-      <h2>Links that fill in answers</h2>
+      <h2>{t('Links that fill in answers')}</h2>
       <div className="pfb-stack">
         <LinkFields given={given} onChange={(next) => { setGiven(next); setCopied(false) }} />
-        <Row label="Your link" hint={liveURL ? undefined : 'Put this after the address of the page that shows the form.'}>
+        <Row label={t('Your link')} hint={liveURL ? undefined : t('Put this after the address of the page that shows the form.')}>
           {(id, describedBy) => (
             <div className="pfb-copy">
-              <input id={id} aria-describedby={describedBy} className="pfb-input" readOnly value={url} placeholder="Choose an answer above" onFocus={(event) => event.target.select()} />
-              <button type="button" className="pfb-button" disabled={!query} onClick={() => { void navigator.clipboard.writeText(url).then(() => setCopied(true), () => {}) }}>{copied ? 'Copied' : 'Copy'}</button>
+              <input id={id} aria-describedby={describedBy} className="pfb-input" readOnly value={url} placeholder={t('Choose an answer above')} onFocus={(event) => event.target.select()} />
+              <button type="button" className="pfb-button" disabled={!query} onClick={() => { void navigator.clipboard.writeText(url).then(() => setCopied(true), () => {}) }}>{copied ? t('Copied') : t('Copy')}</button>
             </div>
           )}
         </Row>
-        <p role="status" className="pfb-sr">{copied ? 'The link is copied.' : ''}</p>
+        <p role="status" className="pfb-sr">{copied ? t('The link is copied.') : ''}</p>
       </div>
     </section>
   )

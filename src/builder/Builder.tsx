@@ -9,7 +9,7 @@ import { PayloadForm, type SendResult } from '../react/PayloadForm.js'
 import { createTexts } from '../react/texts.js'
 import { themes as builtInThemes, type Theme } from '../templates/index.js'
 import { Canvas } from './Canvas.js'
-import { DesignPanel, DesignStage, Device, DEVICES, Themes } from './Design.js'
+import { DesignPanel, DesignStage, Device, devices, Themes } from './Design.js'
 import { EditorContext, type Editor, type Selection, type TypeOptions } from './editor.js'
 import { FollowUps } from './FollowUps.js'
 import { Inspector } from './Inspector.js'
@@ -21,11 +21,12 @@ import { PlacesSettings } from './Places.js'
 import { builderStyles } from './styles.js'
 import { Stages } from './Stages.js'
 import { TestPanel } from './TestPanel.js'
+import { mark, TranslateContext, useT } from './translate.js'
 import { Check, Confirm, IconButton, Menu, NumberRow, Row, Segments, Select } from './ui.js'
 import { useAutosave, useDraft, type Draft } from './useDraft.js'
 
 const FONT_LABELS: Record<string, string> = {
-  inherit: 'Same as your site', sans: 'Sans serif', humanist: 'Humanist', geometric: 'Geometric', serif: 'Serif', oldStyle: 'Old style', slab: 'Slab', condensed: 'Condensed', rounded: 'Rounded', mono: 'Monospace',
+  inherit: mark('Same as your site'), sans: mark('Sans serif'), humanist: mark('Humanist'), geometric: mark('Geometric'), serif: mark('Serif'), oldStyle: mark('Old style'), slab: mark('Slab'), condensed: mark('Condensed'), rounded: mark('Rounded'), mono: mark('Monospace'),
 }
 
 const noOptions = {}
@@ -83,9 +84,10 @@ export interface BuilderProps extends BuilderExtensions {
 }
 
 type Mode = 'build' | 'design' | 'test' | 'settings'
-const MODES = [{ value: 'build', label: 'Build' }, { value: 'design', label: 'Design' }, { value: 'test', label: 'Test' }, { value: 'settings', label: 'Settings' }]
+const MODES = [{ value: 'build', label: mark('Build') }, { value: 'design', label: mark('Design') }, { value: 'test', label: mark('Test') }, { value: 'settings', label: mark('Settings') }]
 
 export function Builder(props: BuilderProps) {
+  const t = useT()
   const { initial, save, publish, unpublish, uploads = false, questionTypes, typeOptions = noOptions, extensions = noExtensions, messages, components, answerChecks, fonts: ownFonts, themes, locales, defaultLocale, origin, art = [] } = props
   const { draft, change, undo, redo, canUndo, canRedo } = useDraft(initial)
   const { definition } = draft
@@ -140,7 +142,7 @@ export function Builder(props: BuilderProps) {
   /* Editing */
   const types = useMemo(() => ops.typesFor(definition, new Map([...createQuestionTypes(questionTypes)].filter(([name]) => name !== 'file' || uploads))), [definition, questionTypes, uploads])
   const allTypes = useMemo(() => [...types.values()], [types])
-  const fonts = useMemo(() => ({ ...ownFonts, ...Object.fromEntries(Object.entries(fontStacks).map(([name, stack]) => [name, { label: FONT_LABELS[name] ?? name, stack }])) }), [ownFonts])
+  const fonts = useMemo(() => ({ ...ownFonts, ...Object.fromEntries(Object.entries(fontStacks).map(([name, stack]) => [name, { label: t(FONT_LABELS[name] ?? name), stack }])) }), [ownFonts, t])
   const stacks = useMemo(() => Object.fromEntries(Object.entries(fonts).map(([name, { stack }]) => [name, stack])), [fonts])
   const context = useMemo<FormContext>(() => ({ locale, fallbackLocale: defaultLocale, texts: createTexts(messages), messages, origin, types, components }), [locale, defaultLocale, messages, origin, types, components])
   // Newer than `definition` while several changes come before the next render. Each has to start from the one before it.
@@ -152,15 +154,16 @@ export function Builder(props: BuilderProps) {
     change({ definition: next }, tag)
   }, [change, props.readOnly])
   const editor = useMemo<Editor>(() => {
-    const words = { definition, types, locale, fallback: defaultLocale }
+    const words = { definition, types, locale, fallback: defaultLocale, t }
     return {
       definition, types, typeOptions, words, context, fonts, selected, select, edit, art, extensions, readOnly: props.readOnly === true, canRestrict: props.canRestrict === true, openLibrary: props.openLibrary, notify: setNotice,
       move: (moved) => {
         if (!moved) return false
         if ('blocked' in moved) {
           const { question, target, targetIsPage } = moved.blocked
-          const name = (text: typeof target) => plain(text, locale, defaultLocale) || 'Untitled'
-          setNotice(`“${name(question)}” has to stay before ${targetIsPage ? 'the page ' : ''}“${name(target)}”, which depends on it.`)
+          const name = (text: typeof target) => plain(text, locale, defaultLocale) || t('Untitled')
+          const names = { question: name(question), other: name(target) }
+          setNotice(targetIsPage ? t('“{question}” has to stay before the page “{other}”, which depends on it.', names) : t('“{question}” has to stay before “{other}”, which depends on it.', names))
           return false
         }
         setNotice('')
@@ -169,7 +172,7 @@ export function Builder(props: BuilderProps) {
       },
       read: (text) => ops.readText(text, locale, defaultLocale), write: (text, value) => ops.writeText(text, value, locale, defaultLocale),
     }
-  }, [definition, types, typeOptions, context, fonts, selected, edit, art, extensions, props.readOnly, props.canRestrict, props.openLibrary, locale, defaultLocale])
+  }, [definition, types, typeOptions, context, fonts, selected, edit, art, extensions, props.readOnly, props.canRestrict, props.openLibrary, locale, defaultLocale, t])
   // After undo, what was open may be gone.
   const exists = selected === 'confirmation' || (selected === 'welcome' ? Boolean(definition.welcome) : Boolean(ops.findPage(definition, selected) ?? ops.findQuestion(definition, selected)))
   useEffect(() => { if (!exists) select(definition.pages[0]!.id) }, [exists, definition])
@@ -191,20 +194,25 @@ export function Builder(props: BuilderProps) {
 
   const findProblems = (named: boolean): { message: string; id?: string }[] => {
     const issues = [
-      ...(!named || draft.title.trim() ? [] : [{ message: 'Give the form a name first. Only your team sees it.' }]),
-      ...validateDefinition(definition, types).map(({ message, id }) => ({ message, id })),
+      ...(!named || draft.title.trim() ? [] : [{ message: t('Give the form a name first. Only your team sees it.') }]),
+      ...validateDefinition(definition, types).map(({ message, id }) => ({ message: t.message(message), id })),
     ]
     // A broken form can make a follow-up look broken too, so its own problems come first.
-    if (!issues.length) issues.push(...validateFollowUps(draft.followUps, definition, types, props.actions?.filter(({ hidden }) => !hidden)).map(({ message }) => ({ message, id: 'followUps' })))
-    if (!issues.length) issues.push(...checkExtensions(extensions, draft.extensions, definition, types).map(({ message, id = 'followUps' }) => ({ message, id })))
+    if (!issues.length) issues.push(...validateFollowUps(draft.followUps, definition, types, props.actions?.filter(({ hidden }) => !hidden)).map(({ message }) => ({ message: t.message(message), id: 'followUps' })))
+    if (!issues.length) issues.push(...extensions.flatMap((extension) => {
+      const own = t.with(extension.translations)
+      return checkExtensions([extension], draft.extensions, definition, types).map(({ message, id = 'followUps' }) => ({ message: own.message(message), id }))
+    }))
     return issues
   }
   /** Says what the live form would. When that can't be known, it says so instead of thanking for answers nobody checked. */
   const sendTest = async ({ answers }: { answers: Answers }): Promise<SendResult> => {
     const issues = findProblems(false)
     setProblems(issues)
-    if (issues.length) return { ok: false, error: 'unavailable', message: 'These answers can’t be checked yet. Fix what’s listed above first.' }
-    return props.test ? props.test(draft, answers) : { ok: true }
+    if (issues.length) return { ok: false, error: 'unavailable', message: t('These answers can’t be checked yet. Fix what’s listed above first.') }
+    if (!props.test) return { ok: true }
+    const result = await props.test(draft, answers)
+    return !result.ok && result.message ? { ...result, message: t.message(result.message) } : result
   }
   const onPublish = async () => {
     const issues = findProblems(true)
@@ -223,19 +231,19 @@ export function Builder(props: BuilderProps) {
       if (!result) return
       if (result.ok) {
         setStatus({ published: true, changed: known.current !== draft })
-        setNotice(status.published ? 'Your changes are live.' : 'Your form is live.')
-      } else setProblems([{ message: result.message ?? 'The form couldn’t be published. Try again.' }])
+        setNotice(status.published ? t('Your changes are live.') : t('Your form is live.'))
+      } else setProblems([{ message: result.message ? t.message(result.message) : t('The form couldn’t be published. Try again.') }])
     } finally { setPublishing(false) }
   }
   const nameOfProblem = (id?: string) => {
-    if (id === 'followUps' || id === 'places') return 'Settings'
-    if (id === 'welcome' || id === 'confirmation') return id === 'welcome' ? 'Welcome page' : 'Thank-you page'
+    if (id === 'followUps' || id === 'places') return t('Settings')
+    if (id === 'welcome' || id === 'confirmation') return id === 'welcome' ? t('Welcome page') : t('Thank-you page')
     const place = id ? ops.findQuestion(definition, id) : undefined
     const page = id ? ops.findPage(definition, id) : undefined
-    return place ? plain(place.question.label, locale, defaultLocale) || `Question ${place.index + 1} on page ${place.pageIndex + 1}` : page ? `Page ${definition.pages.indexOf(page) + 1}` : ''
+    return place ? plain(place.question.label, locale, defaultLocale) || t('Question {number} on page {page}', { number: place.index + 1, page: place.pageIndex + 1 }) : page ? t('Page {number}', { number: definition.pages.indexOf(page) + 1 }) : ''
   }
 
-  const saveTexts: Record<typeof autosave.state, string> = { saved: 'Saved', waiting: 'Saving…', saving: 'Saving…', failed: 'Not saved.', conflict: '' }
+  const saveTexts: Record<typeof autosave.state, string> = { saved: t('Saved'), waiting: t('Saving…'), saving: t('Saving…'), failed: t('Not saved.'), conflict: '' }
   const start = (name: Mode) => {
     if (name === 'test') { setSeen(evaluateForm(definition, {}, types)); setAttempt((count) => count + 1) }
     setMode(name)
@@ -249,8 +257,8 @@ export function Builder(props: BuilderProps) {
     },
   }
   // The first extension is closest to the list. If one breaks, what is inside it is still there.
-  const outline = extensions.reduce<React.ReactNode>((children, { name, label, panels }) => (panels?.outline
-    ? <Boundary key={name} fallback={<><p role="alert" className="pfb-problem">“{label}” stopped working here.</p>{children}</>}><panels.outline {...around}>{children}</panels.outline></Boundary>
+  const outline = extensions.reduce<React.ReactNode>((children, { name, label, panels, translations }) => (panels?.outline
+    ? <Boundary key={name} fallback={<><p role="alert" className="pfb-problem">{t('“{name}” stopped working here.', { name: label })}</p>{children}</>}><TranslateContext value={t.with(translations)}><panels.outline {...around}><TranslateContext value={t}>{children}</TranslateContext></panels.outline></TranslateContext></Boundary>
     : children), <Outline />)
 
   return (
@@ -258,32 +266,32 @@ export function Builder(props: BuilderProps) {
       <style href="payload-forms-builder" precedence="medium">{builderStyles}</style>
       <div ref={root} className={`pfb${full ? ' pfb--full' : ''}`}>
         <div className="pfb-bar">
-          <input className="pfb-bar__title" aria-label="Name of the form" title="Only your team sees this name" placeholder="Name this form" value={draft.title} readOnly={props.readOnly} onChange={(event) => change({ title: event.target.value }, 'title')} />
+          <input className="pfb-bar__title" aria-label={t('Name of the form')} title={t('Only your team sees this name')} placeholder={t('Name this form')} value={draft.title} readOnly={props.readOnly} onChange={(event) => change({ title: event.target.value }, 'title')} />
           <span role="status" className={`pfb-status${autosave.state === 'failed' ? ' pfb-status--bad' : ''}`}>
-            {props.readOnly ? 'You can look, but not change this form.' : saveTexts[autosave.state]}
-            {autosave.state === 'failed' && <> {failure.current} <button type="button" className="pfb-link" onClick={() => void flush()}>Try again</button></>}
+            {props.readOnly ? t('You can look, but not change this form.') : saveTexts[autosave.state]}
+            {autosave.state === 'failed' && <> {t.message(failure.current)} <button type="button" className="pfb-link" onClick={() => void flush()}>{t('Try again')}</button></>}
           </span>
-          {locales && locales.length > 1 && <div style={{ width: 130 }}><Select aria-label="Language you’re editing" value={locale ?? ''} options={locales.map(({ code, label }) => ({ value: code, label }))} onChange={setLocale} /></div>}
-          <IconButton className="pfb-iconbutton--line" icon="undo" label="Undo" disabled={!canUndo} onClick={undo} />
-          <IconButton className="pfb-iconbutton--line" icon="redo" label="Redo" disabled={!canRedo} onClick={redo} />
-          <Segments label="Mode" value={mode} options={MODES} onChange={(value) => start(value as Mode)} />
-          <IconButton className="pfb-iconbutton--line" icon={full ? 'shrink' : 'expand'} label={full ? 'Leave full screen' : 'Full screen'} onClick={() => setFull(!full)} />
+          {locales && locales.length > 1 && <div style={{ width: 130 }}><Select aria-label={t('Language you’re editing')} value={locale ?? ''} options={locales.map(({ code, label }) => ({ value: code, label }))} onChange={setLocale} /></div>}
+          <IconButton className="pfb-iconbutton--line" icon="undo" label={t('Undo')} disabled={!canUndo} onClick={undo} />
+          <IconButton className="pfb-iconbutton--line" icon="redo" label={t('Redo')} disabled={!canRedo} onClick={redo} />
+          <Segments label={t('Mode')} value={mode} options={MODES.map(({ value, label }) => ({ value, label: t(label) }))} onChange={(value) => start(value as Mode)} />
+          <IconButton className="pfb-iconbutton--line" icon={full ? 'shrink' : 'expand'} label={full ? t('Leave full screen') : t('Full screen')} onClick={() => setFull(!full)} />
           <Menu
-            label="More" icon="more" items={[
-              ...(props.liveURL && published ? [{ label: 'Open the live form', onClick: () => window.open(props.liveURL, '_blank', 'noopener') }] : []),
-              ...(props.onDuplicate ? [{ label: 'Duplicate this form', onClick: props.onDuplicate }] : []),
-              ...(unpublish && published ? [{ label: 'Take it offline', onClick: () => setAsking('unpublish') }] : []),
-              ...(props.onDelete ? [{ label: 'Delete this form', danger: true, onClick: () => setAsking('delete') }] : []),
+            label={t('More')} icon="more" items={[
+              ...(props.liveURL && published ? [{ label: t('Open the live form'), onClick: () => window.open(props.liveURL, '_blank', 'noopener') }] : []),
+              ...(props.onDuplicate ? [{ label: t('Duplicate this form'), onClick: props.onDuplicate }] : []),
+              ...(unpublish && published ? [{ label: t('Take it offline'), onClick: () => setAsking('unpublish') }] : []),
+              ...(props.onDelete ? [{ label: t('Delete this form'), danger: true, onClick: () => setAsking('delete') }] : []),
             ]}
           />
-          {!props.readOnly && <button type="button" className="pfb-button pfb-button--main" disabled={publishing || (published && !changed)} onClick={() => void onPublish()}>{publishing ? 'Publishing…' : !published ? 'Publish' : changed ? 'Publish changes' : 'Published'}</button>}
+          {!props.readOnly && <button type="button" className="pfb-button pfb-button--main" disabled={publishing || (published && !changed)} onClick={() => void onPublish()}>{publishing ? t('Publishing…') : !published ? t('Publish') : changed ? t('Publish changes') : t('Published')}</button>}
         </div>
         {autosave.state === 'conflict' && (
-          <div role="alert" className="pfb-note pfb-note--bad"><span>Someone else changed this form, so your last changes weren’t saved. Reload to see theirs.</span><button type="button" className="pfb-link" onClick={() => location.reload()}>Reload</button></div>
+          <div role="alert" className="pfb-note pfb-note--bad"><span>{t('Someone else changed this form, so your last changes weren’t saved. Reload to see theirs.')}</span><button type="button" className="pfb-link" onClick={() => location.reload()}>{t('Reload')}</button></div>
         )}
-        {notice && <div role="status" className="pfb-note"><span>{notice}</span><button type="button" className="pfb-link" onClick={() => setNotice('')}>Dismiss</button></div>}
+        {notice && <div role="status" className="pfb-note"><span>{notice}</span><button type="button" className="pfb-link" onClick={() => setNotice('')}>{t('Dismiss')}</button></div>}
         {problems.length > 0 && (
-          <div role="alert"><ul className="pfb-problems" aria-label="Fix these before publishing">
+          <div role="alert"><ul className="pfb-problems" aria-label={t('Fix these before publishing')}>
             {problems.map(({ message, id }, index) => {
               const name = nameOfProblem(id)
               return <li key={index}><span>{message}</span>{id && name && <button type="button" className="pfb-link" onClick={() => { if (id === 'followUps' || id === 'places') setMode('settings'); else { select(id); setMode('build') } }}>{name}</button>}</li>
@@ -295,26 +303,26 @@ export function Builder(props: BuilderProps) {
           <div className="pfb-stage" style={{ flex: 1, overflowY: 'auto', background: 'var(--bg)', padding: 0 }}>
             <div className="pfb-settings">
               <section>
-                <h2>Taking responses</h2>
+                <h2>{t('Taking responses')}</h2>
                 <div className="pfb-stack">
-                  <Check label="This form takes responses" checked={draft.acceptingResponses} onChange={(acceptingResponses) => change({ acceptingResponses })} hint="Turn it off and publish to close the form. Visitors see that it’s closed." />
-                  <Row label="Close it by itself on" hint="In your own time zone. Leave it empty to keep the form open.">
+                  <Check label={t('This form takes responses')} checked={draft.acceptingResponses} onChange={(acceptingResponses) => change({ acceptingResponses })} hint={t('Turn it off and publish to close the form. Visitors see that it’s closed.')} />
+                  <Row label={t('Close it by itself on')} hint={t('In your own time zone. Leave it empty to keep the form open.')}>
                     {(id, describedBy) => <input id={id} aria-describedby={describedBy} className="pfb-input" style={{ maxWidth: 260 }} type="datetime-local" value={toLocalInput(draft.closesAt)} onChange={(event) => change({ closesAt: event.target.value ? new Date(event.target.value).toISOString() : null }, 'closesAt')} />}
                   </Row>
-                  <div style={{ maxWidth: 260 }}><NumberRow label="Delete responses after (days)" min={1} max={3650} placeholder="Never" value={draft.keepDays ?? undefined} onChange={(days) => { if (days === undefined || (Number.isInteger(days) && days > 0)) change({ keepDays: days ?? null }, 'keepDays') }} /></div>
-                  {draft.keepDays && placeLimits(definition).size > 0 ? <p className="pfb-note">A deleted response gives its place back. Keep responses until the event is over.</p> : null}
+                  <div style={{ maxWidth: 260 }}><NumberRow label={t('Delete responses after (days)')} min={1} max={3650} placeholder={t('Never')} value={draft.keepDays ?? undefined} onChange={(days) => { if (days === undefined || (Number.isInteger(days) && days > 0)) change({ keepDays: days ?? null }, 'keepDays') }} /></div>
+                  {draft.keepDays && placeLimits(definition).size > 0 ? <p className="pfb-note">{t('A deleted response gives its place back. Keep responses until the event is over.')}</p> : null}
                 </div>
               </section>
               <PlacesSettings />
               <LinkMaker liveURL={props.liveURL} />
               <section>
-                <h2>After someone sends it</h2>
+                <h2>{t('After someone sends it')}</h2>
                 <FollowUps followUps={draft.followUps ?? []} actions={props.actions ?? []} me={props.me} title={draft.title} onChange={(followUps, tag) => { if (!props.readOnly) change({ followUps }, tag) }} />
               </section>
-              {extensions.map(({ name, label, panels }) => panels?.form && (
+              {extensions.map(({ name, label, panels, translations }) => panels?.form && (
                 <section key={name}>
                   <h2>{label}</h2>
-                  <PanelBoundary label={label}>
+                  <PanelBoundary label={label} translations={translations}>
                     <div className="pfb-stack">
                       <panels.form
                         value={extensionData(draft.extensions, name)} definition={definition} locale={locale} readOnly={props.readOnly === true}
@@ -325,24 +333,24 @@ export function Builder(props: BuilderProps) {
                 </section>
               ))}
               <section>
-                <h2>Working through responses</h2>
+                <h2>{t('Working through responses')}</h2>
                 <Stages stages={draft.stages ?? []} onChange={(stages, tag) => { if (!props.readOnly) change({ stages }, tag) }} />
               </section>
               <section>
-                <h2>Template</h2>
-                <Check label="Offer this form as a template" checked={draft.template === true} onChange={(template) => change({ template })} hint="Your team can start new forms from it. Changes here don’t touch forms already made." />
+                <h2>{t('Template')}</h2>
+                <Check label={t('Offer this form as a template')} checked={draft.template === true} onChange={(template) => change({ template })} hint={t('Your team can start new forms from it. Changes here don’t touch forms already made.')} />
               </section>
             </div>
           </div>
         ) : (
           <div className="pfb-body">
-            <aside className="pfb-side" aria-label={mode === 'design' ? 'Themes' : 'Outline'}>{mode === 'design' ? <Themes themes={[...(themes ?? []), ...builtInThemes]} /> : mode === 'test' ? <Outline seen={seen} /> : outline}</aside>
+            <aside className="pfb-side" aria-label={mode === 'design' ? t('Themes') : t('Outline')}>{mode === 'design' ? <Themes themes={[...(themes ?? []), ...builtInThemes.map((theme) => ({ ...theme, name: t(theme.name) }))]} /> : mode === 'test' ? <Outline seen={seen} /> : outline}</aside>
             <main className="pfb-stage">
               {mode === 'build' && <Canvas />}
               {mode === 'design' && <DesignStage page={pageOfSelected} onPage={select} />}
               {mode === 'test' && (
                 <>
-                <div className="pfb-stage__tools" style={{ justifyContent: 'flex-end' }}><Segments label="Screen size" value={device} options={DEVICES} onChange={setDevice} /></div>
+                <div className="pfb-stage__tools" style={{ justifyContent: 'flex-end' }}><Segments label={t('Screen size')} value={device} options={devices(t)} onChange={setDevice} /></div>
                 <Device device={device}>
                   <PayloadForm
                     key={`${attempt}:${JSON.stringify(given)}`} form={{ id: 'test', version: 1, definition, checks: checksOf(draft.followUps, props.actions ?? []) }} answerChecks={answerChecks} locale={locale} fallbackLocale={defaultLocale} questionTypes={allTypes} components={components} fonts={stacks} messages={messages}
@@ -352,7 +360,7 @@ export function Builder(props: BuilderProps) {
                 </>
               )}
             </main>
-            <aside ref={panel} className={`pfb-panel${mode === 'build' ? ' pfb-panel--early' : ''}`} aria-label={mode === 'test' ? 'What’s happening' : 'Settings'}>
+            <aside ref={panel} className={`pfb-panel${mode === 'build' ? ' pfb-panel--early' : ''}`} aria-label={mode === 'test' ? t('What’s happening') : t('Settings')}>
               {mode === 'build' && <Inspector />}
               {mode === 'design' && <DesignPanel page={pageOfSelected} />}
               {mode === 'test' && seen && <TestPanel seen={seen} given={given} onGiven={setGiven} onRestart={() => start('test')} />}
@@ -360,13 +368,13 @@ export function Builder(props: BuilderProps) {
           </div>
         )}
         {asking === 'unpublish' && (
-          <Confirm title="Take this form offline?" action="Take it offline" onClose={() => setAsking(undefined)} onConfirm={async () => {
+          <Confirm title={t('Take this form offline?')} action={t('Take it offline')} onClose={() => setAsking(undefined)} onConfirm={async () => {
             const result = await autosave.exclusive(unpublish!)
             if (!result) return
-            if (result.ok) { setStatus({ published: false, changed: true }); setNotice('The form is offline. Its responses are still here.') } else setProblems([{ message: result.message ?? 'That didn’t work. Try again.' }])
-          }}>Visitors can’t open it anymore. Its responses stay, and you can publish it again.</Confirm>
+            if (result.ok) { setStatus({ published: false, changed: true }); setNotice(t('The form is offline. Its responses are still here.')) } else setProblems([{ message: result.message ? t.message(result.message) : t('That didn’t work. Try again.') }])
+          }}>{t('Visitors can’t open it anymore. Its responses stay, and you can publish it again.')}</Confirm>
         )}
-        {asking === 'delete' && <Confirm title="Delete this form?" action="Delete" onClose={() => setAsking(undefined)} onConfirm={props.onDelete!}>This can’t be undone. A form that already has responses can’t be deleted until they are.</Confirm>}
+        {asking === 'delete' && <Confirm title={t('Delete this form?')} action={t('Delete')} onClose={() => setAsking(undefined)} onConfirm={props.onDelete!}>{t('This can’t be undone. A form that already has responses can’t be deleted until they are.')}</Confirm>}
       </div>
     </EditorContext>
   )

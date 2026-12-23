@@ -6,6 +6,7 @@ import { createTexts } from '../react/texts.js'
 import type { Template } from '../templates/index.js'
 import * as ops from './ops.js'
 import { builderStyles } from './styles.js'
+import { useT } from './translate.js'
 import { Select } from './ui.js'
 
 /** The first thing a visitor would see, drawn small. */
@@ -51,22 +52,23 @@ export interface TemplatePickerProps {
 }
 
 export function TemplatePicker({ templates, own = [], onPick, busy, error, origin, questionTypes, components, fonts }: TemplatePickerProps) {
+  const t = useT()
   const [search, setSearch] = useState('')
   const [category, setCategory] = useState('')
   const cards = [
-    ...own.map(({ id, name, definition, rest }) => ({ key: `own:${id}`, name, description: 'Saved by your team', category: 'Your team’s', definition, rest })),
+    ...own.map(({ id, name, definition, rest }) => ({ key: `own:${id}`, name, description: t('Saved by your team'), category: t('Your team’s'), definition, rest })),
     ...templates.map((template) => ({ ...template, key: template.id, rest: { followUps: template.followUps, extensions: template.extensions } as TemplateRest })),
   ].filter((card) => (!category || card.category === category) && `${card.name} ${card.description} ${card.category}`.toLowerCase().includes(search.trim().toLowerCase()))
-  const categories = [...(own.length ? ['Your team’s'] : []), ...new Set(templates.map((template) => template.category as string))]
+  const categories = [...(own.length ? [t('Your team’s')] : []), ...new Set(templates.map((template) => template.category as string))]
   const context = (definition: FormDefinition): FormContext => ({ origin, components, texts: createTexts(), types: ops.typesFor(definition, questionTypes ? createQuestionTypes(questionTypes) : defaultQuestionTypes) })
   return (
     <div className="pfb pfb-start">
       <style href="payload-forms-builder" precedence="medium">{builderStyles}</style>
       <div className="pfb-start__head">
-        <div><h2>Start a form</h2><p>Pick the closest one. You can change everything about it.</p></div>
+        <div><h2>{t('Start a form')}</h2><p>{t('Pick the closest one. You can change everything about it.')}</p></div>
         <div className="pfb-start__tools">
-          <input className="pfb-input" type="search" aria-label="Search templates" placeholder="Search templates" value={search} onChange={(event) => setSearch(event.target.value)} />
-          <Select aria-label="Category" value={category} options={[{ value: '', label: 'All categories' }, ...categories.map((name) => ({ value: name, label: name }))]} onChange={setCategory} />
+          <input className="pfb-input" type="search" aria-label={t('Search templates')} placeholder={t('Search templates')} value={search} onChange={(event) => setSearch(event.target.value)} />
+          <Select aria-label={t('Category')} value={category} options={[{ value: '', label: t('All categories') }, ...categories.map((name) => ({ value: name, label: name }))]} onChange={setCategory} />
         </div>
       </div>
       {error && <p role="alert" className="pfb-problem" style={{ marginBottom: 16 }}>{error}</p>}
@@ -77,7 +79,7 @@ export function TemplatePicker({ templates, own = [], onPick, busy, error, origi
           </button>
         ))}
       </div>
-      {!cards.length && <p role="status">No template matches. Try another word, or start with a blank form.</p>}
+      {!cards.length && <p role="status">{t('No template matches. Try another word, or start with a blank form.')}</p>}
     </div>
   )
 }
