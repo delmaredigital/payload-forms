@@ -1,5 +1,5 @@
 import type { CollectionConfig } from 'payload'
-import { extensionData, fullName, isExtensionName, isShortName, validateFollowUps, withFullNames, type ActionInfo, type AnswerCheck, type ExtensionCheck, type FollowUp, type FormDefinition, type Question, type QuestionType, type QuestionTypes } from '../core/index.js'
+import { extensionData, fullName, isExtensionName, isShortName, ownError, validateFollowUps, withFullNames, type ActionInfo, type AnswerCheck, type ExtensionCheck, type FollowUp, type FormDefinition, type Question, type QuestionType, type QuestionTypes } from '../core/index.js'
 import { isRecord } from '../core/util.js'
 import type { FormAction } from './actions.js'
 import type { FormsPluginOptions, SaveArgs, SaveResult, Slugs, VerifyArgs } from './options.js'
@@ -81,6 +81,10 @@ function named(extension: ServerExtension, fail: (message: string) => never): Se
     ...extension,
     questionTypes: list(questionTypes).map((type) => ({ ...type, name: fullName(name, type.name) })),
     answerChecks: withFullNames(name, answerChecks),
+    ...(extension.save && { save: async (args: Parameters<NonNullable<ServerExtension['save']>>[0]) => {
+      const wrong = await extension.save!(args)
+      return wrong && Object.fromEntries(Object.entries(wrong).map(([question, error]) => [question, ownError(name, error)]))
+    } }),
     actions: list(actions).map((action) => ({
       ...action, name: fullName(name, action.name),
       ...(action.inputs && { inputs: action.inputs.map((input) => ({

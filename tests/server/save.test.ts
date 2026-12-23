@@ -72,6 +72,13 @@ it('gives extensions their settings, and asks them first', async () => {
   expect(order).toEqual([{ list: 'new' }, 'site'])
 })
 
+it('names an extension’s own errors like its other ones', async () => {
+  const site = await open({ extensions: [{ name: 'crm', save: () => ({ email: { code: 'known' }, diet: { code: 'required' } }) }] })
+  const { id } = await site.createForm()
+  expect(await send(site, id, 'a@example.com')).toMatchObject({ body: { answers: { email: { code: 'crm/known' }, diet: { code: 'required' } } } })
+  expect(save).not.toHaveBeenCalled()
+})
+
 it.skipIf(process.env.POSTGRES_URL)('says at the start when the database can’t do it', async () => {
   await expect(createSite({ submissions: { save } })).rejects.toThrow(/transactionOptions/)
 })
