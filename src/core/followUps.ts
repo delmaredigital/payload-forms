@@ -21,6 +21,8 @@ export interface EmailFollowUp {
   /** The question whose answer the recipient replies to. */
   replyTo?: string
   when?: Rule
+  for?: FollowUpFor
+  after?: FollowUpAfter
 }
 export interface ActionFollowUp {
   id: string
@@ -30,7 +32,15 @@ export interface ActionFollowUp {
   /** Which question fills which of its inputs. */
   inputs?: Record<string, string>
   when?: Rule
+  for?: FollowUpFor
+  after?: FollowUpAfter
 }
+/** On forms with a payment. Default: `payment`, once someone has paid. Someone with nothing to pay, or on the waiting list, isn't kept waiting for it. */
+export type FollowUpAfter = 'payment' | 'sending'
+export const FOLLOW_UPS_AFTER: readonly FollowUpAfter[] = ['payment', 'sending']
+/** On forms with a waiting list. Default: `confirmed`, once someone has a place, which can be later. `waiting` runs when they join the list. */
+export type FollowUpFor = 'confirmed' | 'waiting' | 'everyone'
+export const FOLLOW_UPS_FOR: readonly FollowUpFor[] = ['confirmed', 'waiting', 'everyone']
 export type FollowUp = EmailFollowUp | ActionFollowUp
 
 /** An action as editors pick it. */
@@ -72,14 +82,23 @@ export function checksOf(followUps: unknown, actions: readonly ActionInfo[], app
 }
 export interface FollowUpIssue { id?: string; message: string }
 
+/** Stand for the address of the payment and for its amount. No question can have such an id. */
+export const PAYMENT_LINK = '_payment'
+export const PAYMENT_AMOUNT = '_amount'
 const PLACEHOLDER = /\{\{\s*([A-Za-z0-9_-]+)\s*\}\}/g
 export const isEmail = (value: unknown): value is string => {
   const parsed = defaultQuestionTypes.get('email')!.parse(value, {})
   return 'value' in parsed && parsed.value === value
 }
 const textsOf = (text: unknown): string[] => (typeof text === 'string' ? [text] : isRecord(text) ? Object.values(text).filter((value) => typeof value === 'string') : [])
+const allPlaceholders = (text: unknown): string[] => textsOf(text).flatMap((value) => [...value.matchAll(PLACEHOLDER)].map((match) => match[1]!))
 /** The question ids a text puts answers in for. */
-export const placeholdersIn = (text: unknown): string[] => textsOf(text).flatMap((value) => [...value.matchAll(PLACEHOLDER)].map((match) => match[1]!)).filter((id) => id !== 'answers')
+export const placeholdersIn = (text: unknown): string[] => allPlaceholders(text).filter((id) => id !== 'answers' && id !== PAYMENT_LINK && id !== PAYMENT_AMOUNT)
+/** Whether an email says something about the payment. */
+export const mentionsPayment = ({ subject, message }: Pick<EmailFollowUp, 'subject' | 'message'>): boolean => [subject, message].some((text) => allPlaceholders(text).some((id) => id === PAYMENT_LINK || id === PAYMENT_AMOUNT))
+
+/** Whether an email has the address where someone pays. */
+export const linksToPayment = (followUps: unknown): boolean => Array.isArray(followUps) && followUps.some((followUp) => isRecord(followUp) && allPlaceholders(followUp.message).includes(PAYMENT_LINK))
 
 /** The questions an email needs the answers to, in the language it is sent in. */
 export const answersIn = ({ to, replyTo, ...email }: EmailFollowUp, locale?: string): 'all' | Set<string> => {
@@ -134,6 +153,7 @@ export function validateFollowUps(input: unknown, definition: FormDefinition, ty
       // The address would be in every email.
       else if (replyTo !== undefined && asked(replyTo)?.restricted) add('replies can’t go to an answer that only some people may see.')
       if ([...placeholdersIn(subject), ...placeholdersIn(message)].some((id) => !asked(id))) add('the text uses an answer to a question that is no longer in the form.')
+      if (!definition.payment && mentionsPayment({ subject, message } as EmailFollowUp)) add('the text mentions the payment, but this form no longer has one.')
     } else if (followUp.type === 'action') {
       const action = actions.find(({ name }) => name === followUp.action)
       if (!action) return void add('this site no longer offers this action.')
@@ -148,6 +168,8 @@ export function validateFollowUps(input: unknown, definition: FormDefinition, ty
         else if (question && required && !alwaysAnswered(question, followUp.when)) add(`“${label}” needs an answer every time. Let its question always show and be required, or have this happen only when it’s answered.`)
       }
     } else add('this kind of follow-up is not known.')
+    if (followUp.for !== undefined && !FOLLOW_UPS_FOR.includes(followUp.for as FollowUpFor)) issues.push({ id, message: `${at} says for whom it is in a way this site doesn’t know.` })
+    if (followUp.after !== undefined && !FOLLOW_UPS_AFTER.includes(followUp.after as FollowUpAfter)) issues.push({ id, message: `${at} says when it happens in a way this site doesn’t know.` })
     if (followUp.when !== undefined) {
       const { when } = followUp
       const good = isRecord(when) && (when.match === 'all' || when.match === 'any') && Array.isArray(when.conditions) && when.conditions.length > 0 && when.conditions.every((condition) => {
@@ -219,8 +241,10 @@ export interface EmailContent { subject: string; text: string; html: string }
  * `toVisitor` leaves out typed answers that contain a link or another email
  * address: anybody can enter someone else's address, and the site must not send
  * that person a stranger's link. Restricted answers are never written out.
+ *
+ * `payment` has the amount as people read it, and the address where they pay or see how it stands.
  */
-export function writeEmail(followUp: EmailFollowUp, answered: readonly AnsweredQuestion[], { locale, toVisitor }: { locale?: string; toVisitor?: boolean } = {}): EmailContent {
+export function writeEmail(followUp: EmailFollowUp, answered: readonly AnsweredQuestion[], { locale, toVisitor, payment }: { locale?: string; toVisitor?: boolean; payment?: { amount: string; link?: string } } = {}): EmailContent {
   const recipient = 'question' in followUp.to ? followUp.to.question : undefined
   const safe = ({ id, type, text, restricted }: AnsweredQuestion) => {
     // Emails get forwarded, and nobody can take them back.
@@ -231,8 +255,15 @@ export function writeEmail(followUp: EmailFollowUp, answered: readonly AnsweredQ
     return toVisitor && !known && mayBecomeLink(text) ? '…' : text
   }
   const byId = new Map(answered.map((item) => [item.id, safe(item)]))
+  if (payment) byId.set(PAYMENT_AMOUNT, payment.amount)
   const fill = (text: string, all: string, wrap: (value: string) => string) => text.replace(PLACEHOLDER, (_, id: string) => (id === 'answers' ? all : wrap(byId.get(id) ?? '')))
-  const message = resolveText(followUp.message, locale)
+  // Our own address, so it may become a link. What would end the link or read as formatting is written the other way.
+  const address = payment?.link?.replace(/[()*[\]]/g, (char) => `%${char.charCodeAt(0).toString(16).toUpperCase()}`)
+  const withLink = (linked: boolean) => resolveText(followUp.message, locale)
+    // For someone with nothing to pay, only its words stay.
+    .replace(address ? /$^/ : /\[([^\]\n]*)\]\(\{\{\s*_payment\s*\}\}\)/g, '$1')
+    .replace(/(\]\()?\{\{\s*_payment\s*\}\}/g, (_, inside: string | undefined) => (!address ? inside ?? '' : inside ? `](${address}` : linked ? `[${address}](${address})` : address))
+  const message = withLink(true)
   const asLine = (value: string) => value.replace(/\s+/g, ' ').trim()
   const list = answered.map((item) => `${item.question}\n${safe(item)}`).join('\n\n')
   const table = `</p><table role="presentation" cellpadding="0" cellspacing="0" style="border-collapse:collapse;width:100%;margin:0 0 16px">${answered.map((item) =>
@@ -243,7 +274,7 @@ export function writeEmail(followUp: EmailFollowUp, answered: readonly AnsweredQ
   const html = paragraphs.map((paragraph) => `<p style="margin:0 0 16px">${fill(paragraph, table, (value) => escapeHtml(value).replace(/\n/g, '<br>'))}</p>`).join('').replaceAll('<p style="margin:0 0 16px"></p>', '')
   return {
     subject: asLine(fill(resolveText(followUp.subject, locale), '', asLine)).slice(0, 200),
-    text: fill(message.replace(LINK, '$1 ($2)').replace(/\*\*([^*\n]+)\*\*/g, '$1').replace(/\*([^*\n]+)\*/g, '$1'), list, (value) => value),
+    text: fill(withLink(false).replace(LINK, '$1 ($2)').replace(/\*\*([^*\n]+)\*\*/g, '$1').replace(/\*([^*\n]+)\*/g, '$1'), list, (value) => value),
     html: `<!doctype html><html><body style="margin:0;padding:24px;font:16px/1.5 -apple-system,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;color:#1a1a1a"><div style="max-width:600px;margin:0 auto">${html}</div></body></html>`,
   }
 }

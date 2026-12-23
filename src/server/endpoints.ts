@@ -1,34 +1,50 @@
 import { commitTransaction, headersWithCors, initTransaction, killTransaction, type Endpoint, type Payload, type PayloadRequest, type Where } from 'payload'
-import { checkAnswers, checkFile, checksOf, evaluateForm, extensionData, fileType, misfits, missingTypes, outdated, readAnswers, ruleHolds, validateDefinition, validateFollowUps, type AnswerError, type FileSettings, type FormDefinition } from '../core/index.js'
+import { checkAnswers, checkFile, checksOf, evaluateForm, extensionData, fileType, FORM_POOL, getSteps, misfits, missingTypes, outdated, placeLimits, readAnswers, readStages, openBehindPrice, paymentDue, PAYMENT_STATES, priceBasis, ruleHolds, sayStage, validateDefinition, validateFollowUps, type AnswerError, type Evaluation, type FileSettings, type FormDefinition } from '../core/index.js'
 import { isRecord, own } from '../core/util.js'
-import { findLive, followUpsOf, forVisitors, toId, type FormLookup, type VersionDoc } from './live.js'
-import type { FormsContext, VerifyArgs } from './options.js'
+import { findFor, findLive, followUpsOf, forVisitors, latestVersion, toId, toIdOf, type FormLookup, type VersionDoc } from './live.js'
+import type { FormsContext, SaveArgs, VerifyArgs } from './options.js'
 import { art } from './art.js'
+import { createDraftEndpoint } from './drafts.js'
+import { changeBooking } from './bookings.js'
 import { columns, heading, responseRow, row } from './csv.js'
+import { addCounts, isCounted } from './counts.js'
 import { deleteExpired, deliver, deliverDue, planFollowUps } from './followUps.js'
+import { readBytes, readJson, reply } from './http.js'
 import { contentFits, deleteAbandonedFiles, findFiles, maxFileBytes, storeFile, tooManyWaiting } from './files.js'
+import { createInsightsEndpoints } from './insights.js'
 import { safeMessage } from './log.js'
 import { newId } from './ids.js'
-import { cancel, complete, digestOf, findStarted, settleStarted, type StartedResponse, type Todo } from './responses.js'
+import { finishDeletions } from './deletions.js'
+import { alone, startSteps } from './mongo.js'
+import { belongsTo, checkPayment, clearRefused, keepOrphan, noteRefused, pay, PAYMENT_LABELS, paymentStatus, payingLink, readToken, readyFor, RETURN, returnPage, sayNotReady, settleOverdue, settlePayment, startPayment, stopPaying, tokenOf, warningsFor, type PaymentStatus, type Startable } from './payments.js'
+import { openRegister, placesNow, type Booking, type Full } from './places.js'
+import { cancel, complete, digestOf, findStarted, lookAgain, settleStarted, type Completed, type StartedResponse, type Todo } from './responses.js'
 import { createMemoryStore } from './rateLimit.js'
-import { restrictedIn } from './restricted.js'
+import { inTurn } from './turns.js'
+import { assertTogether, forSaving, savesTogether, Starts } from './together.js'
+import { restrictedIn, withResults } from './restricted.js'
 import { planAutomatic } from './extensions.js'
 import { upgradeDefinition, upgradeSettings } from './versions.js'
 
 export type SubmitErrorCode =
   | 'badRequest' | 'tooLarge' | 'tooManyRequests' | 'notFound' | 'notAllowed'
-  | 'closed' | 'formChanged' | 'keyUsed' | 'badFile' | 'invalidAnswers' | 'verificationFailed' | 'unavailable'
+  | 'closed' | 'full' | 'formChanged' | 'keyUsed' | 'badFile' | 'invalidAnswers' | 'verificationFailed' | 'unavailable'
 
 /** The reply to a file. `file` stands for it when the form is sent. */
 export type UploadResult = { ok: true; file: string } | { ok: false; error: SubmitErrorCode; /** For `badFile`. */ problem?: AnswerError }
 
 export type SubmitResult =
-  | { ok: true }
+  | { ok: true; /** Only for forms that can be full. */ booking?: 'confirmed' | 'waiting'; /** Only when there is something to pay. */ payment?: PaymentToMake }
   | { ok: false; error: SubmitErrorCode; /** By question id, for `invalidAnswers`. */ answers?: Record<string, AnswerError> }
+
+/** How a payment stands, and what lets the visitor ask again. */
+export type PaymentToMake = PaymentStatus & { token: string }
+/** The reply when a visitor asks about their payment. */
+export type PaymentResult = { ok: true; payment: PaymentStatus } | { ok: false; error: SubmitErrorCode }
 
 const STATUS: Record<SubmitErrorCode, number> = {
   badRequest: 400, tooLarge: 413, tooManyRequests: 429, notFound: 404, notAllowed: 403,
-  closed: 410, formChanged: 409, keyUsed: 409, invalidAnswers: 422, badFile: 422, verificationFailed: 403, unavailable: 503,
+  closed: 410, full: 409, formChanged: 409, keyUsed: 409, invalidAnswers: 422, badFile: 422, verificationFailed: 403, unavailable: 503,
 }
 
 export function createEndpoints(context: FormsContext): Endpoint[] {
@@ -42,16 +58,33 @@ export function createEndpoints(context: FormsContext): Endpoint[] {
 
   const refuse = (req: PayloadRequest, error: SubmitErrorCode, answers?: Record<string, AnswerError>) =>
     reply(req, { ok: false, error, ...(answers && { answers }) } satisfies SubmitResult, STATUS[error])
-  const accept = (req: PayloadRequest) => reply(req, { ok: true } satisfies SubmitResult, 200)
+  const accept = (req: PayloadRequest, booking?: Booking | null, payment?: PaymentToMake) =>
+    reply(req, { ok: true, ...((booking === 'confirmed' || booking === 'waiting') && { booking }), ...(payment && { payment }) } satisfies SubmitResult, 200)
+  /** Where they pay, for what was just sent. If that can't be found out now, they can still ask for it: the response is stored. */
+  const toPay = async (payload: Payload, response: Pick<StartedResponse, 'id' | 'form'>, may: Startable): Promise<PaymentToMake | undefined> => {
+    const token = tokenOf(payload, response)
+    const status = await pay(context, payload, response.id, may).catch((error: unknown) => {
+      payload.logger.error({ msg: `[payload-forms] could not open the payment page for response ${response.id}: ${safeMessage(error)}` })
+      return paymentStatus(context, payload, response.id)
+    })
+    return status && { ...status, token }
+  }
+  /** Points at the choice that is full, or at the question how many are coming. */
+  const refuseFull = (req: PayloadRequest, { places }: FormDefinition, { full, left, never }: Full) => {
+    const problem = (pool: string): AnswerError => (!left.get(pool) ? { code: 'choiceFull' } : places?.showLeft && !never ? { code: 'placesLeft', limit: left.get(pool)! } : { code: 'notEnoughPlaces' })
+    if (full.includes(FORM_POOL) && (!left.get(FORM_POOL) || !places?.countBy)) return refuse(req, 'full')
+    return refuse(req, 'invalidAnswers', Object.fromEntries(full.map((pool) => [pool === FORM_POOL ? places!.countBy! : pool.split(':')[0]!, problem(pool)])))
+  }
 
   const read: Endpoint = {
     path: '/:id/live', method: 'get',
     handler: async (req) => {
-      const live = await findLive(context, req.payload, req.routeParams?.id, req)
+      const { live, returned } = await findFor(context, req.payload, req.routeParams?.id, req.query?.[RETURN], req)
       if (!live) return refuse(req, 'notFound')
       if (!(await mayRespond({ req, form: live.form }))) return refuse(req, 'notAllowed')
-      if (live.closed) return refuse(req, 'closed')
-      return reply(req, forVisitors(context, live), 200)
+      // Someone who comes back from paying still sees how that went.
+      if (live.closed && !returned) return refuse(req, 'closed')
+      return reply(req, forVisitors(context, live, await placesNow(context, req.payload, live.form.id, live.latest)), 200)
     },
   }
 
@@ -65,7 +98,10 @@ export function createEndpoints(context: FormsContext): Endpoint[] {
     // What only happens for some responses asks for something only of those. The browser wasn't told.
     const late = Object.fromEntries(Object.entries(checksOf(followUps, actions, ({ when }) => when !== undefined && ruleHolds(when, seen)))
       .map(([id, names]) => [id, names.filter((name) => !own(always, id)?.includes(name))] as const).filter(([, names]) => names.length))
-    return { seen, errors: Object.keys(late).length ? run(late).errors : {} }
+    if (!Object.keys(late).length) return { seen, errors: {} }
+    // With what the late checks refused of hidden answers left out.
+    const both = run(Object.fromEntries([...new Set([...Object.keys(always), ...Object.keys(late)])].map((id) => [id, [...own(always, id) ?? [], ...own(late, id) ?? []]])))
+    return { seen: both, errors: both.errors }
   }
 
   const submit: Endpoint = {
@@ -102,20 +138,21 @@ export function createEndpoints(context: FormsContext): Endpoint[] {
 
       const digest = digestOf(context, payload, form.id, key, body.answers)
       /** The reply when this was sent before, for example when the connection dropped during the first reply. */
-      const repeated = async () => {
+      const repeated = async (again = false): Promise<Response | undefined> => {
         const started = await findStarted(context, payload, form.id, key)
         if (!started) return
         if (started.digest && started.digest !== digest) return refuse(req, 'keyUsed')
         try {
           // The first request may have stopped halfway, or still be at it.
-          const ready = await complete(context, payload, started)
-          if (!ready) {
+          const done = await complete(context, payload, started)
+          if ('refused' in done) {
             // It can't be accepted anymore. Make room, so the next try can say what is missing.
-            await cancel(context, payload, started.id)
-            return refuse(req, 'unavailable')
+            // Unless the first request was luckier a moment ago: then it's stored, and that counts.
+            if (!(await cancel(context, payload, started.id))) return again ? refuse(req, 'unavailable') : await repeated(true)
+            return done.refused === 'full' ? refuseFull(req, latest.definition, done) : refuse(req, 'unavailable')
           }
-          if (ready.length) await followUp(payload, live, ready)
-          return accept(req)
+          if (done.ready.length) await followUp(payload, live, done.ready)
+          return accept(req, done.booking, started.payment ? await toPay(payload, started, { mayStart: !live.closed, paused: live.paused }) : undefined)
         } catch (error) {
           payload.logger.error({ msg: `[payload-forms] could not complete response ${started.id}: ${safeMessage(error)}` })
           return refuse(req, 'unavailable')
@@ -127,14 +164,28 @@ export function createEndpoints(context: FormsContext): Endpoint[] {
 
       const version = await usableVersion(req, form.id, latest, body.version as number)
       if (!version) return refuse(req, 'formChanged')
+      // The browser says which version it shows. Nobody may pay an older price that way, or none.
+      if (version !== latest && priceBasis(version.definition, types) !== priceBasis(latest.definition, types)) return refuse(req, 'formChanged')
 
       const { seen, errors: wrong } = evaluate(version, body.answers)
       if (Object.keys(wrong).length) return refuse(req, 'invalidAnswers', wrong)
       // Whoever restricts a question expects that from then on, also from those who still have the form of before.
-      const restricted = [...new Set([...restrictedIn(version.definition), ...restrictedIn(latest.definition)])]
+      const restricted = withResults(version.definition, [...restrictedIn(version.definition), ...restrictedIn(latest.definition)])
       const { answers, files, restricted: hidden, errors } = options.uploads ? await findFiles(context, req, form.id, version.definition, seen.answers, restricted) : { answers: seen.answers, files: [], restricted: undefined, errors: undefined }
       // The other copy of the same request may have used the files a moment ago.
       if (errors) return await repeated() ?? refuse(req, 'invalidAnswers', errors)
+
+      const open = openBehindPrice(version.definition, types)
+      if (open.length) {
+        payload.logger.error({ msg: `[payload-forms] visitors could choose their own price in form ${form.id} with these questions: ${open.map(({ id }) => id).join(', ')}. It takes no responses until someone publishes it again. Then the builder says what is wrong.` })
+        return refuse(req, 'unavailable')
+      }
+      const due = paymentDue(version.definition, answers)
+      const account = due && await readyFor(context, payload, form)
+      const page = due && await returnPage(context, req, body.page, form, version.definition)
+      // The log says why.
+      if (due && ('error' in due || !page || typeof account !== 'object')) return refuse(req, 'unavailable')
+      const payment = due && 'amount' in due ? startPayment(due, account as Exclude<typeof account, string | undefined>, page!, latest.definition) : undefined
 
       // Last, because most services accept a token only once.
       const refused = await check({ req, form, answers, token: typeof body.token === 'string' ? body.token : undefined, sending: 'response' }, latest.extensions)
@@ -142,58 +193,94 @@ export function createEndpoints(context: FormsContext): Endpoint[] {
 
       const locale = toLocale(body.locale)
       const fileQuestions = new Set(version.definition.pages.flatMap(({ questions }) => questions).filter(({ type }) => type === 'file').map(({ id }) => id))
+      // The spam check can take a while. Someone may have limited the places since.
+      const limited = placeLimits((await latestVersion(context, payload, form.id) ?? latest).definition).size > 0
       const todo: Todo = { files, ...(hidden && { restricted: hidden }), followUps: planFollowUps(version, seen) }
-      const created: StartedResponse = { id: newId(), form: form.id, todo, state: files.length || todo.followUps.length ? 'open' : null }
-      let ready: (number | string)[] | undefined
+      const created: StartedResponse = { id: newId(), form: form.id, todo, state: files.length || todo.followUps.length || limited || payment ? 'open' : null, ...(payment && { payment: payment.payment, paymentRevision: payment.paymentRevision }) }
       // The response and what has to happen next are stored together, where the database has transactions.
-      const own = await initTransaction(req)
-      try {
-        const texts = options.responses?.encrypt ? [] : readAnswers(version.definition, answers, types, locale).filter(({ id, answer }) => !restricted.includes(id) && typeof answer !== 'boolean').map(({ text }) => text)
-        await payload.create({
-          collection: slugs.responses, depth: 0,
-          data: {
-            id: created.id, form: form.id, version: version.id, answers, key, digest, locale, status: 'new', restricted, ...(created.state && { state: created.state, todo }),
-            ...(texts.length > 0 && { summary: texts.slice(0, 2).join(', ').replace(/\s+/g, ' ').slice(0, 120), search: texts.join('\n').slice(0, 20_000) }),
-          } as never,
-          // Nobody may create responses directly. This is the checked way in.
-          overrideAccess: true, req,
-        })
-        ready = await complete(context, payload, created, own ? { req } : {})
-        if (!ready) {
-          // Someone sent the same file with other answers a moment ago.
-          if (own) await killTransaction(req)
-          // Another copy of this request may have been luckier.
-          else if (!(await cancel(context, payload, created.id))) return await repeated() ?? refuse(req, 'unavailable')
-          return refuse(req, 'invalidAnswers', Object.fromEntries(Object.keys(answers).filter((id) => fileQuestions.has(id)).map((id) => [id, { code: 'fileMissing' }])))
-        }
-        if (own) await commitTransaction(req)
-      } catch (error) {
-        if (own) await killTransaction(req)
-        payload.logger.error({ msg: `[payload-forms] could not save a response to form ${form.id}: ${safeMessage(error)}` })
+      const starts = new Starts(payload)
+      const store = async (): Promise<Response | { done: Exclude<Completed, { refused: unknown }>; day: string }> => {
+        if (limited) await openRegister(context, payload, form.id)
+        let own = false
         try {
-          if (!own) await cancel(context, payload, created.id)
-          // Two copies may have arrived together, and the unique index let one through. Or it was stored after all, and only the answer got lost.
-          return await repeated() ?? refuse(req, 'unavailable')
-        } catch {
-          return refuse(req, 'unavailable')
+          own = savesTogether(options) ? await initTransaction(req) : await startSteps(req)
+          if (!own && savesTogether(options)) throw new Error('`save` needs a transaction, and the database started none.')
+          const texts = options.responses?.encrypt ? [] : readAnswers(version.definition, answers, types, locale).filter(({ id, answer }) => !restricted.includes(id) && typeof answer !== 'boolean').map(({ text }) => text)
+          const stored = await payload.create({
+            collection: slugs.responses, depth: 0,
+            data: {
+              id: created.id, form: form.id, version: version.id, answers, key, digest, locale, status: 'new', restricted, ...(created.state && { state: created.state, todo }), ...payment,
+              ...(texts.length > 0 && { summary: texts.slice(0, 2).join(', ').replace(/\s+/g, ' ').slice(0, 120), search: texts.join('\n').slice(0, 20_000) }),
+            } as never,
+            // Nobody may create responses directly. This is the checked way in.
+            overrideAccess: true, req, ...alone(payload),
+          })
+          const done = await complete(context, payload, created, own ? { req } : {})
+          if ('refused' in done) {
+            // Full, or someone sent the same file with other answers a moment ago.
+            if (own) await killTransaction(req)
+            // Another copy of this request may have been luckier.
+            else if (!(await cancel(context, payload, created.id))) return await repeated() ?? refuse(req, 'unavailable')
+            if (done.refused === 'full') return refuseFull(req, latest.definition, done)
+            return refuse(req, 'invalidAnswers', Object.fromEntries(Object.keys(answers).filter((id) => fileQuestions.has(id)).map((id) => [id, { code: 'fileMissing' }])))
+          }
+          const wrong = await save({ req, form, response: { id: created.id, answers: structuredClone(answers), ...(locale && { locale }), ...((done.booking === 'confirmed' || done.booking === 'waiting') && { booking: done.booking }), ...(payment && { payment: { amount: payment.paymentAmount, currency: payment.paymentCurrency } }) } }, latest.extensions, own, starts)
+          if (wrong) {
+            // Only with a transaction, so nothing of it stays.
+            await killTransaction(req)
+            return refuse(req, 'invalidAnswers', wrong)
+          }
+          if (own) await commitTransaction(req)
+          return { done, day: String(stored.createdAt).slice(0, 10) }
+        } catch (error) {
+          if (own) await killTransaction(req)
+          if (own && await starts.again(error)) {
+            // It may have been another copy of this request that was faster.
+            return await repeated().catch(() => undefined) ?? store()
+          }
+          payload.logger.error({ msg: `[payload-forms] could not save a response to form ${form.id}: ${safeMessage(error)}` })
+          try {
+            if (!own) await cancel(context, payload, created.id)
+            // Two copies may have arrived together, and the unique index let one through. Or it was stored after all, and only the answer got lost.
+            return await repeated() ?? refuse(req, 'unavailable')
+          } catch {
+            return refuse(req, 'unavailable')
+          }
         }
       }
-      await followUp(payload, live, ready)
-      return accept(req)
+      const result = await inTurn(payload, store)
+      if (result instanceof Response) return result
+      const { done, day } = result
+      // The visitor doesn't wait long for a number.
+      await Promise.race([countSent(payload, live, version, body.counted === true ? seen : undefined, day), new Promise((resolve) => setTimeout(resolve, 1000).unref())])
+      const [toMake] = await Promise.all([payment ? toPay(payload, created, { mayStart: true }) : undefined, followUp(payload, live, done.ready)])
+      return accept(req, done.booking, toMake)
     },
+  }
+
+  /** So that the last page isn't where they stopped, unless their browser never said that they got there. A response counts with or without it. */
+  async function countSent(payload: Payload, { form }: NonNullable<FormLookup>, { number, definition }: VersionDoc, seen: Evaluation | undefined, day: string) {
+    if (!isCounted(context, form).insights) return
+    const last = seen && getSteps(definition, seen).at(-1)?.page.id
+    await addCounts(context, payload, form.id, number, ['sent', ...(last ? [`passed:${last}` as const] : [])], day)
+      .catch((error: unknown) => payload.logger.error({ msg: `[payload-forms] could not count a response to form ${form.id}: ${safeMessage(error)}` }))
   }
 
   /** Everything after a response is stored. The visitor waits for it only briefly. */
   async function followUp(payload: Payload, { form, latest: { keepDays } }: NonNullable<FormLookup>, ready: (number | string)[]) {
-    if (!ready.length && !keepDays && !options.uploads) return
-    const work = async () => {
+    if (!ready.length && !keepDays && !options.uploads && !options.payments) return
+    await inBackground(payload, async () => {
       for (const id of ready) await deliver(context, payload, id)
       // Sites without a cron job still get their retries and deletions this way.
       await settleStarted(context, payload)
       await deliverDue(context, payload, 5)
       if (keepDays) await deleteExpired(context, payload, form.id)
+      await finishDeletions(payload, slugs.locks)
       await deleteAbandonedFiles(context, payload)
-    }
+      for (const id of await settleOverdue(context, payload, { limit: 5 })) await deliver(context, payload, id)
+    })
+  }
+  async function inBackground(payload: Payload, work: () => Promise<void>) {
     const quietly = () => work().catch((error: unknown) => payload.logger.error({ msg: `[payload-forms] follow-ups stopped: ${safeMessage(error)}` }))
     if (options.followUps?.background) options.followUps.background(quietly)
     else await Promise.race([quietly(), new Promise((done) => setTimeout(done, 5000).unref())])
@@ -212,6 +299,21 @@ export function createEndpoints(context: FormsContext): Endpoint[] {
     } catch (error) {
       args.req.payload.logger.error({ msg: `[payload-forms] the spam check for form ${args.form.id} failed: ${safeMessage(error)}` })
       return 'unavailable'
+    }
+  }
+
+  /** Lets the extensions and the site store something of their own in the same transaction. Resolves to what is wrong with the answers, if anything. */
+  async function save(args: SaveArgs, data: unknown, transaction: boolean, starts: Starts): Promise<Record<string, AnswerError> | undefined> {
+    const all = [...(options.extensions ?? []).flatMap((extension) => (extension.save ? [() => extension.save!({ ...args, req: forSaving(args.req), settings: extensionData(data, extension.name) })] : [])), ...(options.submissions?.save ? [() => options.submissions!.save!({ ...args, req: forSaving(args.req) })] : [])]
+    if (!all.length) return
+    if (!transaction) throw new Error('`save` needs a transaction, and the database started none.')
+    const { payload, transactionID } = args.req
+    for (const run of all) {
+      const wrong = await run()
+      const refused = wrong && Object.keys(wrong).length > 0
+      // It may have caught an error because someone else wrote at the same moment, and says now that something is wrong.
+      if (!refused || starts.mayBeHidden) await assertTogether(payload, args.req, transactionID, async () => Boolean(await lookAgain(context, payload, args.response.id, args.req)))
+      if (refused) return wrong
     }
   }
 
@@ -294,6 +396,7 @@ export function createEndpoints(context: FormsContext): Endpoint[] {
       const unclear = (message: string) => reply(req, { ok: false, error: 'unavailable', message }, 200)
       const [issue] = validateDefinition(definition, types)
       if (issue) return unclear(issue.message)
+      if (definition.payment && !options.payments) return unclear(sayNotReady('none'))
       if (outdated(all, definition, extensions).length) return unclear('This site can’t read a part of this form.')
       const { planned: automatic, problems } = planAutomatic(options, { definition, extensions }, types, actions)
       if (problems.length) return unclear(problems.join(' '))
@@ -327,13 +430,21 @@ export function createEndpoints(context: FormsContext): Endpoint[] {
       // Only what this user may read.
       const mine = { req, overrideAccess: false, depth: 0 } as const
       const form = await payload.findByID({ collection: slugs.forms, id, draft: true, disableErrors: true, ...mine }) as unknown as { title?: string } | null
+      const { stages } = (await payload.findByID({ collection: slugs.forms, id, draft: false, disableErrors: true, ...mine }) ?? {}) as { stages?: unknown }
+      const known = readStages(stages)
       if (!form) return refuse(req, 'notFound')
       const { docs } = await payload.find({ collection: slugs.versions, where: { form: { equals: id } }, sort: '-number', pagination: false, ...mine })
       const versions = docs as unknown as VersionDoc[]
       const cols = columns(versions, types)
-      const status = req.query?.status
-      const where: Where = { and: [{ form: { equals: id } }, ...(status === 'new' || status === 'done' ? [{ status: { equals: status } }] : [])] }
-      interface Row { id: number | string; version: number | string; answers: unknown; withheld?: string[]; createdAt: string; status?: string; note?: string; locale?: string }
+      const { status, stage, assignee } = req.query ?? {}
+      const booking = req.query?.booking
+      const payment = req.query?.payment
+      const person = assignee === 'none' ? undefined : toIdOf(context.users, payload, assignee)
+      if (assignee && assignee !== 'none' && person === undefined) return refuse(req, 'badRequest')
+      const limited = versions.some(({ definition }) => placeLimits(definition).size > 0)
+      const paying = options.payments && versions.some(({ definition }) => definition.payment)
+      const where: Where = { and: [{ form: { equals: id } }, ...bookingFilter(booking), ...(options.payments ? paymentFilter(payment) : []), ...(status === 'new' || status === 'open' || status === 'done' ? [{ status: { equals: status } }] : []), ...(typeof stage === 'string' && stage ? [{ stage: { equals: stage } }] : []), ...(assignee ? [{ assignee: person === undefined ? { exists: false } : { equals: person } }] : [])] }
+      interface Row { id: number | string; version: number | string; answers: unknown; withheld?: string[]; createdAt: string; booking?: string; status?: string; stage?: string; note?: string; locale?: string; payment?: string; paymentAmount?: number; paymentCurrency?: string; paymentRefunded?: number; paymentTest?: boolean; paidAt?: string; paymentReference?: string }
       const until = new Date().toISOString()
       // Continues after the last row and not at a page number: the list can change while it is read.
       const after = async (last: Row | undefined) => (await payload.find({
@@ -347,11 +458,11 @@ export function createEndpoints(context: FormsContext): Endpoint[] {
         async pull(controller) {
           if (done) return controller.close()
           // The first characters tell Excel that this is UTF-8.
-          let text = !last ? `\uFEFF${row(['Response', 'Sent', 'Status', ...cols.map(heading), 'Note', 'Language'])}` : ''
+          let text = !last ? `\uFEFF${row(['Response', 'Sent', 'Status', ...(limited ? ['Place'] : []), ...(paying ? ['Payment', 'Amount', 'Refunded amount', 'Currency', 'Paid at', 'Payment reference'] : []), ...cols.map(heading), 'Note', 'Language'])}` : ''
           const docs = await after(last)
           for (const response of docs) {
             const version = versions.find((version) => version.id === response.version)
-            text += row([String(response.id), response.createdAt, response.status === 'done' ? 'Done' : 'New', ...responseRow(response, cols, version?.definition, types), response.note ?? '', response.locale ?? ''])
+            text += row([String(response.id), response.createdAt, sayStage(known, response), ...(limited ? [PLACE[response.booking ?? 'confirmed'] ?? ''] : []), ...(paying ? payCells(response) : []), ...responseRow(response, cols, version?.definition, types), response.note ?? '', response.locale ?? ''])
           }
           last = docs.at(-1)
           done = docs.length < BATCH
@@ -365,16 +476,144 @@ export function createEndpoints(context: FormsContext): Endpoint[] {
     },
   }
 
-  return [picture, read, submit, test, exportCsv, ...(options.uploads ? [upload] : [])]
+  /** How full a form is, for the people who see its responses. */
+  const places: Endpoint = {
+    path: '/:id/places', method: 'get',
+    handler: async (req) => {
+      const { payload } = req
+      const id = toId(context, payload, req.routeParams?.id)
+      const mine = { req, overrideAccess: false, depth: 0 } as const
+      if (!req.user || id === undefined || !(await payload.findByID({ collection: slugs.forms, id, draft: true, disableErrors: true, ...mine }))) return refuse(req, 'notFound')
+      // The numbers count every response, so they are for those who may read every one. This fails for those who may read none.
+      const every = async () => (await payload.count({ collection: slugs.responses, where: { and: [{ form: { equals: id } }, { or: [{ state: { exists: false } }, { state: { in: ['accepted', 'granting'] } }] }] }, req, overrideAccess: true })).totalDocs
+      // Before and after, because responses come and go in between. Otherwise one that goes could stand for one they can't see.
+      const seesAll = async () => {
+        const before = await every()
+        const seen = (await payload.count({ collection: slugs.responses, where: { form: { equals: id } }, req, overrideAccess: false })).totalDocs
+        return seen >= before && seen >= await every()
+      }
+      // Again, because that can also be why it doesn't add up.
+      if (!(await seesAll()) && !(await seesAll())) return refuse(req, 'notFound')
+      const latest = await latestVersion(context, payload, id, req)
+      const now = latest && await placesNow(context, payload, id, latest)
+      return reply(req, now ? { waiting: now.waiting, waitingList: latest.definition.places?.waitingList === true, pools: [...now.limits].map(([pool, max]) => ({ pool, max, taken: now.taken.get(pool) ?? 0 })) } : { pools: [] }, 200)
+    },
+  }
+
+  /** Where the payment service says that something happened. What exactly, we ask it ourselves. */
+  const webhook: Omit<Endpoint, 'path'> = {
+    method: 'post',
+    handler: async (req) => {
+      const { payload } = req
+      const account = String(req.routeParams?.account ?? 'default')
+      const ok = () => reply(req, { ok: true }, 200)
+      // The same answer for an account that isn't there: nobody should learn which ones are.
+      const refused = () => reply(req, { ok: false }, 400)
+      const body = await readBytes(req, 1_000_000)
+      if (body === 'tooLarge') return refused()
+      try {
+        // Looking up keys can fail in other ways for an account that isn't there. That must not show either.
+        const connection = await options.payments!.open(account, payload).catch((error: unknown) => { payload.logger.error({ msg: `[payload-forms] could not look up the keys for a payment webhook: ${safeMessage(error)}` }); return undefined })
+        if (typeof connection !== 'object') {
+          payload.logger.error({ msg: `[payload-forms] a payment webhook came in for an account without usable keys` })
+          return refused()
+        }
+        const about = await connection.read(body, req.headers)
+        if (typeof about === 'object' && 'unsigned' in about) {
+          payload.logger.warn({ msg: `[payload-forms] refused a payment webhook for the account “${account}”, because its signature is wrong. If it came from Stripe, check the webhook secret.` })
+          if (about.unsigned) await noteRefused(context, payload, account, about.unsigned)
+          return refused()
+        }
+        if (about === 'thin') {
+          payload.logger.error({ msg: `[payload-forms] can’t read the payment webhooks for the account “${account}”, because Stripe sends them in the format “Thin”. Create the event destination in Stripe again with the format “Snapshot”.` })
+          await noteRefused(context, payload, account)
+          return refused()
+        }
+        await clearRefused(context, payload, account)
+        // Other things can happen on the same account.
+        if (about === 'other') return ok()
+        // The id we stored could be gone, so what Stripe has with the payment counts as well.
+        const page = 'session' in about ? about : await connection.pageOf(about.reference)
+        if (!page) return ok()
+        if (!(await belongsTo(context, payload, page.response, account))) {
+          if ('session' in about) await keepOrphan(context, payload, connection, account, page)
+          return ok()
+        }
+        const settled = await settlePayment(context, payload, page.response, page)
+        if (settled?.ready.length) await inBackground(payload, async () => { for (const one of settled.ready) await deliver(context, payload, one) })
+        return ok()
+      } catch (error) {
+        payload.logger.error({ msg: `[payload-forms] could not take in a payment webhook: ${safeMessage(error)}` })
+        // They send it again later.
+        return reply(req, { ok: false }, 500)
+      }
+    },
+  }
+
+  /** Lets whoever sent a form see how their payment stands, go to the payment page, or stop paying. */
+  const payment: Endpoint = {
+    path: '/:id/payment', method: 'post',
+    handler: async (req) => {
+      const { payload } = req
+      req.query = {}
+      if (!/^application\/json\b/i.test(req.headers.get('content-type') ?? '')) return refuse(req, 'badRequest')
+      const form = toId(context, payload, req.routeParams?.id)
+      if (form === undefined) return refuse(req, 'notFound')
+      const body = await readJson(req, 10_000)
+      if (!isRecord(body)) return refuse(req, 'badRequest')
+      const act = body.pay === true || body.stop === true ? 'pay' : body.check === true ? 'check' : undefined
+      const visitor = limit?.visitor(req)
+      // A page that waits for its payment asks every few seconds.
+      if (limit && visitor && (await limit.store.hit(`${form}:${act ?? 'paying'}:${visitor}`, limit.windowSeconds * 1000)) > limit.max * (act ? 1 : 10)) return refuse(req, 'tooManyRequests')
+      const id = readToken(payload, form, body.token)
+      if (id === undefined) return refuse(req, 'notFound')
+      try {
+        let status: PaymentStatus | undefined
+        if (body.pay === true) {
+          const live = await findLive(context, payload, form, req)
+          const allowed = Boolean(live && await mayRespond({ req, form: live.form }))
+          // Someone who may not answer right now, for example because they are signed out, keeps what they were promised.
+          status = await pay(context, payload, id, { mayStart: allowed && !live!.closed, paused: Boolean(live && (live.paused || (!allowed && !live.closed))) })
+        } else status = await (body.stop === true ? stopPaying : body.check === true ? checkPayment : paymentStatus)(context, payload, id)
+        return status ? reply(req, { ok: true, payment: status } satisfies PaymentResult, 200) : refuse(req, 'notFound')
+      } catch (error) {
+        payload.logger.error({ msg: `[payload-forms] could not go on with the payment of response ${id}: ${safeMessage(error)}` })
+        return refuse(req, 'unavailable')
+      }
+    },
+  }
+
+  /** Whether a form can take money, for the people who edit it. */
+  const payments: Endpoint = {
+    path: '/:id/payments', method: 'get',
+    handler: async (req) => {
+      const { payload } = req
+      const id = toId(context, payload, req.routeParams?.id)
+      const form = req.user && id !== undefined ? await payload.findByID({ collection: slugs.forms, id, draft: true, depth: 0, disableErrors: true, req, overrideAccess: false }) as unknown as { id: number | string; title: string } | null : null
+      if (!form) return refuse(req, 'notFound')
+      const ready = await readyFor(context, payload, { id: form.id, title: form.title, doc: form }, { fresh: true })
+      if (typeof ready === 'string') return reply(req, { ready: false, message: sayNotReady(ready) }, 200)
+      const warnings = await warningsFor(context, payload, form.id, ready)
+      return reply(req, { ready: true, test: ready.connection.test, ...(warnings.length > 0 && { warnings }) }, 200)
+    },
+  }
+
+  return [...(options.payments ? [{ ...webhook, path: '/payments/webhook' }, { ...webhook, path: '/payments/webhook/:account' }, payment] : []), payments, ...(options.drafts ? [createDraftEndpoint(context)] : []), picture, read, submit, test, places, exportCsv, ...(options.uploads ? [upload] : []), ...(options.insights === false ? [] : createInsightsEndpoints(context, { limit, mayRespond, usableVersion }))]
 }
 
+const PLACE: Record<string, string> = { confirmed: 'Has a place', waiting: 'Waiting', canceled: 'Canceled' }
+/** Those from before the form could be full have a place too. */
+const bookingFilter = (booking: unknown): Where[] =>
+  booking === 'waiting' || booking === 'canceled' ? [{ booking: { equals: booking } }] : booking === 'confirmed' ? [{ or: [{ booking: { exists: false } }, { booking: { equals: 'confirmed' } }] }] : []
+const paymentFilter = (payment: unknown): Where[] =>
+  payment === 'noPlace' ? [{ payment: { in: ['paid', 'partlyRefunded', 'disputed'] } }, { booking: { equals: 'canceled' } }] : (PAYMENT_STATES as readonly unknown[]).includes(payment) ? [{ payment: { equals: payment } }] : []
+const payCells = ({ payment, paymentAmount, paymentRefunded, paymentCurrency, paymentTest, paidAt, paymentReference }: { payment?: string; paymentAmount?: number; paymentCurrency?: string; paymentRefunded?: number; paymentTest?: boolean; paidAt?: string; paymentReference?: string }) =>
+  payment ? [`${PAYMENT_LABELS[payment as keyof typeof PAYMENT_LABELS] ?? payment}${paymentTest ? ' (test)' : ''}`, String(paymentAmount ?? ''), String(paymentRefunded ?? ''), paymentCurrency ?? '', paidAt ?? '', paymentReference ?? ''] : ['', '', '', '', '', '']
 /** Responses read at once for an export. */
 const BATCH = 200
-const reply = (req: PayloadRequest, body: object, status: number) =>
-  Response.json(body, { status, headers: headersWithCors({ headers: new Headers({ 'Cache-Control': 'no-store' }), req }) })
 
 export function createResponseEndpoints(context: FormsContext): Endpoint[] {
-  const { slugs } = context
+  const { options, slugs } = context
   /** Tries a follow-up again right now. For anyone who may change the response. */
   const retry: Endpoint = {
     path: '/:id/follow-ups/:delivery/retry', method: 'post',
@@ -400,7 +639,59 @@ export function createResponseEndpoints(context: FormsContext): Endpoint[] {
     // The access rule itself, which may use hidden fields. Payload refuses those in a query that isn't its own.
     return (await payload.count({ collection: slugs.responses, where: { and: [where, allowed] }, req, overrideAccess: true })).totalDocs > 0
   }
-  return [retry]
+  /** Gives someone a place, or cancels it. For anyone who may change the response. */
+  const place: Endpoint = {
+    path: '/:id/place', method: 'post',
+    handler: async (req) => {
+      const { payload } = req
+      const { id } = req.routeParams as { id: string }
+      if (!req.user || !(await mayUpdate(payload, req, id))) return reply(req, { ok: false }, 404)
+      const body = await readJson(req, 10_000)
+      if (body === 'tooLarge' || !isRecord(body) || (body.booking !== 'confirmed' && body.booking !== 'canceled')) return reply(req, { ok: false }, 400)
+      try {
+        if (options.payments && body.booking === 'canceled') {
+          // First, or someone could still pay for a place they no longer have.
+          const before = await paymentStatus(context, payload, id)
+          const after = before?.state === 'unpaid' ? await stopPaying(context, payload, id) : undefined
+          if (after && after.state !== 'unpaid') return reply(req, { ok: false, error: 'changed', errors: [{ message: 'They paid a moment ago. Reload the page to see it.' }] }, 409)
+        }
+        const result = await changeBooking(context, payload, id, body.booking, { over: body.over === true, req })
+        if (!result.ok) return reply(req, { ...result, errors: [{ message: result.error === 'full' ? 'It’s full.' : 'Someone else changed this response in the meantime. Try again.' }] }, 409)
+        const { ready, booking } = result
+        for (const one of ready) await deliver(context, payload, one)
+        // They may have pressed Pay between the two. From here on they can't, so this closes the last page there can be.
+        if (options.payments && booking === 'canceled') await stopPaying(context, payload, id).catch((error: unknown) => payload.logger.error({ msg: `[payload-forms] could not close the payment page of response ${id}, whose place was canceled: ${safeMessage(error)}` }))
+        return reply(req, { ok: true, booking }, 200)
+      } catch (error) {
+        payload.logger.error({ msg: `[payload-forms] could not change the place of response ${id}: ${safeMessage(error)}` })
+        return reply(req, { ok: false, errors: [{ message: 'That didn’t work. Try again.' }] }, 503)
+      }
+    },
+  }
+  /** Asks the payment service again, for anyone who may change the response. With `link`, only says where the visitor pays. */
+  const payment: Endpoint = {
+    path: '/:id/payment', method: 'post',
+    handler: async (req) => {
+      const { payload } = req
+      const { id } = req.routeParams as { id: string }
+      if (!req.user || !(await mayUpdate(payload, req, id))) return reply(req, { ok: false }, 404)
+      const body = await readJson(req, 10_000)
+      try {
+        if (isRecord(body) && body.link === true) {
+          const found = await payingLink(context, payload, id)
+          if (found === 'nowhere') return reply(req, { ok: false, errors: [{ message: 'This site doesn’t say where its forms are, so there is no link to pay. Ask your developer to set `formURL` and `serverURL`.' }] }, 409)
+          return found ? reply(req, { ok: true, link: found.link }, 200) : reply(req, { ok: false }, 404)
+        }
+        const settled = await settlePayment(context, payload, id)
+        for (const one of settled?.ready ?? []) await deliver(context, payload, one)
+        return settled ? reply(req, { ok: true }, 200) : reply(req, { ok: false }, 404)
+      } catch (error) {
+        payload.logger.error({ msg: `[payload-forms] could not look up the payment of response ${id}: ${safeMessage(error)}` })
+        return reply(req, { ok: false, errors: [{ message: 'Stripe couldn’t be asked right now. Try again later.' }] }, 503)
+      }
+    },
+  }
+  return [retry, place, ...(options.payments ? [payment] : [])]
 }
 
 /**
@@ -420,31 +711,3 @@ function visitorAddress(proxies: number) {
 
 const toLocale = (value: unknown) =>
   typeof value === 'string' && /^[A-Za-z]{2,3}([-_][A-Za-z0-9]{2,8}){0,3}$/.test(value) ? value : undefined
-
-/** Reads the body up to a limit, whatever its Content-Length says. */
-async function readBytes(req: PayloadRequest, maxBytes: number): Promise<Buffer | 'tooLarge'> {
-  const reader = req.body?.getReader()
-  if (!reader) return Buffer.alloc(0)
-  const chunks: Uint8Array[] = []
-  let size = 0
-  for (;;) {
-    const { done, value } = await reader.read()
-    if (done) break
-    size += value.byteLength
-    if (size > maxBytes) {
-      await reader.cancel()
-      return 'tooLarge'
-    }
-    chunks.push(value)
-  }
-  return Buffer.concat(chunks)
-}
-async function readJson(req: PayloadRequest, maxBytes: number): Promise<unknown> {
-  const bytes = await readBytes(req, maxBytes)
-  if (bytes === 'tooLarge') return bytes
-  try {
-    return JSON.parse(bytes.toString('utf8'))
-  } catch {
-    return undefined
-  }
-}

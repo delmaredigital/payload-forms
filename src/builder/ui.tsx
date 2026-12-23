@@ -1,5 +1,6 @@
 import { useEffect, useId, useRef, useState, type InputHTMLAttributes, type KeyboardEvent, type ReactNode, type Ref } from 'react'
 import { icons, type IconName } from './icons.js'
+import { useT } from './translate.js'
 
 /** Whether everything is one long page, as on a phone, instead of columns that scroll by themselves. */
 export const isNarrow = () => typeof matchMedia === 'function' && matchMedia('(max-width: 960px)').matches
@@ -48,10 +49,10 @@ export function TextRow({ label, value, onChange, hint, error, placeholder, line
 }
 
 /** Empty means "no limit". Nothing is passed on while the number isn't finished. */
-export function NumberRow({ label, value, onChange, ...rest }: { label: string; value: number | undefined; onChange: (value: number | undefined) => void } & Pick<InputHTMLAttributes<HTMLInputElement>, 'min' | 'max' | 'step' | 'placeholder'>) {
+export function NumberRow({ label, value, onChange, hint, ...rest }: { label: string; value: number | undefined; onChange: (value: number | undefined) => void; hint?: string } & Pick<InputHTMLAttributes<HTMLInputElement>, 'min' | 'max' | 'step' | 'placeholder'>) {
   return (
-    <Row label={label}>
-      {(id) => <input {...rest} id={id} className="pfb-input" type="number" value={value ?? ''} onChange={(event) => { if (event.target.value === '') onChange(undefined); else if (Number.isFinite(event.target.valueAsNumber)) onChange(event.target.valueAsNumber) }} />}
+    <Row label={label} hint={hint}>
+      {(id, describedBy) => <input {...rest} id={id} aria-describedby={describedBy} className="pfb-input" type="number" value={value ?? ''} onChange={(event) => { if (event.target.value === '') onChange(undefined); else if (Number.isFinite(event.target.valueAsNumber)) onChange(event.target.valueAsNumber) }} />}
     </Row>
   )
 }
@@ -124,6 +125,7 @@ export function Menu({ label, icon, items }: { label: string; icon: IconName; it
 
 /** Asks before something that can't be undone. */
 export function Confirm({ title, children, action, onConfirm, onClose }: { title: string; children: ReactNode; action: string; onConfirm: () => void; onClose: () => void }) {
+  const t = useT()
   const ref = useRef<HTMLDialogElement>(null)
   const id = useId()
   useEffect(() => { if (!ref.current?.open) ref.current?.showModal?.() }, [])
@@ -132,7 +134,7 @@ export function Confirm({ title, children, action, onConfirm, onClose }: { title
       <h2 id={id}>{title}</h2>
       <p>{children}</p>
       <div className="pfb-dialog__actions">
-        <button type="button" className="pfb-button" onClick={onClose}>Cancel</button>
+        <button type="button" className="pfb-button" onClick={onClose}>{t('Cancel')}</button>
         <button type="button" className="pfb-button pfb-button--main" onClick={() => { onClose(); onConfirm() }}>{action}</button>
       </div>
     </dialog>

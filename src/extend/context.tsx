@@ -1,6 +1,7 @@
 'use client'
 
 import { createContext, useContext, useMemo, type ReactNode } from 'react'
+import { TranslateContext, useT, type Translations } from '../builder/translate.js'
 import { Boundary } from '../react/Boundary.js'
 import type { AdminExtension } from './types.js'
 
@@ -24,6 +25,9 @@ export function createAdminExtension<Settings = any, Value = any>(extension: Adm
   }
 }
 
-/** Keeps a mistake in one extension from taking the whole screen down. */
-export const PanelBoundary = ({ label, children }: { label: string; children: ReactNode }) =>
-  <Boundary fallback={<p role="alert" className="pfb-problem">“{label}” stopped working here. Everything else still works.</p>}>{children}</Boundary>
+/** Keeps a mistake in one extension from taking the whole screen down, and its words from changing any but its own. */
+export function PanelBoundary({ label, translations, children }: { label: string; translations?: Translations; children: ReactNode }) {
+  const t = useT()
+  const own = useMemo(() => t.with(translations), [t, translations])
+  return <Boundary fallback={<p role="alert" className="pfb-problem">{t('“{name}” stopped working here. Everything else still works.', { name: label })}</p>}><TranslateContext value={own}>{children}</TranslateContext></Boundary>
+}

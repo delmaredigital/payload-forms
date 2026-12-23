@@ -1,5 +1,5 @@
 import { useCallback, useRef, useState } from 'react'
-import type { FollowUp, FormDefinition } from '../core/index.js'
+import type { FollowUp, FormDefinition, Stage } from '../core/index.js'
 
 /** Everything a person edits in the builder. All of it can be undone. */
 export interface Draft {
@@ -12,6 +12,8 @@ export interface Draft {
   followUps?: FollowUp[]
   /** What extensions keep on the form, by name. Visitors never see this. */
   extensions?: Record<string, unknown>
+  /** What the team does with a response, step by step. */
+  stages?: Stage[]
   /** Days until responses are deleted. */
   keepDays?: number | null
 }

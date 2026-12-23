@@ -1,6 +1,7 @@
 // The code samples of the docs site, so the type check notices when they no longer fit.
 import { after } from 'next/server.js'
 import { createRecord, deleteForms, formsPlugin, getLiveForm, webhook, fromFormBuilder, getFormsInPage, runFormTasks, type QuestionType } from '../../src/index.js'
+import { stripePayments } from '../../src/stripe/index.js'
 import { FormBuilder } from '../../src/admin/index.js'
 import type { ExtensionCheck, ServerExtension } from '../../src/index.js'
 import { createAdminExtension, TextRow, type FormPanelProps } from '../../src/extend/index.js'
@@ -25,6 +26,7 @@ export const a = (
   />
 )
 export const b = <><PayloadForm form={form} questionTypes={[seatRow]} components={{ seatRow: SeatRow }} /><FormLoader id={3} /></>
+export const uncounted = formsPlugin({ insights: false })
 export const plugin = formsPlugin({
   questionTypes: [seatRow], responses: { encrypt: true }, builder: '/forms/Builder#Builder', formURL: '/forms/:id', uploads: { maxBytes: 20_000_000 },
   submissions: { verify: async ({ token, sending }) => sending === 'response' || Boolean(token) },
@@ -37,9 +39,20 @@ export const plugin = formsPlugin({
     ],
   },
 })
+export const paid = formsPlugin({ formURL: '/forms/:id', payments: stripePayments({ secretKey: process.env.STRIPE_SECRET_KEY, webhookSecret: process.env.STRIPE_WEBHOOK_SECRET }) })
+declare const secrets: { get: (name: string) => Promise<string> }
+export const paidPerTenant = stripePayments({
+  account: ({ form }) => form.doc.tenant as number,
+  keys: async (tenant) => ({ secretKey: await secrets.get(`stripe-key-${tenant}`), webhookSecret: await secrets.get(`stripe-webhook-${tenant}`) }),
+  origins: async ({ payload, form }) => {
+    const { domain } = await payload.findByID({ collection: 'tenants' as never, id: form.doc.tenant as number, overrideAccess: true }) as unknown as { domain: string }
+    return [`https://${domain}`]
+  },
+})
+export const paidForm = <PayloadForm form={form} onSent={(answers, { booking, payment }) => console.log(answers, booking, payment?.amount, payment?.currency)} onPaid={({ amount, currency }) => console.log(amount, currency)} />
 export async function c(data: unknown) {
   await runFormTasks(payload)
-  const { title, definition, followUps, notes } = fromFormBuilder(data)
+  const { title, definition, followUps, notes } = fromFormBuilder(data, { payload })
   await payload.create({ collection: 'new-forms' as never, draft: true, data: { title, definition, followUps } as never, overrideAccess: true })
   return <FormsProvider forms={await getFormsInPage(payload, data, { block: 'ContactForm' })}>{notes}</FormsProvider>
 }
@@ -86,6 +99,7 @@ export const tenants = formsPlugin({
 export async function leave(id: number, data: unknown) {
   const where = { tenant: { equals: id } }
   await getLiveForm(payload, 1, { where })
+  await getLiveForm(payload, 1, { searchParams: Promise.resolve({ a: '1' }) })
   await getFormsInPage(payload, data, { where })
   await deleteForms(payload, { where })
 }

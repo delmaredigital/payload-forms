@@ -1,4 +1,6 @@
+import { CALCULATION } from './calculation.js'
 import { extensionOf, ownError } from './extensions.js'
+import { paymentDue, pricedBy } from './payment.js'
 import { defaultQuestionTypes } from './questionTypes.js'
 import type { AnswerError, AnswerKind, Answers, Condition, FormDefinition, Operator, Question, QuestionTypes, Rule } from './types.js'
 import { isRecord, own } from './util.js'
@@ -68,6 +70,7 @@ export function evaluateForm(definition: FormDefinition, input: unknown, types: 
   const result: Evaluation = { pages: new Set(), questions: new Set(), answers: {}, errors: {} }
   const { answers, errors } = result
   const invalid = new Set<string>()
+  const priced = pricedBy(definition)
 
   // A condition on a hidden question, or on an answer that fails its check, never holds.
   const passes = (rule: Rule | undefined) => {
@@ -82,6 +85,13 @@ export function evaluateForm(definition: FormDefinition, input: unknown, types: 
     const type = types.get(question.type)
     if (!type) throw new Error(`Unknown question type "${question.type}"`)
     if (type.kind === 'none') return
+    if (type.compute) {
+      const value = type.compute(question.settings ?? {}, answers)
+      if (value !== undefined) answers[question.id] = value
+      // More than a computer adds up exactly. Better refused than sent without its total.
+      else if (question.type === CALCULATION) { errors[question.id] = { code: 'invalid' }; invalid.add(question.id) }
+      return
+    }
     let value = own(raw, question.id)
     if (type.kind === 'boolean') value ??= false
     else if (isEmpty(value)) {
@@ -89,8 +99,12 @@ export function evaluateForm(definition: FormDefinition, input: unknown, types: 
       return
     }
     const parsed = type.parse(value, question.settings ?? {})
-    const problem = 'error' in parsed ? ownError(extensionOf(question.type), parsed.error) : check?.(question, parsed.value)
+    const problem = 'error' in parsed ? ownError(extensionOf(question.type), parsed.error)
+      // Nobody may lower what they pay with a number below zero, also when the question allows one.
+      : typeof parsed.value === 'number' && parsed.value < 0 && priced.has(question.id) ? { code: 'tooSmall', limit: 0 } : check?.(question, parsed.value)
     if (problem || 'error' in parsed) {
+      // Nobody could correct it, so it counts as not answered.
+      if (question.hidden) return
       errors[question.id] = problem!
       invalid.add(question.id)
       return
@@ -104,6 +118,9 @@ export function evaluateForm(definition: FormDefinition, input: unknown, types: 
     result.pages.add(page.id)
     for (const question of page.questions) if (passes(question.showWhen)) visit(question)
   }
+  // Said at the question the amount comes from.
+  const due = paymentDue(definition, answers)
+  if (due && 'error' in due && due.question !== undefined) errors[due.question] ??= due.error
   return result
 }
 

@@ -92,7 +92,7 @@ describe('answers', () => {
   it('has an English message for every error a built-in type can give', () => {
     const codes = ['required', 'mustBeChecked', 'invalid', 'tooLong', 'tooShort', 'email', 'phone', 'url', 'number', 'notWhole', 'tooSmall', 'tooLarge',
       'date', 'tooEarly', 'tooLate', 'time', 'notAChoice', 'tooFew', 'tooMany', 'addressIncomplete',
-      'fileType', 'fileTooLarge', 'fileEmpty', 'fileContent', 'fileFailed', 'fileTooOften', 'fileUploading', 'fileMissing', 'tooManyFiles']
+      'fileType', 'fileTooLarge', 'fileEmpty', 'fileContent', 'fileFailed', 'fileTooOften', 'fileUploading', 'fileMissing', 'tooManyFiles', 'choiceFull', 'placesLeft', 'notEnoughPlaces', 'amountTooSmall', 'amountTooLarge']
     expect(Object.keys(defaultMessages).sort()).toEqual(codes.sort())
     expect(errorMessage({ code: 'tooLong', limit: 20 })).toBe('Use 20 characters or fewer.')
     expect(errorMessage({ code: 'required' }, { required: 'Pflichtfeld' })).toBe('Pflichtfeld')

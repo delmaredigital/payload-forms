@@ -1,8 +1,12 @@
-import type { Payload, PayloadRequest, Where } from 'payload'
+import type { CollectionSlug, Payload, PayloadRequest, Where } from 'payload'
+import type { PlacesNow } from './places.js'
 import { checksOf, misfits, missingTypes, outdated, type FormDefinition } from '../core/index.js'
+import { isCounted } from './counts.js'
 import { maxFileBytes } from './files.js'
 import { formMatches } from './access.js'
+import { isMongo } from './mongo.js'
 import type { FormInfo, FormsContext, LiveForm } from './options.js'
+import { readToken, readyFor, sayNotReady } from './payments.js'
 
 export interface VersionDoc {
   id: number | string
@@ -26,21 +30,22 @@ export async function latestVersion({ slugs }: FormsContext, payload: Payload, f
 }
 
 export type FormLookup =
-  | { form: FormInfo; latest: VersionDoc; closed: boolean }
+  | { form: FormInfo; latest: VersionDoc; closed: boolean; /** It is only closed because it can't take payments right now. That passes. */ paused?: boolean; /** For forms that ask for money. */ payment?: { test: boolean } }
   | undefined
 
 /**
  * The published form and its live version, or undefined when there is none.
  * Reads with full access, because visitors cannot read forms: return only
- * `latest.definition` and `latest.number` to them.
+ * `latest.definition` and `latest.number` to them. With `unpublished`, also one
+ * that was published before, as a closed one: only for `findFor`.
  */
-export async function findLive(context: FormsContext, payload: Payload, rawId: unknown, req?: PayloadRequest, where?: Where): Promise<FormLookup> {
+export async function findLive(context: FormsContext, payload: Payload, rawId: unknown, req?: PayloadRequest, where?: Where, unpublished = false): Promise<FormLookup> {
   const id = toId(context, payload, rawId)
   if (id === undefined) return
   const form = (await payload.findByID({
     collection: context.slugs.forms, id, depth: 0, draft: false, disableErrors: true, overrideAccess: true, req,
   })) as unknown as { id: number | string; title: string; _status?: string; acceptingResponses?: boolean; closesAt?: string } | null
-  if (form?._status !== 'published') return
+  if (!form || (form._status !== 'published' && !unpublished)) return
   if (where && !(await formMatches(context, req ?? { payload }, form.id, where))) return
   const latest = await latestVersion(context, payload, form.id, req)
   if (!latest) return
@@ -52,27 +57,48 @@ export async function findLive(context: FormsContext, payload: Payload, rawId: u
   // A type can have become stricter, or the site can have put its own in its place.
   const wrong = misfits(latest.definition, context.types, context.custom)
   if (wrong.length) payload.logger.error({ msg: `[payload-forms] form ${form.id} is closed, because the settings of these questions are no longer valid: ${wrong.join(', ')}. Correct them in the builder and publish it again.` })
-  const closed = missing.length > 0 || old.length > 0 || wrong.length > 0 || Boolean(context.options.disabled) || form.acceptingResponses === false
+  const info: FormInfo = { id: form.id, title: form.title, doc: form }
+  const account = latest.definition.payment && await readyFor(context, payload, info)
+  // Better closed than full of people who think they have signed up.
+  const broke = typeof account === 'string' && account
+  if (broke) payload.logger.error({ msg: `[payload-forms] form ${form.id} is closed, because it asks for a payment: ${sayNotReady(broke)}` })
+  const shut = form._status !== 'published' || missing.length > 0 || old.length > 0 || wrong.length > 0 || Boolean(context.options.disabled) || form.acceptingResponses === false
     || Boolean(form.closesAt && Date.parse(form.closesAt) <= Date.now())
-  return { form: { id: form.id, title: form.title, doc: form }, latest, closed }
+  return { form: info, latest, closed: shut || Boolean(broke), ...(broke && !shut && { paused: true }), ...(typeof account === 'object' && { payment: { test: account.connection.test } }) }
+}
+
+/**
+ * The form for one visitor. With the token of a response to it, they come back
+ * from paying, and also find it when it has closed or is no longer published:
+ * they want to know what happened to their money. `returned` says so.
+ */
+export async function findFor(context: FormsContext, payload: Payload, rawId: unknown, token: unknown, req?: PayloadRequest, where?: Where): Promise<{ live: FormLookup; returned: boolean }> {
+  const id = toId(context, payload, rawId)
+  const returned = id !== undefined && readToken(payload, id, token) !== undefined
+  return { live: await findLive(context, payload, id, req, where, returned), returned }
 }
 
 /** What the answers to a version have to be like for what happens afterwards. */
 export const followUpsOf = ({ followUps, automatic }: Pick<VersionDoc, 'followUps' | 'automatic'>): unknown[] => [followUps, automatic].flatMap((list) => (Array.isArray(list) ? list : []))
 
 /** The live form as visitors may see it: nothing about who gets an email or why. */
-export function forVisitors(context: FormsContext, { form, latest }: NonNullable<FormLookup>): LiveForm {
+export function forVisitors(context: FormsContext, { form, latest, closed, payment }: NonNullable<FormLookup>, places?: PlacesNow): LiveForm {
   // Those that depend on a rule are left to the server, because the rule is nobody else's business.
   const checks = checksOf(followUpsOf(latest), context.options.followUps?.actions ?? [])
-  return { id: form.id, version: latest.number, definition: latest.definition, maxFileBytes: maxFileBytes(context), ...(Object.keys(checks).length > 0 && { checks }) }
+  return { id: form.id, version: latest.number, definition: latest.definition, maxFileBytes: maxFileBytes(context), ...(closed && { closed }), ...(payment && { payment }), ...(!closed && isCounted(context, form)), ...(Object.keys(checks).length > 0 && { checks }), ...(places && { places: { full: places.full, ...(latest.definition.places?.showLeft && { left: Object.fromEntries(places.left) }) } }) }
 }
 
 /** An id from a URL, in the one form the database uses, or undefined when it can't be an id. */
-export function toId({ slugs }: FormsContext, payload: Payload, raw: unknown): number | string | undefined {
-  const type = payload.collections[slugs.forms]?.customIDType ?? payload.db.defaultIDType
+export const toId = ({ slugs }: FormsContext, payload: Payload, raw: unknown): number | string | undefined => toIdOf(slugs.forms, payload, raw)
+export function toIdOf(collection: CollectionSlug, payload: Payload, raw: unknown): number | string | undefined {
+  const type = payload.collections[collection]?.customIDType ?? payload.db.defaultIDType
   if (type === 'number') {
     const id = typeof raw === 'number' ? raw : typeof raw === 'string' && /^[1-9]\d{0,9}$/.test(raw) ? Number(raw) : NaN
     return Number.isSafeInteger(id) && id > 0 && id <= 2_147_483_647 ? id : undefined
   }
-  return typeof raw === 'string' && /^[\w-]{1,64}$/.test(raw) ? raw : undefined
+  if (typeof raw !== 'string' || !/^[\w-]{1,64}$/.test(raw)) return
+  if (payload.collections[collection]?.customIDType) return raw
+  // These take an id in capitals too, and one form would count as several.
+  if (isMongo(payload)) return /^[\da-f]{24}$/i.test(raw) ? raw.toLowerCase() : undefined
+  return payload.db.name === 'postgres' ? raw.toLowerCase() : raw
 }

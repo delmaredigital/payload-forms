@@ -1,5 +1,6 @@
-import type { Access, FlattenedBlock, FlattenedField, Payload, PayloadRequest, SanitizedCollectionConfig, Where } from 'payload'
+import type { Access, CollectionConfig, CollectionSlug, FlattenedField, PayloadRequest, SanitizedCollectionConfig, Where } from 'payload'
 import { isRecord } from '../core/util.js'
+import { exactly } from './exactly.js'
 import type { FormsContext } from './options.js'
 
 /** Sites often have customer logins too, so being signed in is not enough. */
@@ -11,7 +12,7 @@ export const isAdminUser: Access = ({ req }) => Boolean(req.user) && req.user?.c
  * sent. It also changes all the time: anyone who may edit a form can unpublish it.
  */
 export const byOwner = (where: Where): Where => ({ and: Object.entries(where).map(([key, value]) =>
-  (key === '_status' ? { id: { in: [] } } : { [key]: /^(and|or)$/i.test(key) && Array.isArray(value) ? value.map(byOwner) : value }) as Where) })
+  (key === '_status' ? { id: { in: [] } } : { [key]: /^(and|or)$/i.test(key) && Array.isArray(value) ? value.map((part) => (isRecord(part) ? byOwner(part as Where) : part)) : value }) as Where) })
 
 /**
  * Turns a condition on forms into one on what belongs to them. `link` is what
@@ -23,57 +24,95 @@ export const byOwner = (where: Where): Where => ({ and: Object.entries(where).ma
  * means something else for a field with several values, and what has no form
  * counts as a form without values.
  */
-export async function ofForm({ slugs }: FormsContext, req: PayloadRequest, where: Where, link = 'form'): Promise<Where> {
-  const { docs } = await req.payload.find({ collection: slugs.forms, where, select: {}, depth: 0, pagination: false, trash: true, overrideAccess: true, req })
-  return { [link]: { in: docs.map((doc) => (doc as { id: number | string }).id) } }
+export async function ofForm({ slugs }: FormsContext, req: PayloadRequest, wheres: Where[], link = 'form'): Promise<Where> {
+  let ids: (number | string)[] | undefined
+  // One after the other: Payload can't ask twice about a field in a block. One list in the end, because databases limit how much a query can hold.
+  for (const where of wheres) {
+    const { docs } = await req.payload.find({ collection: slugs.forms, where: await exactly(req, slugs.forms, where), select: {}, depth: 0, pagination: false, trash: true, overrideAccess: true, req })
+    const found = new Set(docs.map((doc) => (doc as { id: number | string }).id))
+    ids = ids ? ids.filter((id) => found.has(id)) : [...found]
+  }
+  return { [link]: { in: ids } }
 }
 
 /**
  * What belongs to a form is open to those who may do the same with the form.
  * It asks the finished collection, so rules count whoever added them: the
- * plugin's options, the site, or a plugin that keeps tenants apart.
+ * plugin's options, the site, or a plugin that keeps tenants apart. These are
+ * the conditions a form has to meet, all of them, or `false` for none at all.
  *
  * `access.manage` always counts as well. A site can let everyone read its
  * forms, and that must never open the responses.
  */
-const like = (context: FormsContext, operation: 'read' | 'update' | 'delete', turn: (req: PayloadRequest, where: Where) => Promise<Where>): Access => async ({ req }) => {
-  const { options, slugs } = context
+async function rulesOf({ options, slugs }: FormsContext, operation: 'read' | 'update' | 'delete', req: PayloadRequest): Promise<Where[] | false> {
   const wheres: Where[] = []
   // Without an id: it would be the one of the response, and not of the form.
   for (const rule of [options.access?.manage ?? isAdminUser, req.payload.collections[slugs.forms]!.config.access[operation]]) {
     const allowed = await rule({ req })
     if (!allowed) return false
-    if (typeof allowed === 'object') wheres.push(await turn(req, allowed))
+    if (typeof allowed === 'object') wheres.push(allowed)
   }
-  return wheres.length > 1 ? { and: wheres } : wheres[0] ?? true
+  return wheres
 }
-export const likeForm = (context: FormsContext, operation: 'read' | 'update' | 'delete'): Access => like(context, operation, (req, where) => ofForm(context, req, byOwner(where)))
+export const likeForm = (context: FormsContext, operation: 'read' | 'update' | 'delete'): Access => async ({ req }) => {
+  const wheres = await rulesOf(context, operation, req)
+  return wheres && (!wheres.length || ofForm(context, req, wheres.map(byOwner)))
+}
+/** The history of a form, for those who may read the form. */
+export const readHistory = (context: FormsContext): Access => async ({ req }) => {
+  const wheres = await rulesOf(context, 'read', req)
+  return wheres && (!wheres.length || ofForm(context, req, wheres, 'parent'))
+}
+/**
+ * Whether someone may read the responses to this form, also when there are none
+ * to ask about yet. A site's own rule for responses counts on top: see `insights.ts`.
+ */
+export async function mayReadLike(context: FormsContext, req: PayloadRequest, id: number | string): Promise<boolean> {
+  const wheres = await rulesOf(context, 'read', req)
+  if (!wheres) return false
+  for (const where of wheres.length ? wheres : [{}]) if (!(await formMatches(context, req, id, byOwner(where)))) return false
+  return true
+}
 /** Whether someone may delete all responses of this form. It asks the responses, because a site can have its own rule for them. */
 export async function mayDeleteResponses({ slugs }: FormsContext, req: PayloadRequest, id: number | string): Promise<boolean> {
   const allowed = await req.payload.collections[slugs.responses]!.config.access.delete({ req })
   if (allowed === true) return true
   const { docs } = await req.payload.find({ collection: slugs.responses, where: { form: { equals: id } }, depth: 0, pagination: false, select: {}, req, overrideAccess: true })
   if (!allowed) return !docs.length
+  const rule = await exactly(req, slugs.responses, allowed)
   // Asked about exactly these, because a new one can come in at any moment.
   for (let from = 0; from < docs.length; from += 500) {
     const ids = docs.slice(from, from + 500).map((doc) => (doc as { id: number | string }).id)
-    const { totalDocs } = await req.payload.count({ collection: slugs.responses, where: { and: [{ id: { in: ids } }, allowed] }, req, overrideAccess: true })
+    const { totalDocs } = await req.payload.count({ collection: slugs.responses, where: { and: [{ id: { in: ids } }, rule] }, req, overrideAccess: true })
     if (totalDocs !== ids.length) return false
   }
   return true
 }
-/** The history of a form, for those who may read the form. */
-export const readHistory = (context: FormsContext): Access => like(context, 'read', (req, where) => ofForm(context, req, where, 'parent'))
+/** Whether a user may see a document of another collection. Its rule is the site's own. */
+export async function maySee(req: PayloadRequest, collection: CollectionSlug, id: number | string): Promise<boolean> {
+  const allowed = await req.payload.collections[collection]!.config.access.read({ req, id })
+  if (!allowed) return false
+  const { totalDocs } = await req.payload.count({ collection, where: { and: [{ id: { equals: id } }, ...(typeof allowed === 'object' ? [await exactly(req, collection, allowed)] : [])] }, req, overrideAccess: true })
+  return totalDocs > 0
+}
+/** The rules of a finished collection, `overrides` included. Payload would leave out a part of some: see `exactly.ts`. */
+export const exactRules = (collection: CollectionConfig): CollectionConfig => ({
+  ...collection,
+  access: Object.fromEntries(Object.entries(collection.access ?? {}).map(([operation, rule]) => [operation, operation === 'admin' ? rule : async (args: Parameters<Access>[0]) => {
+    const allowed = await (rule as Access)(args)
+    return typeof allowed === 'object' && allowed ? exactly(args.req, collection.slug as CollectionSlug, allowed, { history: operation === 'readVersions' }) : allowed
+  }])),
+})
 
 /** Whether a form meets a condition. The condition is the site's own, so it may use any field. */
 export async function formMatches({ slugs }: FormsContext, req: Pick<PayloadRequest, 'payload'> | PayloadRequest, id: number | string, where: Where): Promise<boolean> {
-  const { totalDocs } = await req.payload.count({ collection: slugs.forms, where: { and: [{ id: { equals: id } }, where] }, trash: true, overrideAccess: true, ...('context' in req && { req }) })
+  const { totalDocs } = await req.payload.count({ collection: slugs.forms, where: { and: [{ id: { equals: id } }, await exactly(req, slugs.forms, where)] }, trash: true, overrideAccess: true, ...('context' in req && { req }) })
   return totalDocs > 0
 }
 
 /** The fields of a form that a condition looks at, such as `tenant` or `place.city`. */
 export const fieldsIn = (where: Where): string[] => [...new Set(Object.entries(where).flatMap(([key, value]) =>
-  (/^(and|or)$/i.test(key) && Array.isArray(value) ? value.flatMap(fieldsIn) : [pathOf(key)])))].filter((path) => path !== 'id')
+  (/^(and|or)$/i.test(key) && Array.isArray(value) ? value.filter(isRecord).flatMap((part) => fieldsIn(part as Where)) : [pathOf(key)])))].filter((path) => path !== 'id')
 /** Payload takes both spellings. */
 export const pathOf = (key: string): string => key.replaceAll('__', '.')
 
@@ -94,17 +133,6 @@ export function locate(doc: unknown, path: string, fields: readonly FlattenedFie
     inside = field && (field.type === 'group' || field.type === 'tab') ? field.flattenedFields : undefined
   }
   return { value, field, rest: parts.join('.') }
-}
-/** Whether a path leads through something that has a value per language. */
-export function isLocalized({ blocks }: Payload, path: string, fields: readonly FlattenedField[]): boolean {
-  let inside: readonly FlattenedField[] = fields
-  for (const part of path.split('.')) {
-    const found = inside.filter(({ name }) => name === part)
-    if (found.some((field) => 'localized' in field && field.localized)) return true
-    // Blocks can each have a field of that name.
-    inside = found.flatMap((field) => (field.type === 'blocks' ? (field.blockReferences ?? field.blocks).flatMap((block) => (typeof block === 'string' ? blocks[block as never] as unknown as FlattenedBlock : block).flattenedFields) : 'flattenedFields' in field ? field.flattenedFields : []))
-  }
-  return false
 }
 export const valueAt = (doc: unknown, path: string, fields: readonly FlattenedField[]): unknown => locate(doc, path, fields).value
 

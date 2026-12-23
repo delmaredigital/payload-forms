@@ -1,15 +1,18 @@
 'use client'
 
-import { useCallback, useContext, useEffect, useMemo, useRef, useState, type ComponentType, type CSSProperties, type FormEvent } from 'react'
+import { lazy, Suspense, useCallback, useContext, useEffect, useMemo, useReducer, useRef, useState, type ComponentType, type CSSProperties, type FormEvent } from 'react'
 import {
-  checkAnswers, createQuestionTypes, evaluateForm, fileEnding, getSteps, missingTypes, resolveText,
-  type AnswerCheck, type AnswerError, type Answers, type Evaluation, type FormDefinition, type QuestionType,
+  answersFrom, checkAnswers, computedIn, createQuestionTypes, evaluateForm, fileEnding, FORM_POOL, formatMoney, getSteps, givenIn, missingTypes, paymentDue, placesFor, resolveText, withoutHidden,
+  type AnswerCheck, type AnswerError, type Answers, type Evaluation, type FormDefinition, type Given, type QuestionType,
 } from '../core/index.js'
-import { SiteExtensions, withVisitorExtensions, type VisitorExtension } from './extensions.js'
+import { SiteExtensions, SiteLanguages, withVisitorExtensions, type VisitorExtension } from './extensions.js'
 import type { FieldProps, FormContext } from './fields.js'
 import type { UploadFile } from './FileField.js'
+import { Boundary } from './Boundary.js'
+import { createProgress } from './progress.js'
+import { endReturn, fromStored, takeReturn, toStored, type PaymentStart, type PaymentToMake } from './returning.js'
 import { DoneAction, Frame, Screen, StepView } from './stage.js'
-import { createTexts } from './texts.js'
+import { createTexts, textsFor, type Languages } from './texts.js'
 
 export interface FormToShow {
   id: string | number
@@ -18,9 +21,17 @@ export interface FormToShow {
   maxFileBytes?: number
   /** Which `answerChecks` the answers have to pass, by question id. */
   checks?: Record<string, string[]>
+  /** What is full, and how many places are left if the form shows it. `form` is the form itself, `question:choice` a choice. */
+  places?: { full: string[]; left?: Record<string, number> }
+  /** For forms that ask for money. With `test`, no real money moves. */
+  payment?: { test: boolean }
+  /** It takes no new answers. Someone who comes back from paying still sees how that went. */
+  closed?: true
+  /** The form tells the server how far visitors get, as plain numbers. */
+  insights?: true
 }
-export interface SendBody { version: number; key: string; answers: Answers; locale?: string; token?: string; trap?: string }
-export type SendResult = { ok: true } | { ok: false; error: string; answers?: Record<string, AnswerError>; /** Shown to the visitor instead of the usual text. */ message?: string }
+export interface SendBody { version: number; key: string; answers: Answers; locale?: string; token?: string; trap?: string; /** Where to come back to after paying. */ page?: string; /** This visit is in the form's insights. */ counted?: true }
+export type SendResult = { ok: true; booking?: 'confirmed' | 'waiting'; payment?: PaymentToMake } | { ok: false; error: string; answers?: Record<string, AnswerError>; /** Shown to the visitor instead of the usual text. */ message?: string }
 
 export interface PayloadFormProps {
   /** What `getLiveForm()` or `GET /api/forms/:id/live` returned. */
@@ -28,7 +39,9 @@ export interface PayloadFormProps {
   /** The language to show, such as `de`. */
   locale?: string
   fallbackLocale?: string
-  /** Your own words or translations, by the keys of `defaultTexts`. */
+  /** The words of the form itself in more languages, such as `{ de }`. Better given once, to a `FormsProvider` around your site. */
+  languages?: Languages
+  /** Your own words, by the keys of `defaultTexts`. They count more than `languages`. */
   messages?: Record<string, string>
   /** The visitor's part of the extensions you gave the plugin. Better given once, to a `FormsProvider` around your site. */
   extensions?: readonly VisitorExtension[]
@@ -46,10 +59,17 @@ export interface PayloadFormProps {
   path?: string
   /** Gets a spam check token, such as Turnstile's, right before sending. Called for each file too, and needs a new token every time. */
   getToken?: (sending: 'response' | 'file') => string | undefined | Promise<string | undefined>
-  /** Runs once the answers are stored. */
-  onSent?: (answers: Answers) => void
+  /** Runs once the answers are stored. `booking` says whether someone has a place, on forms that can be full. `payment` is what they still have to pay. */
+  onSent?: (answers: Answers, result: { booking?: 'confirmed' | 'waiting'; payment?: { amount: number; currency: string } }) => void
+  /** Runs when someone is back from the payment page and the money has arrived. It can come later or never, so do what matters on your server. */
+  onPaid?: (payment: { amount: number; currency: string; test: boolean }) => void
   /** Fills the window, for a page that is only this form. */
   fullPage?: boolean
+  /**
+   * Answers your page already knows, by the names the questions have in links: `{ course: 'bread' }`.
+   * They count more than the link. Visitors can change them, also of hidden questions, so check on your server what matters.
+   */
+  fill?: Given
   /** Keeps answers in this browser tab until they're sent, so a reload loses nothing. Default: true. */
   remember?: boolean
   /** Set to false to load `@delmaredigital/payload-forms/styles.css` yourself. */
@@ -74,6 +94,13 @@ export type FormStyle = CSSProperties & Partial<Record<
   | '--pf-bg' | '--pf-text' | '--pf-muted' | '--pf-line' | '--pf-soft' | '--pf-field' | '--pf-accent' | '--pf-on-accent' | '--pf-mark' | '--pf-error'
   | '--pf-heading-font' | '--pf-body-font' | '--pf-radius' | '--pf-button-radius' | '--pf-space-block' | '--pf-space-inline' | '--pf-width', string>>
 
+// Forms that ask for no money never load it.
+const loadPayment = async () => ({ default: (await import('./Payment.js')).PaymentView })
+const PaymentView = lazy(loadPayment)
+
+/** Nobody can send it anymore, not even to wait. */
+const isFull = ({ places, definition }: FormToShow) => Boolean(places?.full.includes(FORM_POOL)) && !definition.places?.waitingList
+const FULL = new Set(['choiceFull', 'placesLeft', 'notEnoughPlaces'])
 const newKey = () => Array.from(crypto.getRandomValues(new Uint8Array(16)), (byte) => byte.toString(16).padStart(2, '0')).join('')
 const SEND_ERRORS: Record<string, string> = {
   tooManyRequests: 'sendTooMany', verificationFailed: 'sendRefused', notAllowed: 'sendNotAllowed', tooLarge: 'sendTooLarge', formChanged: 'formUpdated',
@@ -99,12 +126,15 @@ async function sendFile(url: string, version: number, file: File, question: stri
   const result = (await response.json()) as { ok: boolean; file?: string; error?: string; problem?: AnswerError }
   return result.ok && result.file ? { file: result.file } : { error: result.problem ?? { code: FILE_ERRORS[result.error ?? ''] ?? 'fileFailed' } }
 }
-type Place = 'welcome' | 'closed' | 'done' | number
+type Place = 'pay' | 'returning' | 'welcome' | 'closed' | 'full' | 'done' | 'waiting' | number
 
 /** A published form, ready to fill in. */
-export function PayloadForm({ extensions, ...props }: PayloadFormProps) {
-  const { form, serverURL = '', path = '/api/forms', questionTypes, components, answerChecks, fonts, messages } = props
+export function PayloadForm({ extensions, languages: own, ...props }: PayloadFormProps) {
+  const { form, serverURL = '', path = '/api/forms', questionTypes, components, answerChecks, fonts, locale } = props
   const site = useContext(SiteExtensions)
+  const siteLanguages = useContext(SiteLanguages)
+  const languages = own ?? siteLanguages
+  const messages = useMemo(() => ({ ...textsFor(languages, locale), ...props.messages }), [languages, locale, props.messages])
   const added = useMemo(
     () => withVisitorExtensions([...site.filter(({ name }) => !extensions?.some((own) => own.name === name)), ...(extensions ?? [])], { questionTypes, components, answerChecks, fonts, messages }),
     [site, extensions, questionTypes, components, answerChecks, fonts, messages],
@@ -116,10 +146,10 @@ export function PayloadForm({ extensions, ...props }: PayloadFormProps) {
   return <LiveForm key={`${serverURL}${path}/${form.id}`} {...props} {...added} />
 }
 
-function LiveForm(props: Omit<PayloadFormProps, 'extensions'>) {
+function LiveForm(props: Omit<PayloadFormProps, 'extensions' | 'languages'>) {
   const {
     form, locale, fallbackLocale, messages, questionTypes, components, answerChecks, fonts, serverURL = '', path = '/api/forms',
-    getToken, onSent, fullPage, remember = true, styles, className, style, send, isTest, upload, onChange,
+    getToken, onSent, fullPage, remember = true, styles, className, style, send, isTest, upload, onChange, onPaid, fill,
   } = props
   // Replaced when the form changes while someone is filling it in.
   const [updated, setUpdated] = useState<FormToShow>()
@@ -131,7 +161,7 @@ function LiveForm(props: Omit<PayloadFormProps, 'extensions'>) {
   // One after the other: a spam check usually makes one token at a time.
   const fileTokens = useRef<Promise<unknown>>(Promise.resolve())
   const context = useMemo<FormContext>(() => ({
-    locale, fallbackLocale, messages, types, components, origin: serverURL, texts: createTexts(messages), maxFileBytes: live.maxFileBytes,
+    locale, fallbackLocale, messages, types, components, origin: serverURL, texts: createTexts(messages), maxFileBytes: live.maxFileBytes, places: live.places, waitingList: definition.places?.waitingList,
     upload: upload ?? (async (file, question) => {
       const token = fileTokens.current.catch(() => {}).then(() => tokenFor.current?.('file'))
       fileTokens.current = token
@@ -155,14 +185,34 @@ function LiveForm(props: Omit<PayloadFormProps, 'extensions'>) {
     // Someone published a kind of question this page, loaded before, knows nothing about.
     if (missingTypes(next.definition, types).length) return
     setUpdated(next)
+    // The new form may listen to more of the link.
+    change({ ...answersFrom(next.definition, types, given.current(next.definition)), ...newest.current })
     return next
   }
 
-  const [values, setValues] = useState<Answers>({})
+  /** What the page knows is there from the start, also on the server. The link follows in the browser. */
+  const [values, setValues] = useState<Answers>(() => answersFrom(definition, types, fill ?? {}))
+  const given = useRef<(form: FormDefinition) => Given>(() => ({}))
+  /** The last link that said something about this form. Pages often take the rest off the address afterwards. */
+  const linked = useRef('')
+  given.current = (form) => {
+    if (isTest) return { ...fill }
+    if (Object.keys(givenIn(form, location.search)).length) linked.current = location.search
+    return { ...givenIn(form, linked.current), ...fill }
+  }
+  // Many sites go to another link without loading the page again, and not all of them render this form anew.
+  const [, look] = useReducer((count: number) => count + 1, 0)
+  useEffect(() => {
+    const { navigation } = window as { navigation?: EventTarget }
+    navigation?.addEventListener('currententrychange', look)
+    addEventListener('popstate', look)
+    return () => { navigation?.removeEventListener('currententrychange', look); removeEventListener('popstate', look) }
+  }, [])
+  const link = typeof location === 'undefined' ? '' : location.search
   /** Newer than `values` while several changes arrive before the next render. */
   const newest = useRef<Answers>(values)
   const change = (next: Answers) => { newest.current = next; setValues(next) }
-  const [place, setPlace] = useState<Place>(definition.welcome ? 'welcome' : 0)
+  const [place, setPlace] = useState<Place>(form.closed ? (isTest || send ? 'closed' : 'returning') : isFull(form) ? 'full' : definition.welcome ? 'welcome' : 0)
   const [errors, setErrors] = useState<Record<string, AnswerError>>({})
   const [notice, setNotice] = useState('')
   const [sending, setSending] = useState(false)
@@ -170,38 +220,79 @@ function LiveForm(props: Omit<PayloadFormProps, 'extensions'>) {
   const key = useRef('')
   /** The answers the key was used for. */
   const sentAs = useRef('')
+  /** The payment of what was sent last, also from before a reload. */
+  const [paying, setPaying] = useState<PaymentStart>()
+  const payToken = useRef('')
+  const thanked = useRef(false)
+  /** Whether the answers behind it are still here. */
+  const [kept, setKept] = useState(false)
   const stepRef = useRef<HTMLDivElement>(null)
   const trapRef = useRef<HTMLInputElement>(null)
   /** What to focus after the next render. Nothing on load: the form may sit far down the page. */
   const focusNext = useRef<'step' | 'error' | undefined>(undefined)
 
   const seen = useMemo(() => evaluateForm(definition, values, types, checkAnswers(live.checks, answerChecks)), [definition, values, types, live.checks, answerChecks])
+  const shown = useMemo(() => ({ ...values, ...computedIn(definition, seen.answers, types) }), [definition, values, seen, types])
   const steps = useMemo(() => getSteps(definition, seen), [definition, seen])
   const index = typeof place === 'number' ? Math.min(place, Math.max(steps.length - 1, 0)) : 0
   const step = steps[index]
   const isLast = index >= steps.length - 1
+  // The form itself, and what a hidden question picked: nobody could pick something else there.
+  const pools = [FORM_POOL, ...placesFor({ ...definition, pages: definition.pages.map((page) => ({ ...page, questions: page.questions.filter(({ hidden }) => hidden) })) }, seen.answers, types).picks]
+  const full = pools.some((pool) => live.places?.full.includes(pool))
 
   const storageKey = `payload-forms:${serverURL}${path}/${form.id}`
+  /** What the link and the page said, so that a reload keeps what the visitor changed since. */
+  const said = useRef('')
   const store = useCallback((next?: Answers) => {
     if (!remember) return
     // Private windows and full storage throw. The form works without it.
     try {
-      if (next) sessionStorage.setItem(storageKey, JSON.stringify({ values: next, key: key.current, sent: sentAs.current }))
+      if (next) sessionStorage.setItem(storageKey, JSON.stringify({ values: next, key: key.current, sent: sentAs.current, said: said.current }))
       else sessionStorage.removeItem(storageKey)
     } catch { /* see above */ }
   }, [remember, storageKey])
-  useEffect(() => {
+  const paymentKey = `${storageKey}:payment`
+  const storePayment = useCallback((payment?: PaymentStart) => {
     if (!remember) return
-    try {
-      const saved = JSON.parse(sessionStorage.getItem(storageKey) ?? 'null') as { values?: Answers; key?: string; sent?: string } | null
-      if (saved?.values && typeof saved.values === 'object') {
-        key.current = saved.key ?? ''
-        // Without the old key, answers changed since would look like the ones already sent.
-        sentAs.current = saved.sent ?? ''
-        change(saved.values)
-      }
-    } catch { /* see above */ }
-  }, [remember, storageKey])
+    try { if (payment) sessionStorage.setItem(paymentKey, toStored(payment)); else sessionStorage.removeItem(paymentKey) } catch { /* see above */ }
+  }, [remember, paymentKey])
+  // Before anyone needs it, so that sending the form goes straight on to the payment page.
+  const asksForMoney = Boolean(definition.payment)
+  useEffect(() => { if (asksForMoney) void loadPayment().catch(() => undefined) }, [asksForMoney])
+  useEffect(() => {
+    if (isTest || send) return
+    let item: string | null = null
+    if (remember) try { item = sessionStorage.getItem(paymentKey) } catch { /* see above */ }
+    const stored = item ? fromStored(item) : undefined
+    const back = takeReturn(form.id, form.closed)
+    const start = back ?? stored
+    if (!start) return void (form.closed && setPlace('closed'))
+    if (start.token === payToken.current && !back?.returned) return
+    payToken.current = start.token
+    // Another response than the one from this tab, such as from an email.
+    setKept(start.token === stored?.token)
+    storePayment(start)
+    setPaying(start)
+    setPlace('pay')
+  // The address counts, however the page got there.
+  }, [paymentKey, link.includes('pf-payment=')])
+  const filled = JSON.stringify(fill ?? {})
+  useEffect(() => {
+    const now = given.current(definition)
+    const answers = answersFrom(definition, types, now)
+    const before = said.current
+    said.current = JSON.stringify(now)
+    let saved: { values?: Answers; key?: string; sent?: string; said?: string } | null = null
+    if (remember) try { saved = JSON.parse(sessionStorage.getItem(storageKey) ?? 'null') } catch { /* see above */ }
+    if (saved?.values && typeof saved.values === 'object') {
+      key.current = saved.key ?? ''
+      // Without the old key, answers changed since would look like the ones already sent.
+      sentAs.current = saved.sent ?? ''
+      change(saved.said === said.current ? saved.values : { ...withoutHidden(definition, saved.values), ...answers })
+    } else if (before !== said.current) change({ ...withoutHidden(definition, newest.current), ...answers })
+  // Not for a form that was published meanwhile: that would take back what the visitor changed.
+  }, [remember, storageKey, filled, link])
 
   // Only for new answers or a new form: a parent that keeps the result in its state would otherwise render forever.
   const latest = useRef({ onChange, seen })
@@ -229,9 +320,15 @@ function LiveForm(props: Omit<PayloadFormProps, 'extensions'>) {
     setNotice('')
     focusNext.current = 'step'
   }
+  const [progress] = useState(createProgress)
+  // With a `send` of its own, nobody here would know who sent the form. The builder's test has one.
+  const tell = (news: Parameters<typeof progress.tell>[3]) => { if (live.insights && !send && !isTest) progress.tell(`${serverURL}${path}/${form.id}/progress`, live.version, ['welcome', ...definition.pages.map(({ id }) => id)], news) }
+  const reached = place === 'welcome' ? place : typeof place === 'number' ? step?.page.id : undefined
+  useEffect(() => tell({ page: reached }), [reached])
   const answer = (id: string, value: unknown) => {
     // What is on its way can't be changed anymore, and a change would be lost when it arrives.
     if (busy.current) return
+    tell({ started: true })
     const now = typeof value === 'function' ? (value as (current: unknown) => unknown)(newest.current[id]) : value
     const next = { ...newest.current, [id]: now }
     if (now === undefined || now === '') delete next[id]
@@ -278,18 +375,35 @@ function LiveForm(props: Omit<PayloadFormProps, 'extensions'>) {
       const token = await getToken?.('response')
       const result = await (send ?? post)({
         version: live.version, key: key.current, answers, ...(locale && { locale }), ...(token && { token }),
-        ...(trapRef.current?.value && { trap: trapRef.current.value }),
+        ...(definition.payment && !isTest && { page: location.href }), ...(trapRef.current?.value && { trap: trapRef.current.value }), ...(!send && progress.isCounted() && { counted: true as const }),
       })
-      if (result.ok) {
+      const owed = result.ok ? result.payment : undefined
+      const due = isTest && result.ok ? paymentDue(definition, seen.answers) : undefined
+      if (due && 'amount' in due) {
+        setPaying({ token: '', status: { ...due, token: '', state: 'unpaid' } })
+        go('pay')
+      } else if (owed && owed.state !== 'waiting' && result.ok) {
+        // Everything stays, in case they come back to change something.
+        payToken.current = owed.token
+        storePayment(owed)
+        setKept(true)
+        setPaying({ token: owed.token, status: owed, leaving: true })
+        go('pay')
+        onSent?.(seen.answers, { ...(result.booking && { booking: result.booking }), payment: { amount: owed.amount, currency: owed.currency } })
+      } else if (result.ok) {
         key.current = ''
         store()
         sentAs.current = ''
         change({})
         setErrors({})
-        go('done')
-        onSent?.(seen.answers)
+        go(result.booking === 'waiting' ? 'waiting' : 'done')
+        onSent?.(seen.answers, { ...(result.booking && { booking: result.booking }) })
       } else if (result.error === 'closed' || result.error === 'notFound') go('closed')
-      else if (result.error === 'invalidAnswers' && result.answers && showErrors(result.answers)) { /* shown at the question */ }
+      else if (result.error === 'full' || (result.answers && definition.pages.some(({ questions }) => questions.some(({ id, hidden }) => hidden && FULL.has(result.answers![id]?.code ?? ''))))) go('full')
+      else if (result.error === 'invalidAnswers' && result.answers && showErrors(result.answers)) {
+        // Shown at the question. What else is full by now shows at the choices.
+        if (!isTest && Object.values(result.answers).some(({ code }) => FULL.has(code))) await load.current().catch(() => undefined)
+      }
       else {
         if (result.error === 'formChanged' && !(await refresh())) return go('closed')
         setNotice(result.message ?? texts(SEND_ERRORS[result.error] ?? 'sendFailed'))
@@ -307,6 +421,8 @@ function LiveForm(props: Omit<PayloadFormProps, 'extensions'>) {
   const advance = async (event: FormEvent) => {
     event.preventDefault()
     if (busy.current || !step) return
+    // Not every form has something that must be answered.
+    tell({ started: true })
     const errorsIn = ({ errors }: Evaluation) => Object.fromEntries(step.questions.flatMap(({ id }) => (errors[id] ? [[id, errors[id]]] : [])))
     let now = seen
     let found = errorsIn(now)
@@ -339,10 +455,53 @@ function LiveForm(props: Omit<PayloadFormProps, 'extensions'>) {
     else go(index + 1)
   }
 
+  /** They have paid, or their answers are on their way to another place. The next one starts from the beginning. */
+  const forget = () => {
+    key.current = ''
+    sentAs.current = ''
+    storePayment()
+    store()
+    change({})
+  }
   const read = (text: FormDefinition['submitLabel'], fallback: string) => resolveText(text, locale, fallbackLocale) || fallback
   const frame = { design: definition.design, context, fonts, fullPage, styles, className, style, motion: focusNext.current === 'step' || undefined }
   const { welcome, confirmation = {} } = definition
+  const left = pools.map((pool) => live.places?.left?.[pool]).reduce((least, one) => (one === undefined || (least !== undefined && least < one) ? least : one), undefined)
+  const placesNote = full ? texts('fullWaiting') : left === undefined ? '' : left === 1 ? texts('placeLeft') : texts('placesLeftNow', { count: left })
 
+  const thanks = <div role="status"><Screen screen={confirmation} title={texts('thanksTitle')} message={confirmation.title ? undefined : texts('thanksMessage')} context={context} focusRef={stepRef} action={<DoneAction screen={confirmation} context={context} />} /></div>
+  const waitingNote = () => {
+    const { title, message } = definition.places?.waiting ?? {}
+    return <div role="status"><Screen screen={{ title, message }} title={texts('waitingTitle')} message={title ? undefined : texts('waitingMessage')} context={context} focusRef={stepRef} /></div>
+  }
+  if (place === 'pay' && paying) {
+    const { url } = paying.status ?? {}
+    // The rest of the page couldn't be loaded, for example because they went offline. Their answers are stored, and so is the way back here.
+    const broken = <div role="status"><Screen screen={{}} title={texts('payUnknownTitle')} message={texts('payUnknownMessage')} context={context} focusRef={stepRef} action={
+      url && /^https?:/.test(url) ? <a className="pf__button" href={url} target="_top">{texts('payContinue')}</a> : <button type="button" className="pf__button" onClick={() => location.reload()}>{texts('payCheck')}</button>
+    } /></div>
+    return (
+      <Frame {...frame} look={confirmation}>
+        <Boundary fallback={broken}>
+          <Suspense fallback={<div className="pf__step" aria-busy="true" />}>
+            <PaymentView
+              key={paying.token} start={paying} url={`${serverURL}${path}/${form.id}/payment`} context={context} messages={messages} done={thanks} waiting={waitingNote()}
+              pretend={isTest ? () => { forget(); go('done') } : undefined}
+              onChange={kept && !form.closed ? () => { storePayment(); payToken.current = ''; key.current = ''; sentAs.current = ''; store(values); void load.current().catch(() => undefined); go(0) } : undefined}
+              onKnown={() => { storePayment({ token: paying.token }); endReturn(paying) }}
+              onGone={() => { storePayment(); setPaying(undefined); go(form.closed ? 'closed' : isFull(live) ? 'full' : definition.welcome ? 'welcome' : 0) }}
+              onSettled={({ state, amount, currency, test }) => { forget(); if (state === 'paid' && paying.returned && !thanked.current) { thanked.current = true; onPaid?.({ amount, currency, test: Boolean(test) }) } }}
+            />
+          </Suspense>
+        </Boundary>
+      </Frame>
+    )
+  }
+  if (place === 'full' || (full && !definition.places?.waitingList && (place === 'welcome' || typeof place === 'number'))) {
+    return <Frame {...frame}><div role="status"><Screen screen={{}} title={texts('fullTitle')} message={texts('fullMessage')} context={context} focusRef={stepRef} /></div></Frame>
+  }
+  // They come back from paying. What happened to it is asked for in a moment, so it doesn't say “closed” until then.
+  if (place === 'returning') return <Frame {...frame} look={confirmation}><div className="pf__step" aria-busy="true" /></Frame>
   if (place === 'welcome' && welcome) {
     return (
       <Frame {...frame} look={welcome}>
@@ -353,25 +512,33 @@ function LiveForm(props: Omit<PayloadFormProps, 'extensions'>) {
   if (place === 'done') {
     return (
       <Frame {...frame} look={confirmation}>
-        <div role="status"><Screen screen={confirmation} title={texts('thanksTitle')} message={confirmation.title ? undefined : texts('thanksMessage')} context={context} focusRef={stepRef} action={<DoneAction screen={confirmation} context={context} />} /></div>
+        {thanks}
       </Frame>
     )
+  }
+  if (place === 'waiting') {
+    return <Frame {...frame} look={confirmation}>{waitingNote()}</Frame>
   }
   if (place === 'closed' || !step) {
     return <Frame {...frame}><div role="status"><Screen screen={{}} title={texts('closedTitle')} message={texts('closedMessage')} context={context} focusRef={stepRef} /></div></Frame>
   }
+  // Someone who only gets on the waiting list isn't asked to pay.
+  const due = isLast && !full ? paymentDue(definition, seen.answers) : undefined
+  const owed = due && 'amount' in due ? due : undefined
   return (
     <Frame {...frame} look={step.page} progress={{ step: index + 1, total: steps.length }}>
       <form noValidate onSubmit={(event) => void advance(event)}>
+        {index === 0 && placesNote && <p className="pf__places">{placesNote}</p>}
         <div key={`${step.page.id}:${index}`} className="pf__step" ref={stepRef} tabIndex={-1} inert={sending}>
-          <StepView step={step} opensPage={steps[index - 1]?.page !== step.page} display={definition.design?.display} values={values} errors={errors} onAnswer={answer} context={context} />
+          <StepView step={step} opensPage={steps[index - 1]?.page !== step.page} display={definition.design?.display} values={shown} errors={errors} onAnswer={answer} context={context} />
         </div>
         {/* People never see or reach this. Bots that fill in every field give themselves away. */}
         <div className="pf__trap" aria-hidden="true"><label>Leave this empty<input ref={trapRef} type="text" name="pf-extra" tabIndex={-1} autoComplete="off" /></label></div>
         {notice && <div className="pf__notice" role="alert">{notice}</div>}
+        {definition.payment && <p className="pf__due" aria-live="polite">{owed && <>{texts('payNext', { amount: formatMoney(owed.amount, owed.currency, locale) })}{live.payment?.test && <span className="pf__test">{texts('payTestMode')}</span>}</>}</p>}
         <div className="pf__actions">
           {(index > 0 || welcome) && <button type="button" className="pf__button pf__button--quiet" aria-disabled={sending || undefined} onClick={() => sending || go(index > 0 ? index - 1 : 'welcome')}>{texts('back')}</button>}
-          <button type="submit" className="pf__button" aria-disabled={sending || undefined}>{sending ? texts('sending') : isLast ? read(definition.submitLabel, texts('submit')) : texts('next')}</button>
+          <button type="submit" className="pf__button" aria-disabled={sending || undefined}>{sending ? texts('sending') : isLast ? read(definition.submitLabel, texts(owed ? 'payContinue' : 'submit')) : texts('next')}</button>
         </div>
       </form>
     </Frame>

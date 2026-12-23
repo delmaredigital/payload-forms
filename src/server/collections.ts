@@ -1,38 +1,47 @@
-import { APIError, type Access, type CollectionAfterDeleteHook, type CollectionBeforeDeleteHook, type CollectionConfig, type CollectionSlug, type Payload, type PayloadRequest } from 'payload'
-import { checkExtensions, outdated, validateDefinition, validateFollowUps, VERSIONS, type FormDefinition } from '../core/index.js'
+import { APIError, type Access, type CollectionAfterDeleteHook, type CollectionBeforeChangeHook, type CollectionBeforeDeleteHook, type CollectionConfig, type CollectionSlug, type Field, type Payload, type PayloadRequest, type Where } from 'payload'
+import { checkExtensions, checkStages, linksToPayment, outdated, readStages, validateDefinition, validateFollowUps, VERSIONS, type FormDefinition } from '../core/index.js'
 import { isRecord, stableStringify } from '../core/util.js'
+import { countsCollection, deleteCounts } from './counts.js'
 import { encryptionHooks } from './encrypt.js'
 import { idField } from './ids.js'
-import { addedFields, formMatches, isAdminUser, likeForm, readHistory } from './access.js'
+import { addedFields, exactRules, formMatches, isAdminUser, likeForm, maySee, readHistory } from './access.js'
 import { createEndpoints, createResponseEndpoints } from './endpoints.js'
 import { planAutomatic } from './extensions.js'
 import { fileCollection } from './files.js'
 import { hideRestricted, keepRestricted, noFilters, readFiles, restrictedFields, restrictedIn } from './restricted.js'
 import { upgradeDefinition, upgradeHooks, upgradeSettings } from './versions.js'
-import { latestVersion, type VersionDoc } from './live.js'
+import { latestVersion, toIdOf, type VersionDoc } from './live.js'
 import { keepInReach, keepResponses, noteRestore, refuseShorter } from './moves.js'
 import { claim, lockCollection, release } from './locks.js'
+import { clearDeletion, finishDeletions, noteDeletion } from './deletions.js'
+import { inTransaction, isConflict, sayConflict } from './mongo.js'
+import { formPage, keepWhilePaying, paymentFields, readyFor, sayNotReady, stopInTrash } from './payments.js'
+import { deleteRegister, givePlacesBack, placesCollection } from './places.js'
+import { safeMessage } from './log.js'
+import { ACCEPTED, lookAgain } from './responses.js'
+import { onlyChanges, serverOnly } from './updates.js'
 import type { BuilderSettings, FormsContext } from './options.js'
+import { saveAgain } from './again.js'
 
 const nobody: Access = () => false
 
 export function createCollections(context: FormsContext): CollectionConfig[] {
-  const { options, slugs, types } = context
+  const { options, slugs, types, labels: { label, tab } } = context
   const manage = options.access?.manage ?? isAdminUser
-  /** Nobody should act on a response that may still be taken back. See `StartedResponse`. */
+  // `insights.ts` recognizes the one for reading by what it says.
   const accepted = (access: Access): Access => async (args) => {
     const allowed = await access(args)
     if (!allowed) return false
-    return { and: [...(typeof allowed === 'object' ? [allowed] : []), { or: [{ state: { exists: false } }, { state: { equals: 'accepted' } }] }] }
+    return { and: [...(typeof allowed === 'object' ? [allowed] : []), ACCEPTED] }
   }
   const [read, update, remove] = [likeForm(context, 'read'), likeForm(context, 'update'), likeForm(context, 'delete')]
-  const group = 'Forms'
+  const group = label('Forms')
   const { builder, extensions = [] } = options
   const encrypt = options.responses?.encrypt
   const actions = (options.followUps?.actions ?? []).map(({ name, label, description, inputs, hidden }) => ({ name, label, description, inputs, ...(hidden && { hidden }) }))
   const media = options.media === undefined ? undefined : [options.media].flat()
 
-  const custom = { payloadForms: { formURL: options.formURL, media, slugs, actions, encrypted: Boolean(encrypt), uploads: Boolean(options.uploads), restricted: Boolean(options.access?.readRestricted), extensions: extensions.map(({ name, version = 1, admin }) => ({ name, version, ...(admin && { admin: true }) })) } satisfies BuilderSettings }
+  const custom = { payloadForms: { formURL: options.formURL, media, slugs, users: context.users, actions, encrypted: Boolean(encrypt), uploads: Boolean(options.uploads), payments: Boolean(options.payments), restricted: Boolean(options.access?.readRestricted), drafts: Boolean(options.drafts), extensions: extensions.map(({ name, version = 1, admin }) => ({ name, version, ...(admin && { admin: true }) })) } satisfies BuilderSettings }
 
   const encryption = encrypt ? encryptionHooks(encrypt) : undefined
   const upgrades = (upgrade: typeof upgradeDefinition) => (extensions.length ? { hooks: upgradeHooks(extensions, upgrade) } : {})
@@ -41,15 +50,16 @@ export function createCollections(context: FormsContext): CollectionConfig[] {
 
   const forms: CollectionConfig = {
     slug: slugs.forms,
-    labels: { singular: 'Form', plural: 'Forms' },
+    labels: { singular: label('Form'), plural: label('Forms') },
     admin: {
       group, useAsTitle: 'title', defaultColumns: ['title', '_status', 'updatedAt'],
       ...(builder !== false && {
         components: { views: { edit: {
           default: { Component: builder ?? '@delmaredigital/payload-forms/admin#FormBuilder' },
-          responses: { Component: '@delmaredigital/payload-forms/admin#FormResponses', path: '/responses', tab: { label: 'Responses', href: '/responses', order: 150 } },
+          responses: { Component: '@delmaredigital/payload-forms/admin#FormResponses', path: '/responses', tab: { label: tab('Responses'), href: '/responses', order: 150 } },
+          ...(options.insights !== false && { insights: { Component: '@delmaredigital/payload-forms/admin#FormInsights', path: '/insights', tab: { label: tab('Insights'), href: '/insights', order: 160 } } }),
           // Payload's own fields, for fields a site added and for looking at the JSON.
-          details: { Component: '@delmaredigital/payload-forms/admin#FormDetails', path: '/details', tab: { label: 'Details', href: '/details', order: 50, condition: ({ collectionConfig }) => Boolean(options.overrides?.forms) || addedFields(collectionConfig, context.fields.get(slugs.forms)).length > 0 } },
+          details: { Component: '@delmaredigital/payload-forms/admin#FormDetails', path: '/details', tab: { label: tab('Details'), href: '/details', order: 50, condition: ({ collectionConfig }) => Boolean(options.overrides?.forms) || addedFields(collectionConfig, context.fields.get(slugs.forms)).length > 0 } },
         } } },
         custom,
       }),
@@ -58,42 +68,48 @@ export function createCollections(context: FormsContext): CollectionConfig[] {
     // No limit from Payload: it would remove what people saved themselves. `thinVersions` tidies up what the builder saved.
     versions: { drafts: true, maxPerDoc: 0 },
     fields: [
-      { name: 'title', type: 'text', required: true, admin: { description: 'For your team. Visitors don’t see it.' } },
+      { name: 'title', label: label('Title'), type: 'text', required: true, admin: { description: label('For your team. Visitors don’t see it.') } },
       {
-        name: 'definition', type: 'json', required: true, ...upgrades(upgradeDefinition),
+        name: 'definition', label: label('Definition'), type: 'json', required: true, ...upgrades(upgradeDefinition),
         // Payload skips this for drafts, so a half-built form can be saved but not published.
-        validate: (value: unknown) => {
+        validate: async (value: unknown, { data, id, req }: { data: Partial<Record<string, unknown>>; id?: number | string; req: PayloadRequest }) => {
           // First, because old settings can look wrong in many ways.
           const old = outdated(extensions, value, undefined)
           if (old.length) return otherVersion(old)
           const issues = validateDefinition(value, types)
           if (!issues.length) {
             // Nobody could see the answers, and the editor would find out too late.
-            return !options.access?.readRestricted && restrictedIn(value as FormDefinition).length ? 'This site doesn’t say who may see restricted answers. Ask your developer to set `access.readRestricted`.' : true
+            if (!options.access?.readRestricted && restrictedIn(value as FormDefinition).length) return 'This site doesn’t say who may see restricted answers. Ask your developer to set `access.readRestricted`.'
+            // Whoever closes a form must not be stopped because it can't take payments. Payload also checks when someone unpublishes.
+            const closed = data?._status === 'draft' || data?.acceptingResponses === false || Boolean(data?.closesAt && Date.parse(String(data.closesAt)) <= Date.now())
+            if (!(value as FormDefinition).payment || closed) return true
+            const ready = await readyFor(context, req.payload, { id: id ?? '', title: String(data?.title ?? ''), doc: { ...data, ...(id !== undefined && { id }) } }, { fresh: true })
+            return typeof ready === 'string' ? sayNotReady(ready) : true
           }
           const more = issues.length > 5 ? ` And ${issues.length - 5} more.` : ''
           return issues.slice(0, 5).map(({ message }) => message).join(' ') + more
         },
       },
       {
-        name: 'acceptingResponses', type: 'checkbox', defaultValue: true,
-        admin: { position: 'sidebar', description: 'Publish the form for a change here to take effect.' },
+        name: 'acceptingResponses', label: label('Accepting Responses'), type: 'checkbox', defaultValue: true,
+        admin: { position: 'sidebar', description: label('Publish the form for a change here to take effect.') },
       },
-      { name: 'closesAt', type: 'date', admin: { position: 'sidebar', date: { pickerAppearance: 'dayAndTime' } } },
-      { name: 'template', type: 'checkbox', index: true, admin: { position: 'sidebar', description: 'Offer this form as a starting point for new ones.' } },
+      { name: 'closesAt', label: label('Closes At'), type: 'date', admin: { position: 'sidebar', date: { pickerAppearance: 'dayAndTime' } } },
+      { name: 'template', label: label('Template'), type: 'checkbox', index: true, admin: { position: 'sidebar', description: label('Offer this form as a starting point for new ones.') } },
       {
         // Not part of the definition, because visitors can read that.
-        name: 'followUps', type: 'json', admin: { hidden: builder !== false },
-        validate: (value: unknown, { siblingData }: { siblingData: Partial<Record<string, unknown>> }) => {
+        name: 'followUps', label: label('Follow Ups'), type: 'json', admin: { hidden: builder !== false },
+        validate: (value: unknown, { siblingData, req }: { siblingData: Partial<Record<string, unknown>>; req: PayloadRequest }) => {
           const { definition } = siblingData
           // The form's own problems come first. They can make a follow-up look broken.
           if (validateDefinition(definition, types).length) return true
-          return validateFollowUps(value, definition as FormDefinition, types, actions.filter(({ hidden }) => !hidden)).slice(0, 5).map(({ message }) => message).join(' ') || true
+          return validateFollowUps(value, definition as FormDefinition, types, actions.filter(({ hidden }) => !hidden)).slice(0, 5).map(({ message }) => message).join(' ')
+            || (linksToPayment(value) && !formPage(context, req.payload, 'id') ? 'An email of this form has a link to pay, but this site doesn’t say where its forms are. Ask your developer to set `formURL` and `serverURL`.' : true)
         },
       },
       {
         // What extensions keep on the form, by their names. As private as the follow-ups.
-        name: 'extensions', type: 'json', admin: { hidden: builder !== false }, ...upgrades(upgradeSettings),
+        name: 'extensions', label: label('Extensions'), type: 'json', admin: { hidden: builder !== false }, ...upgrades(upgradeSettings),
         validate: (value: unknown, { siblingData }: { siblingData: Partial<Record<string, unknown>> }) => {
           const definition = siblingData.definition as FormDefinition
           if (value !== undefined && value !== null && !isRecord(value)) return 'The settings of the extensions are not valid.'
@@ -105,7 +121,11 @@ export function createCollections(context: FormsContext): CollectionConfig[] {
           return problems.slice(0, 5).join(' ') || true
         },
       },
-      { name: 'keepDays', type: 'number', min: 1, max: 3650, admin: { position: 'sidebar', description: 'Delete responses after this many days. Leave empty to keep them.' } },
+      {
+        // For the team. The inbox goes by what is published, like everything else about the form.
+        name: 'stages', label: label('Stages'), type: 'json', admin: { hidden: builder !== false }, validate: (value: unknown) => checkStages(value) ?? true,
+      },
+      { name: 'keepDays', label: label('Keep Days'), type: 'number', min: 1, max: 3650, admin: { position: 'sidebar', description: label('Delete responses after this many days. Leave empty to keep them.') } },
       // Marks versions the builder saved by itself, so that they can be thinned out.
       { name: 'autosaved', type: 'checkbox', hidden: true, admin: { disableBulkEdit: true, disableListColumn: true, disableListFilter: true } },
     ],
@@ -128,6 +148,8 @@ export function createCollections(context: FormsContext): CollectionConfig[] {
             if (!(await claim(req.payload, slugs.locks, key, req))) throw changedMeanwhile()
             req.context.payloadFormsLock = key
           }
+          // JSON has nothing undefined, and MongoDB would make it null. That is not the same to an extension.
+          for (const field of ['definition', 'followUps', 'extensions']) if (data[field]) data[field] = JSON.parse(JSON.stringify(data[field]))
           return { ...data, autosaved: savedByBuilder(req) && data._status !== 'published' }
         },
       ],
@@ -148,7 +170,10 @@ export function createCollections(context: FormsContext): CollectionConfig[] {
             }
           }
           // The caller may have asked for only some fields.
-          if ((doc._status ?? data._status ?? 'published') === 'published') await saveVersion(context, req, doc.id, !overrideAccess)
+          if ((doc._status ?? data._status ?? 'published') === 'published') {
+            await saveVersion(context, req, doc.id, !overrideAccess)
+            if (operation === 'update') await restage(context, req, doc.id)
+          }
           else if (savedByBuilder(req)) await thinVersions(slugs.forms, req, doc.id)
           return doc
         },
@@ -165,10 +190,10 @@ export function createCollections(context: FormsContext): CollectionConfig[] {
             throw new APIError('This form has responses. Delete them first, or stop accepting responses instead.', 409, null, true)
           }
         },
-        remember(slugs.versions, 'form'),
-        ...(options.uploads ? [remember(slugs.files, 'form')] : []),
+        remember(context, slugs.versions, 'form'),
+        ...(options.uploads ? [remember(context, slugs.files, 'form')] : []),
       ],
-      afterDelete: [forget],
+      afterDelete: [forget(context), ({ id, req }) => deleteRegister(context, req.payload, id, req), ({ id, req }) => deleteCounts(context, req.payload, id, req)],
       afterError: [
         async ({ req }) => {
           // A save that failed must not stand in the way of the next one. With transactions the lock is gone already.
@@ -204,9 +229,17 @@ export function createCollections(context: FormsContext): CollectionConfig[] {
 
   // What a visitor sent stays as it was sent.
   const sent = { access: { update: () => false } }
+  const [status, stage] = onlyChanges<Field>(
+    {
+      name: 'status', label: label('Status'), type: 'select', required: true, defaultValue: 'new', index: true, options: [{ value: 'new', label: label('New') }, { value: 'open', label: label('In progress') }, { value: 'done', label: label('Done') }],
+      admin: { position: 'sidebar' },
+    },
+    // One of the form's own stages. It decides the status: see `keepStage`.
+    { name: 'stage', type: 'text', index: true, admin: { hidden: true } },
+  ) as [Field, Field]
   const responses: CollectionConfig = {
     slug: slugs.responses,
-    labels: { singular: 'Response', plural: 'Responses' },
+    labels: { singular: label('Response'), plural: label('Responses') },
     admin: {
       group, defaultColumns: encrypt ? ['id', 'form', 'status', 'createdAt'] : ['summary', 'form', 'status', 'createdAt'], ...(!encrypt && { useAsTitle: 'summary', listSearchableFields: ['search'] }),
       ...(builder !== false && { custom }),
@@ -216,36 +249,57 @@ export function createCollections(context: FormsContext): CollectionConfig[] {
     versions: false,
     fields: [
       idField,
-      { name: 'form', type: 'relationship', relationTo: slugs.forms, required: true, index: true, ...sent, admin: { readOnly: true, position: 'sidebar' } },
+      { name: 'form', label: label('Form'), type: 'relationship', relationTo: slugs.forms, required: true, index: true, ...sent, admin: { readOnly: true, position: 'sidebar' } },
       { name: 'version', type: 'relationship', relationTo: slugs.versions, required: true, ...sent, admin: { hidden: true } },
       {
-        name: 'answers', type: 'json', required: true, access: { ...sent.access, read: noFilters },
+        name: 'answers', label: label('Answers'), type: 'json', required: true, access: { ...sent.access, read: noFilters },
         hooks: { beforeChange: encryption?.beforeChange, afterRead: [...(encryption?.afterRead ?? []), hideRestricted(context)] },
         admin: { readOnly: true, disableListColumn: true, disableListFilter: true, ...(builder !== false && { components: { Field: '@delmaredigital/payload-forms/admin#AnswersField' } }) },
       },
       ...restrictedFields(context),
-      {
-        name: 'status', type: 'select', required: true, defaultValue: 'new', index: true, options: [{ value: 'new', label: 'New' }, { value: 'done', label: 'Done' }],
-        admin: { position: 'sidebar' },
-      },
-      { name: 'note', type: 'textarea', admin: { position: 'sidebar', description: 'For your team. The visitor never sees it.' } },
-      { name: 'locale', type: 'text', ...sent, admin: { readOnly: true, position: 'sidebar', condition: (data) => Boolean(data?.locale) } },
+      status, stage,
+      // Two people can change different things about a response at the same moment.
+      ...onlyChanges<Field>({ name: 'assignee', label: label('Assigned to'), type: 'relationship', relationTo: context.users, index: true, admin: { position: 'sidebar' } }),
+      ...onlyChanges<Field>({ name: 'note', label: label('Note'), type: 'textarea', admin: { position: 'sidebar', description: label('For your team. The visitor never sees it.') } }),
+      { name: 'locale', label: label('Locale'), type: 'text', ...sent, admin: { readOnly: true, position: 'sidebar', condition: (data) => Boolean(data?.locale) } },
       // The first answers and all of them as text, for lists and search. Left empty when answers are encrypted.
-      { name: 'summary', type: 'text', ...sent, admin: { hidden: true } },
-      { name: 'search', label: 'Answers', type: 'textarea', ...sent, admin: { hidden: true, disableListColumn: true, disableListFilter: true } },
+      { name: 'summary', label: label('Summary'), type: 'text', ...sent, admin: { hidden: true } },
+      { name: 'search', label: label('Answers'), type: 'textarea', ...sent, admin: { hidden: true, disableListColumn: true, disableListFilter: true } },
       // Chosen by the browser for each attempt, so sending twice stores one response.
       { name: 'key', type: 'text', required: true, ...sent, admin: { hidden: true } },
       // Tells a repeated request from another one with the same key. See `digestOf`.
       { name: 'digest', type: 'text', hidden: true, ...sent },
       // Where it is on its way to being complete, and what is left to do. Both empty once it is. See `StartedResponse`.
-      { name: 'state', type: 'text', hidden: true, index: true, ...sent },
-      { name: 'todo', type: 'json', hidden: true, ...sent },
+      serverOnly({ name: 'state', type: 'text', hidden: true, index: true, ...sent }),
+      serverOnly({ name: 'todo', type: 'json', hidden: true, ...sent }),
+      serverOnly({ name: 'turn', type: 'text', hidden: true, ...sent }),
+      // For forms that can be full. Changed by its own route, which knows whether there is a place. See `places.ts`.
+      serverOnly({
+        name: 'booking', label: label('Place'), type: 'select', index: true, ...sent, admin: { readOnly: true, position: 'sidebar', condition: (data) => Boolean(data?.booking) },
+        options: [{ value: 'confirmed', label: label('Has a place') }, { value: 'waiting', label: label('On the waiting list') }, { value: 'canceled', label: label('Canceled') }],
+      }),
+      // The follow-ups for someone who waits, for when they get a place.
+      serverOnly({ name: 'later', type: 'json', hidden: true, ...sent }),
+      ...(options.payments ? paymentFields(context, sent).map(serverOnly) : []),
     ],
     indexes: [{ fields: ['form', 'key'], unique: true }, { fields: ['form', 'createdAt'] }],
-    endpoints: createResponseEndpoints(context),
+    endpoints: [...createResponseEndpoints(context), ...saveAgain(slugs.responses)],
     hooks: {
-      beforeDelete: [remember(slugs.deliveries, 'response'), ...(options.uploads ? [remember(slugs.files, 'response')] : [])],
-      afterDelete: [forget],
+      beforeChange: [keepAssignee(context), keepStage(context)],
+      ...(options.payments && { afterChange: [stopInTrash(context)] }),
+      beforeDelete: [...(options.payments ? [keepWhilePaying(context)] : []), remember(context, slugs.deliveries, 'response'), ...(options.uploads ? [remember(context, slugs.files, 'response')] : []), rememberForm(context)],
+      afterDelete: [forget(context), async ({ id, req }) => {
+        const form = formsOf(req).get(id)
+        formsOf(req).delete(id)
+        if (form === null || form === undefined) return
+        try {
+          await givePlacesBack(context, req.payload, { form, id }, req)
+        } catch (error) {
+          // With transactions, this brings the response back. Without, it is gone, and its place comes free later: see `dropGone`.
+          if (await inTransaction(req)) throw isConflict(error) ? sayConflict('Someone else is getting a place in this form right now. Try again.') : error
+          req.payload.logger.error({ msg: `[payload-forms] could not give back the place of response ${id} yet: ${safeMessage(error)}` })
+        }
+      }],
     },
   }
 
@@ -262,22 +316,73 @@ export function createCollections(context: FormsContext): CollectionConfig[] {
       { name: 'response', type: 'relationship', relationTo: slugs.responses, index: true },
       { name: 'followUp', type: 'json', required: true },
       { name: 'settings', type: 'json', hidden: true },
-      { name: 'status', type: 'select', required: true, options: ['waiting', 'sending', 'sent', 'failed'] },
-      { name: 'attempts', type: 'number', required: true, defaultValue: 0 },
-      // Counts every try, also after someone pressed "Try again". A server that lost its turn sees it here.
-      { name: 'tries', type: 'number', required: true, defaultValue: 0 },
-      { name: 'nextAttemptAt', type: 'date' },
-      { name: 'finishedAt', type: 'date' },
-      { name: 'error', type: 'text' },
-      { name: 'record', type: 'json' },
+      // Only the site's own code can update a delivery. It can still ask for another try, but never takes back what happened meanwhile.
+      ...([
+        { name: 'status', type: 'select', required: true, defaultValue: 'waiting', options: ['waiting', 'sending', 'sent', 'failed'] },
+        { name: 'attempts', type: 'number', required: true, defaultValue: 0 },
+        // Counts every try, also after someone pressed "Try again". A server that lost its turn sees it here.
+        { name: 'tries', type: 'number', required: true, defaultValue: 0 },
+        { name: 'nextAttemptAt', type: 'date' },
+        { name: 'finishedAt', type: 'date' },
+        { name: 'error', type: 'text' },
+        { name: 'record', type: 'json' },
+      ] satisfies Field[]).flatMap((field) => onlyChanges<Field>(field)),
     ],
     indexes: [{ fields: ['status', 'nextAttemptAt'] }],
   }
 
   const files = options.uploads ? { files: fileCollection(context, { create: nobody, read: readFiles(context, read), update: nobody, delete: nobody }) } : {}
-  const all: Partial<Record<keyof typeof slugs, CollectionConfig>> = { forms, versions, responses, deliveries, locks: lockCollection(slugs.locks), ...files }
+  const all: Partial<Record<keyof typeof slugs, CollectionConfig>> = { forms, versions, responses, deliveries, locks: lockCollection(slugs.locks), places: placesCollection(slugs.places), ...(options.insights !== false && { counts: countsCollection(slugs.counts) }), ...files }
   for (const { slug, fields } of Object.values(all)) context.fields.set(slug, new Set(fields.flatMap((field) => ('name' in field ? [field.name] : []))))
-  return (Object.entries(all) as [keyof typeof slugs, CollectionConfig][]).map(([name, collection]) => options.overrides?.[name]?.(collection) ?? collection)
+  return (Object.entries(all) as [keyof typeof slugs, CollectionConfig][]).map(([name, collection]) => exactRules(options.overrides?.[name]?.(collection) ?? collection))
+}
+
+/**
+ * Stage and status say the same thing, one in the form's own words. Whichever
+ * someone changes decides. A response in a stage always has the status of that
+ * stage, and one that leaves its stage keeps its status unless that changes too.
+ */
+const keepStage = ({ slugs }: FormsContext): CollectionBeforeChangeHook => async ({ data, operation, originalDoc, req }) => {
+  if (operation !== 'update' || !originalDoc) return data
+  // Payload fills in what wasn't sent, so only a difference says that someone changed it.
+  const [before, stage] = [originalDoc.stage || null, data.stage === undefined ? originalDoc.stage || null : data.stage || null]
+  const moved = data.status !== undefined && data.status !== originalDoc.status
+  if (stage === null) return data.stage === undefined ? data : { ...data, stage }
+  // Whoever may change a response may not always read its form.
+  const form = await req.payload.findByID({ collection: slugs.forms, id: isRecord(originalDoc.form) ? originalDoc.form.id as number : originalDoc.form, draft: false, depth: 0, disableErrors: true, select: { stages: true } as never, req, overrideAccess: true }) as { stages?: unknown } | null
+  const found = readStages(form?.stages).find(({ id }) => id === stage)
+  if (!found && stage !== before) throw new APIError('This form has no such stage. It may have been changed.', 400, null, true)
+  const status = found && (found.done ? 'done' : 'open')
+  if (stage === before && moved && data.status !== status) return { ...data, stage: null }
+  return status ? { ...data, status } : data
+}
+
+/** The form can say later that a stage finishes a response, or no longer does. Then the responses in it follow. */
+async function restage({ slugs }: FormsContext, req: PayloadRequest, id: number | string) {
+  const form = await req.payload.findByID({ collection: slugs.forms, id, draft: false, depth: 0, disableErrors: true, select: { stages: true } as never, req, overrideAccess: true }) as { stages?: unknown } | null
+  const stages = readStages(form?.stages)
+  for (const [status, ids] of [['done', stages.filter(({ done }) => done)], ['open', stages.filter(({ done }) => !done)]] as const) {
+    const where: Where = { and: [{ form: { equals: id } }, { stage: { in: ids.map((stage) => stage.id) } }, { status: { not_equals: status } }] }
+    // There can be thousands, and nothing else about them changes.
+    if (ids.length && (await req.payload.count({ collection: slugs.responses, where, req, overrideAccess: true })).totalDocs) await req.payload.db.updateMany({ collection: slugs.responses, where, data: { status }, req, returning: false }).catch((error: unknown) => {
+      // Someone moved one of them in the meantime. On MongoDB, that undoes the change to the form.
+      throw isConflict(error) ? changedMeanwhile() : error
+    })
+  }
+}
+
+/** Only someone the user can see. Anything else would tell who else there is. */
+const keepAssignee = ({ users }: FormsContext): CollectionBeforeChangeHook => async ({ data, originalDoc, overrideAccess, req }) => {
+  const idOf = (value: unknown) => (isRecord(value) ? value.id : value) ?? null
+  const [assignee, before] = [idOf(data?.assignee), idOf(originalDoc?.assignee)]
+  if (overrideAccess || assignee === null || String(assignee) === String(before)) return data
+  const id = toIdOf(users, req.payload, assignee)
+  // Someone who sees nobody can still take a response.
+  const me = req.user?.collection === users && String(req.user.id) === String(id)
+  if (id === undefined || !(me || await maySee(req, users, id).catch(() => false))) {
+    throw new APIError('There is nobody like that to assign it to.', 400, null, true)
+  }
+  return data
 }
 
 /**
@@ -330,20 +435,21 @@ const changedMeanwhile = () => new APIError('Someone else changed this form in t
  * document open, and without transactions nothing would bring the rest back.
  * The database clears the relationships, so the ids are looked up before.
  */
-type Parts = Map<string, Map<CollectionSlug, (number | string)[]>>
+type Parts = Map<string, Map<CollectionSlug, { field: string; ids: (number | string)[] }>>
 const partsOf = (req: PayloadRequest) => (req.context.payloadFormsParts ??= new Map()) as Parts
-const remember = (part: CollectionSlug, field: string): CollectionBeforeDeleteHook => async ({ id, req, collection }) => {
+const remember = ({ slugs }: FormsContext, part: CollectionSlug, field: string): CollectionBeforeDeleteHook => async ({ id, req, collection }) => {
   // Payload has already checked that this user may delete the document.
   const { docs } = await req.payload.find({ collection: part, where: { [field]: { equals: id } }, depth: 0, pagination: false, select: {}, req, overrideAccess: true })
   const parts = partsOf(req)
   const owner = `${collection.slug}:${id}`
   // Replaces what an earlier, refused deletion left here.
-  parts.set(owner, new Map(parts.get(owner)).set(part, docs.map((doc) => (doc as { id: number | string }).id)))
+  parts.set(owner, new Map(parts.get(owner)).set(part, { field, ids: docs.map((doc) => (doc as { id: number | string }).id) }))
+  if (docs.length) await noteDeletion(req, slugs.locks, { owner: collection.slug as CollectionSlug, id, part, field })
 }
-const forget: CollectionAfterDeleteHook = async ({ id, req, collection }) => {
+const forget = ({ slugs }: FormsContext): CollectionAfterDeleteHook => async ({ id, req, collection }) => {
   const parts = partsOf(req)
   const owner = `${collection.slug}:${id}`
-  for (const [part, ids] of parts.get(owner) ?? []) {
+  for (const [part, { field, ids }] of parts.get(owner) ?? []) {
     if (!ids.length) continue
     const { errors } = await req.payload.delete({ collection: part, where: { id: { in: ids } }, depth: 0, req, overrideAccess: true })
     // Payload only lists them. With transactions this brings everything back. Without, `deleteLeftovers` finishes it.
@@ -351,8 +457,16 @@ const forget: CollectionAfterDeleteHook = async ({ id, req, collection }) => {
       req.payload.logger.error({ msg: `[payload-forms] could not delete everything in "${part}": ${undeleted(errors)}` })
       throw new APIError('Not everything that belongs to this could be deleted. Try again, or ask your developer to look at the server’s log.', 500, null, true)
     }
+    await clearDeletion(req, slugs.locks, { owner: collection.slug as CollectionSlug, id, part, field })
   }
   parts.delete(owner)
+}
+
+/** The form of each response that is being deleted. What Payload hands on afterwards has only the fields the caller asked for. */
+const formsOf = (req: PayloadRequest) => (req.context.payloadFormsDeleting ??= new Map<unknown, number | string>()) as Map<unknown, number | string>
+const rememberForm = (context: FormsContext): CollectionBeforeDeleteHook => async ({ id, req }) => {
+  const form = (await lookAgain(context, req.payload, id, req))?.form
+  if (form !== undefined && form !== null) formsOf(req).set(id, form)
 }
 
 const savedByBuilder = (req: PayloadRequest) => req.query?.builder === 'true'
@@ -384,4 +498,5 @@ export async function deleteLeftovers({ slugs }: FormsContext, payload: Payload)
     const { errors } = await payload.delete({ collection, where: { [field]: { exists: false } }, depth: 0, overrideAccess: true })
     if (errors.length) payload.logger.error({ msg: `[payload-forms] could not tidy up "${collection}": ${undeleted(errors)}` })
   }
+  await finishDeletions(payload, slugs.locks)
 }

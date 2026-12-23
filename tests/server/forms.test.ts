@@ -1,7 +1,7 @@
 import * as payloadModule from 'payload'
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 import { formsPlugin, getLiveForm, type FormsPluginOptions } from '../../src/index.js'
-import { createSite, definition, key, relabeled, type Site } from './fixture.js'
+import { createSite, databaseName, definition, key, relabeled, type Site } from './fixture.js'
 
 let site: Site
 const verify = vi.fn<NonNullable<NonNullable<FormsPluginOptions['submissions']>['verify']>>(() => true)
@@ -40,10 +40,10 @@ describe('publishing', () => {
     await update(id, { title: 'New staff name', _status: 'published' })
     expect((await all('form-versions', id)).docs).toHaveLength(1)
     await update(id, { definition: relabeled('Draft label'), _status: 'draft' }, true)
-    expect((await site.request('GET', `/forms/${id}/live`)).body).toEqual({ id, version: 1, definition })
+    expect((await site.request('GET', `/forms/${id}/live`)).body).toEqual({ id, version: 1, definition, insights: true })
     await update(id, { definition: relabeled('Your email'), _status: 'published' })
     expect((await all('form-versions', id)).docs.map((doc) => [doc.number, doc.definition])).toEqual([[1, definition], [2, relabeled('Your email')]])
-    expect(await getLiveForm(site.payload, id)).toEqual({ id, version: 2, definition: relabeled('Your email') })
+    expect(await getLiveForm(site.payload, id)).toEqual({ id, version: 2, definition: relabeled('Your email'), insights: true })
     await update(id, { _status: 'draft' })
     expect((await site.request('GET', `/forms/${id}/live`)).status).toBe(404)
     expect(await getLiveForm(site.payload, id)).toBeNull()
@@ -292,7 +292,7 @@ describe('who may do what', () => {
 it('runs on the Payload version and database this run asked for', async () => {
   // Only Payload 4 exports this helper.
   expect('hasDraftsEnabled' in payloadModule).toBe(process.env.PAYLOAD_MAJOR === '4')
-  expect(site.payload.db.name).toBe(process.env.POSTGRES_URL ? 'postgres' : 'sqlite')
+  expect(site.payload.db.name).toBe(databaseName)
 })
 
 it('refuses a collection name that is taken, and can use others', async () => {

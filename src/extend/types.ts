@@ -1,5 +1,6 @@
 import type { ComponentType, ReactNode } from 'react'
 import type { TypeOptions } from '../builder/editor.js'
+import type { Translations } from '../builder/translate.js'
 import type { Answers, ExtensionCheck, FormDefinition, Question } from '../core/index.js'
 import type { VisitorExtension } from '../react/extensions.js'
 import type { Request } from '../admin/request.js'
@@ -28,7 +29,7 @@ export interface FormPanelProps<Value = any> extends Editing {
 /** Beside an open response in the inbox. */
 export interface ResponsePanelProps {
   form: number | string
-  response: { id: number | string; /** `new` or `done` now. There may be more later. */ status: string; createdAt: string; locale?: string | null; /** By question id. Empty while they can't be decrypted. */ answers: Answers; /** The questions whose answers this person may not see. They may have been answered or not. */ withheld: readonly string[] }
+  response: { id: number | string; /** `new`, `open` or `done`. There may be more later. */ status: string; /** The id of one of the form’s own stages. */ stage?: string | null; createdAt: string; locale?: string | null; /** By question id. Empty while they can't be decrypted. */ answers: Answers; /** The questions whose answers this person may not see. They may have been answered or not. */ withheld: readonly string[] }
   /** The version of the form that was answered. */
   definition: FormDefinition
   /** Calls the site's API as the signed-in user: `request('/people?limit=1')`. Never throws. */
@@ -58,6 +59,12 @@ export interface AdminExtension<Settings = any, Value = any> {
   name: string
   /** What editors see, such as the heading above its settings. */
   label: string
+  /**
+   * Its texts in other languages, by the English ones: `{ de: { 'Their name': 'Name' } }`.
+   * For its panels, with `useT`, and for its label, the names it gives to
+   * things and the messages of its `check`. They change nothing else.
+   */
+  translations?: Translations
   /** What visitors get, so the builder can show and test it. */
   visitor?: Omit<VisitorExtension, 'name'>
   /** Names, starting settings and settings panels for its question types, by their short names. */

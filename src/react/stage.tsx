@@ -1,5 +1,6 @@
 import type { CSSProperties, ReactNode, Ref } from 'react'
 import { DEFAULT_SHADE, defaultDesign, resolveText, type Answers, type AnswerError, type Confirmation, type FormDesign, type FormScreen, type PageLook, type Question, type Step } from '../core/index.js'
+import { localeTag } from '../core/util.js'
 import { Field, Picture, resolveUrl, type FormContext } from './fields.js'
 import { Prose } from './inline.js'
 import { lookVariables } from './look.js'
@@ -28,7 +29,7 @@ export function Frame({ design = defaultDesign, look = {}, context, fonts, fullP
     <>
       {styles && <style href="payload-forms" precedence="medium">{formStyles}</style>}
       <div
-        className={['pf', fullPage && 'pf--full', className].filter(Boolean).join(' ')} data-display={design.display ?? 'page'} data-motion={motion}
+        className={['pf', fullPage && 'pf--full', className].filter(Boolean).join(' ')} data-display={design.display ?? 'page'} data-motion={motion} lang={localeTag(context.locale)}
         style={{ ...lookVariables(design, fonts), '--pf-shade': (look.shade ?? DEFAULT_SHADE) / 100, ...style } as CSSProperties}
       >
         <div className="pf__view" data-layout={layout}>

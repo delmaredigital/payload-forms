@@ -1,4 +1,6 @@
 import type { AnswerError } from './types.js'
+import { formatMoney } from './payment.js'
+import { localeTag } from './util.js'
 
 /** English texts for answer errors. A site can pass its own for other languages. */
 export const defaultMessages: Record<string, string> = {
@@ -30,10 +32,25 @@ export const defaultMessages: Record<string, string> = {
   fileUploading: 'Wait until the file has been sent.',
   fileMissing: 'This file is no longer available. Remove it and choose it again.',
   tooManyFiles: 'Send {limit} or fewer.',
+  choiceFull: 'This is full. Pick something else.',
+  placesLeft: 'Only {limit} left.',
+  notEnoughPlaces: 'There aren’t enough places left for that many people.',
+  amountTooSmall: 'The amount has to be at least {limit}.',
+  amountTooLarge: 'The amount can be at most {limit}.',
   addressIncomplete: 'Enter the street, city and country.',
 }
 
-export const errorMessage = ({ code, limit }: AnswerError, messages: Record<string, string> = {}): string =>
+/** Without a locale it's written as the visitor's browser would, like the date in the field itself. */
+function limitText(limit: AnswerError['limit'], locale?: string): string {
+  const tag = localeTag(locale)
+  if (typeof limit === 'number') return new Intl.NumberFormat(tag, { maximumFractionDigits: 20 }).format(limit)
+  if (typeof limit === 'string' && /^\d{4}-\d\d-\d\d$/.test(limit) && !Number.isNaN(Date.parse(limit))) return new Intl.DateTimeFormat(tag, { dateStyle: 'long', timeZone: 'UTC' }).format(new Date(limit))
+  const money = /^([A-Z]{3}) ([\d.]+)$/.exec(String(limit))
+  if (money) return formatMoney(Number(money[2]), money[1]!, locale)
+  return String(limit ?? '')
+}
+
+export const errorMessage = ({ code, limit }: AnswerError, messages: Record<string, string> = {}, locale?: string): string =>
   (messages[code] ?? defaultMessages[code]
     // A type the site itself put in the place of an extension's uses the site's own words.
-    ?? messages[/^[^/]+\/([^/]+)$/.exec(code)?.[1] ?? ''] ?? defaultMessages.invalid!).replace('{limit}', () => String(limit ?? ''))
+    ?? messages[/^[^/]+\/([^/]+)$/.exec(code)?.[1] ?? ''] ?? defaultMessages.invalid!).replace('{limit}', () => limitText(limit, locale))

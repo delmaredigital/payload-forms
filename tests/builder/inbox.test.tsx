@@ -20,7 +20,7 @@ let deliveries: any[]
 let calls: [string, string, any][]
 let fail = false
 let failOnly = 0
-const slugs = { forms: 'forms', versions: 'form-versions', responses: 'form-responses', deliveries: 'form-deliveries', files: 'form-files', locks: 'form-locks' }
+const slugs = { forms: 'forms', versions: 'form-versions', responses: 'form-responses', deliveries: 'form-deliveries', files: 'form-files', locks: 'form-locks', places: 'form-places', counts: 'form-counts' }
 let user = userEvent.setup()
 beforeEach(() => {
   user = userEvent.setup()

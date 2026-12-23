@@ -1,9 +1,12 @@
+import { calculationType } from './calculation.js'
 import { checkImage, videoSource } from './design.js'
 import { fileQuestion } from './files.js'
 import type { AnswerError, Choice, LocalizedText, ParsedAnswer, QuestionType, QuestionTypes } from './types.js'
 import { isId, isRecord, isStorable, own, resolveText } from './util.js'
 
 export const LIMITS = {
+  /** Places in a form, or in one choice. */
+  places: 5_000,
   pages: 50, questions: 200, choices: 300, conditions: 20,
   label: 1_000, help: 5_000, shortText: 500, longText: 10_000,
 }
@@ -68,6 +71,7 @@ const patternType = (name: string, code: string, max: number, test: (value: stri
   },
 })
 
+export const isPlaces = (value: unknown): value is number => Number.isInteger(value) && (value as number) >= 1 && (value as number) <= LIMITS.places
 const choicesOf = (settings: { choices?: Choice[] }) => settings.choices ?? []
 function checkChoices(value: unknown): string | undefined {
   if (!Array.isArray(value) || !value.length) return 'needs at least one choice'
@@ -78,7 +82,8 @@ function checkChoices(value: unknown): string | undefined {
     // Rules ignore upper and lower case, so ids can't differ only by that.
     if (seen.has(choice.id.toLowerCase())) return `uses the choice id "${choice.id}" twice`
     seen.add(choice.id.toLowerCase())
-    if (Object.keys(choice).some((key) => key !== 'id' && key !== 'label')) return `has an unknown property on choice "${choice.id}"`
+    if (Object.keys(choice).some((key) => key !== 'id' && key !== 'label' && key !== 'places')) return `has an unknown property on choice "${choice.id}"`
+    if (choice.places !== undefined && (!isRecord(choice.places) || Object.keys(choice.places).join() !== 'max' || !isPlaces(choice.places.max))) return `: the places of choice "${choice.id}" must be a whole number from 1 to ${LIMITS.places}`
     const problem = checkText(choice.label, LIMITS.label)
     if (problem) return `: the label of choice "${choice.id}" ${problem}`
   }
@@ -187,6 +192,7 @@ export const builtInTypes: readonly QuestionType[] = [
   },
   // A heading or a paragraph between questions. The label is the heading, the help text goes under it.
   fileQuestion,
+  calculationType(shortLabel),
   { name: 'statement', kind: 'none', settings: { size: oneOf('small', 'medium', 'large'), align: oneOf('start', 'center') }, parse: () => fail('invalid') },
   // For pictures and videos, the label describes them to people who can't see them.
   { name: 'image', kind: 'none', settings: { image: (value) => checkImage(value, () => undefined) }, checkSettings: ({ image }) => (image ? undefined : 'Choose a picture'), parse: () => fail('invalid') },

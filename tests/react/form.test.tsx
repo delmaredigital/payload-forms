@@ -44,7 +44,7 @@ describe('PayloadForm', () => {
     await user.click(button('Send'))
     await screen.findByText('Thank you')
     expect(send).toHaveBeenCalledWith({ version: 3, key: expect.stringMatching(/^[0-9a-f]{32}$/), answers: { name: 'Ana', age: 41.5, ok: true }, locale: 'en', token: 'token' })
-    expect(onSent).toHaveBeenCalledWith({ name: 'Ana', age: 41.5, ok: true })
+    expect(onSent).toHaveBeenCalledWith({ name: 'Ana', age: 41.5, ok: true }, {})
     expect(sessionStorage).toHaveLength(0)
   })
 

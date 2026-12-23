@@ -1,5 +1,8 @@
-import { isRecord, isSafeUrl, validateDefinition, type FollowUp, type FormDefinition, type Question } from '../core/index.js'
+import type { Payload } from 'payload'
+import { FILE_KINDS, isRecord, isSafeUrl, MAX_FILES, validateDefinition, type FileKind, type FileSettings, type FollowUp, type FormDefinition, type Question } from '../core/index.js'
 import { RESERVED_IDS } from '../core/util.js'
+import { maxFileBytes } from './files.js'
+import { contextOf } from './plugin.js'
 
 export interface ImportedForm {
   title: string
@@ -40,19 +43,45 @@ export function richTextToText(value: unknown): string {
   return (Array.isArray(root) ? root : []).flatMap(block).filter(Boolean).join('\n\n')
 }
 
-const TYPES: Record<string, string> = { text: 'shortText', textarea: 'longText', email: 'email', number: 'number', date: 'date', checkbox: 'checkbox', select: 'dropdown', radio: 'radio' }
+const TYPES: Record<string, string> = { text: 'shortText', textarea: 'longText', email: 'email', number: 'number', date: 'date', checkbox: 'checkbox', select: 'dropdown', radio: 'radio', upload: 'file' }
+
+const KINDS: Record<FileKind, string> = { image: 'images', pdf: 'PDFs', document: 'documents', spreadsheet: 'spreadsheets' }
+const inWords = (words: string[]) => [words.slice(0, -1).join(', '), words.at(-1)].filter(Boolean).join(' and ')
+const megabytes = (bytes: number) => `${Math.max(Math.round(bytes / 1e5), 1) / 10} MB`
+
+/** The settings of a file question for an upload field, and what is different now. Without `settings`, none of its files can be sent here. */
+function fileSettings(field: Doc, maxBytes: number): { settings?: FileSettings; changes: string[] } {
+  const wanted = (Array.isArray(field.mimeTypes) ? field.mimeTypes : []).flatMap((row: unknown) => (isRecord(row) && typeof row.mimeType === 'string' && row.mimeType.trim() ? [row.mimeType.trim()] : []))
+  // As the old plugin compares them: by how they start.
+  const fits = (type: string, one: string) => type.startsWith(one.replace('*', ''))
+  const known = Object.entries(FILE_KINDS).map(([kind, types]) => ({ kind: kind as FileKind, types: Object.values(types) as string[] }))
+  const used = wanted.length ? known.filter(({ types }) => types.some((type) => wanted.some((one) => fits(type, one)))) : known
+  if (!used.length) return { changes: [`was left out: files can’t be ${inWords(wanted)} here.`] }
+  const names = inWords(used.map(({ kind }) => KINDS[kind]))
+  const same = wanted.length > 0 && used.every(({ types }) => types.every((type) => wanted.some((one) => fits(type, one)))) && wanted.every((one) => used.some(({ types }) => types.some((type) => fits(type, one))))
+  return {
+    settings: { ...(used.length < known.length && { kinds: used.map(({ kind }) => kind) }), ...(field.multiple === true && { maxFiles: MAX_FILES }) },
+    changes: [
+      ...(same ? [] : [`took ${wanted.length ? inWords(wanted) : 'any file'}. Now it takes ${names}.`]),
+      ...(field.multiple === true ? [`took any number of files. Now it takes up to ${MAX_FILES}.`] : []),
+      ...(Number(field.maxFileSize) > 0 && Number(field.maxFileSize) !== maxBytes ? [`took files up to ${megabytes(Number(field.maxFileSize))}. Now it’s ${megabytes(maxBytes)}, as set in \`uploads.maxBytes\` for all forms.`] : []),
+    ],
+  }
+}
 
 /**
  * Turns a form of Payload's own form builder plugin into one of this plugin:
  *
  * ```ts
- * const { title, definition, followUps, notes } = fromFormBuilder(oldForm)
+ * const { title, definition, followUps, notes } = fromFormBuilder(oldForm, { payload })
  * await payload.create({ collection: 'forms', draft: true, data: { title, definition, followUps } })
  * ```
  *
  * Read the old form with `depth: 0`, and in the language you want to keep.
+ * `payload` tells whether this site takes files. Without it, upload fields are left out.
  */
-export function fromFormBuilder(doc: unknown): ImportedForm {
+export function fromFormBuilder(doc: unknown, { payload }: { payload?: Payload } = {}): ImportedForm {
+  const maxBytes = payload && maxFileBytes(contextOf(payload))
   const form: Doc = isRecord(doc) ? doc : {}
   const notes: string[] = []
   const taken = new Set<string>([PAGE])
@@ -71,17 +100,20 @@ export function fromFormBuilder(doc: unknown): ImportedForm {
     const id = toId(name, `question-${index + 1}`, taken)
     if (typeof name === 'string') ids.set(name, id)
     if (blockType === 'message') return [{ id, type: 'statement', label: ' ', help: richTextToText(field.message), settings: { size: 'small' } }]
-    if (blockType === 'payment' || blockType === 'upload') {
-      notes.push(`“${label}” was left out: ${blockType === 'payment' ? 'payments' : 'file uploads'} are not supported.`)
+    const files = blockType === 'upload' && maxBytes !== undefined ? fileSettings(field, maxBytes) : undefined
+    if (blockType === 'payment' || (blockType === 'upload' && !files?.settings)) {
+      notes.push(...(files?.changes ?? [`was left out: ${blockType === 'payment' ? 'payments are not supported' : payload ? 'this site takes no files. Turn on `uploads` to bring it along' : 'give `payload` to `fromFormBuilder` to bring it along'}.`]).map((change) => `“${label}” ${change}`))
       ids.delete(name as string)
       return []
     }
+    if (files) notes.push(...files.changes.map((change) => `“${label}” ${change}`))
     let type = TYPES[blockType as string]
     if (!type) {
       type = 'shortText'
       notes.push(`“${label}” is now a short text. It was “${blockType}”.`)
     }
     const question: Question = { id, type, label, ...(field.required === true && { required: true }), ...(Number(field.width) > 0 && Number(field.width) <= 50 && { width: 'half' as const }) }
+    if (files?.settings && Object.keys(files.settings).length) question.settings = { ...files.settings }
     if (type === 'dropdown' || type === 'radio') {
       const used = new Set<string>()
       question.settings = { choices: (Array.isArray(field.options) ? field.options : []).filter(isRecord).map((option: Doc, at: number) => ({ id: toId(option.value, `choice-${at + 1}`, used), label: String(option.label || option.value || `Choice ${at + 1}`) })) }

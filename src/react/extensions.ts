@@ -1,6 +1,7 @@
 import { createContext, type ComponentType } from 'react'
 import { fullName, withFullNames, type AnswerCheck, type QuestionType } from '../core/index.js'
 import type { FieldProps } from './fields.js'
+import type { Languages } from './texts.js'
 
 /**
  * The part of an extension that visitors get. Everything in it is public. Names
@@ -31,6 +32,9 @@ interface Own {
 
 /** The extensions of the whole site, from a `FormsProvider`. */
 export const SiteExtensions = createContext<readonly VisitorExtension[]>([])
+
+/** The languages of the whole site, from a `FormsProvider`. */
+export const SiteLanguages = createContext<Languages | undefined>(undefined)
 
 /** Question types as forms store them. */
 export const typesOf = (extensions: readonly VisitorExtension[]): QuestionType[] =>

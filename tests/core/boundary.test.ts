@@ -23,7 +23,7 @@ function packages(part: string): string[] {
     }
   }
   for (const file of readdirSync(join(src, part), { recursive: true }) as string[]) if (/\.tsx?$/.test(file)) visit(join(src, part, file))
-  expect([...seen].map((file) => relative(src, file))).toContain(`${part}/${part === 'builder' ? 'Builder.tsx' : 'index.ts'}`)
+  expect([...seen].map((file) => relative(src, file))).toContain(`${part}/${({ builder: 'Builder.tsx', server: 'plugin.ts', admin: 'index.tsx', extend: 'index.tsx' } as Record<string, string>)[part] ?? 'index.ts'}`)
   return [...found].sort()
 }
 
@@ -35,4 +35,18 @@ it.each([
   ['builder', ['@dnd-kit/core', '@dnd-kit/sortable', 'react']],
 ])('%s needs neither Payload nor Next.js', (part, expected) => {
   expect(packages(part)).toEqual(expected)
+})
+
+it('only its own entry loads Stripe, so sites without payments don’t need it', () => {
+  expect(packages('stripe')).toContain('stripe')
+  for (const part of ['server', 'admin', 'react', 'builder', 'extend']) expect(packages(part), part).not.toContain('stripe')
+})
+
+it('visitors get the part about paying only with a form that asks for money', () => {
+  const read = (file: string) => readFileSync(join(src, 'react', file), 'utf8')
+  const code = read('PayloadForm.tsx') + read('FormLoader.tsx')
+  // Types are gone when it runs, and `import()` waits until it is needed.
+  expect(code).toContain("await import('./Payment.js')")
+  expect([...code.matchAll(/^import (?!type )[^'"]*from ['"]\.\/(Payment|paymentTexts|allTexts)\.js['"]/gm)]).toEqual([])
+  expect(read('index.ts')).not.toMatch(/\/(Payment|paymentTexts)\.js/)
 })

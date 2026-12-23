@@ -1,4 +1,6 @@
 import type { Confirmation, FormDesign, FormScreen, PageLook } from './design.js'
+import type { Payment } from './payment.js'
+import type { Places } from './places.js'
 
 /**
  * The saved shape of a form. It is plain JSON, and all of it is sent to
@@ -12,6 +14,8 @@ export interface Choice {
   /** Stays the same when the label changes, so answers and rules keep working. */
   id: string
   label: LocalizedText
+  /** How many people can pick it. */
+  places?: { max: number }
 }
 
 export type Operator =
@@ -48,6 +52,10 @@ export interface Question {
   settings?: Record<string, unknown>
   /** Only people who `access.readRestricted` lets through see the answer. Counts for responses sent from then on. */
   restricted?: boolean
+  /** The name a link uses to answer this question: `course` for `/register?course=bread`. */
+  link?: string
+  /** Never shown. The answer comes from the link or from your page, so it needs a `link`. Anyone can change a link. */
+  hidden?: boolean
   /** What extensions keep on this question, by the name of the extension. Visitors can read it. */
   extensions?: Record<string, unknown>
   /** Why its settings couldn't be brought up to date. Only on published versions as they are read, never stored. @internal */
@@ -71,6 +79,10 @@ export interface FormDefinition {
   confirmation?: Confirmation
   /** Without it, the form takes plain colors and the site's own fonts. */
   design?: FormDesign
+  /** How many people can sign up, for forms that can be full. */
+  places?: Places
+  /** What people pay when they send it. */
+  payment?: Payment
   /** Which version of its data each extension kept here. Written by the server. */
   versions?: Record<string, number>
 }
@@ -98,6 +110,12 @@ export interface QuestionType<Value = any, Settings = any> {
    * what the form's control holds, in the browser and again on the server.
    */
   parse(value: unknown, settings: Settings): ParsedAnswer<Value>
+  /**
+   * Works the answer out from earlier ones, so visitors only see it. Whatever is
+   * sent for it is ignored. Gets the checked answers to the questions before it
+   * that the visitor sees.
+   */
+  compute?(settings: Settings, answers: Answers): Value | undefined
   /** The answer as people read it, for emails, exports and the inbox. */
   format?(value: Value, settings: Settings, locale?: string): string
 }

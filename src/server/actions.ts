@@ -2,8 +2,20 @@ import { PlainError } from './log.js'
 import { createHmac } from 'node:crypto'
 import type { CollectionSlug, Payload, PayloadRequest } from 'payload'
 import type { FormInfo } from './options.js'
-import type { ActionInfo, AnsweredQuestion, Answers } from '../core/index.js'
+import type { ActionInfo, AnsweredQuestion, Answers, PaymentState } from '../core/index.js'
 
+export interface ResponsePayment {
+  state: PaymentState
+  amount: number
+  /** Such as `USD`. */
+  currency: string
+  refunded?: number
+  /** No real money moved. */
+  test: boolean
+  /** What the payment service calls it, such as `pi_…` at Stripe. */
+  reference?: string
+  paidAt?: string
+}
 export interface ActionArgs<Settings = any> {
   payload: Payload
   /**
@@ -12,7 +24,7 @@ export interface ActionArgs<Settings = any> {
    */
   req: PayloadRequest
   form: FormInfo
-  response: { id: number | string; createdAt: string; locale?: string; /** By question id. Choices are ids. Restricted answers are here too, and marked in `questions`. */ answers: Answers; /** In the order of the form, with the wording the visitor saw. */ questions: AnsweredQuestion[] }
+  response: { id: number | string; createdAt: string; locale?: string; /** By question id. Choices are ids. Restricted answers are here too, and marked in `questions`. */ answers: Answers; /** In the order of the form, with the wording the visitor saw. */ questions: AnsweredQuestion[]; /** On forms that ask for money, when there was something to pay. As it stood when this try began. */ payment?: ResponsePayment }
   /**
    * The answers an editor connected to the action's inputs. Choices arrive as
    * their text, and a question without an answer is left out.
@@ -28,7 +40,10 @@ export interface ActionArgs<Settings = any> {
 
 /** Something a site lets editors do with responses. Throw to have it tried again later. */
 export interface FormAction<Settings = any> extends ActionInfo {
-  /** For actions that only write to this site's database. Don't use it around slow requests to others. */
+  /**
+   * For actions that only write to this site's database. Don't use it around slow requests to others.
+   * On MongoDB, `run` can run more than once for one response: when someone else writes the same thing, it starts over.
+   */
   transaction?: boolean
   run: (args: ActionArgs<Settings>) => Promise<void | { /** Linked from the response. */ record: { collection: string; id: number | string } }>
 }
@@ -56,7 +71,7 @@ export function webhook({ name, label, description, url, secret, headers, timeou
       const timestamp = Math.floor(Date.now() / 1000)
       const body = JSON.stringify({
         type: 'form.response.created', timestamp: response.createdAt,
-        data: { form: { id: form.id, title: form.title }, response: { id: response.id, locale: response.locale, answers: response.answers, questions: response.questions } },
+        data: { form: { id: form.id, title: form.title }, response: { id: response.id, locale: response.locale, answers: response.answers, questions: response.questions, ...(response.payment && { payment: response.payment }) } },
       })
       const reply = await fetch(url, {
         method: 'POST', body, redirect: 'error', signal: AbortSignal.timeout(timeoutSeconds * 1000),
@@ -82,7 +97,8 @@ export interface CreateRecordOptions {
   /**
    * A text field of the collection that keeps the id of the follow-up, best with
    * `unique: true`. On a database without transactions, such as SQLite by
-   * default, it stops a retry from creating the same record again.
+   * default or MongoDB without a replica set, it stops a retry from creating
+   * the same record again.
    */
   deliveryField?: string
   /** Changes or adds to what is stored, such as a status or a relationship to the response. */

@@ -9,7 +9,7 @@ import { isEncrypted } from './encrypt.js'
  * follows a semicolon, tab or line break, with or without quotes. Numbers and phone numbers are safe.
  */
 export function cell(value: string): string {
-  const safe = /^[+-]?[\d ().-]+$/.test(value) ? value : value.replace(/(^|[;\t\r\n])([^\S\t\r\n]|["'])*(?=[=+\-@＝＋－＠])/g, (match, separator: string) => `${separator}'${match.slice(separator.length)}`)
+  const safe = /^[+-]?\p{Sc}?[\d\s().,-]+\p{Sc}?$/u.test(value) && !/[\t\r\n]/.test(value) ? value : value.replace(/(^|[;\t\r\n])([^\S\t\r\n]|["'])*(?=[=+\-@＝＋－＠])/g, (match, separator: string) => `${separator}'${match.slice(separator.length)}`)
   return /[",\n\r\t;]/.test(safe) ? `"${safe.replaceAll('"', '""')}"` : safe
 }
 export const row = (cells: string[]) => `${cells.map(cell).join(',')}\r\n`

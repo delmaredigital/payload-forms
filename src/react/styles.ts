@@ -49,7 +49,7 @@ select.pf__input{padding-inline-end:42px;background-image:linear-gradient(45deg,
 [dir=rtl] select.pf__input{background-position:15px 55%,21px 55%}
 .pf__input::placeholder{color:var(--pf-muted);opacity:1}
 .pf__input[aria-invalid=true]{border-color:var(--pf-error);box-shadow:inset 0 0 0 1px var(--pf-error)}
-.pf :is(.pf__input,.pf__button,a):focus-visible,.pf__choice:has(input:focus-visible),.pf__star:has(input:focus-visible){outline:3px solid var(--pf-mark);outline-offset:2px}
+.pf :is(.pf__input,.pf__button,.pf__link,a):focus-visible,.pf__choice:has(input:focus-visible),.pf__star:has(input:focus-visible){outline:3px solid var(--pf-mark);outline-offset:2px}
 .pf__choices{display:grid;gap:10px}
 .pf__drop{position:relative;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:4px;min-height:112px;padding:20px 16px;border:1px dashed var(--pf-line);border-radius:min(var(--pf-radius),14px);background:var(--pf-field);text-align:center;cursor:pointer}
 .pf__drop input{position:absolute;inset:0;width:100%;height:100%;margin:0;opacity:0;cursor:pointer}
@@ -70,6 +70,12 @@ select.pf__input{padding-inline-end:42px;background-image:linear-gradient(45deg,
 .pf__choice:has(input:checked){border-color:var(--pf-mark);box-shadow:inset 0 0 0 1px var(--pf-mark)}
 .pf__choice input{flex:none;width:20px;height:20px;margin:2px 0 0;accent-color:var(--pf-mark)}
 .pf__choice span{min-width:0;overflow-wrap:anywhere}
+.pf__link{justify-self:start;min-height:32px;padding:4px 0;border:0;background:none;color:var(--pf-muted);font:inherit;font-size:.95em;text-decoration:underline;text-underline-offset:3px;cursor:pointer}
+.pf__left{color:var(--pf-muted);font-size:.9em}
+.pf__choice[data-full]{cursor:not-allowed;background:var(--pf-soft);color:var(--pf-muted)}
+.pf__choice[data-full]:hover{border-color:var(--pf-line)}
+.pf__sum{display:block;margin-top:6px;font-size:1.5em;font-weight:700;font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
+.pf__places{margin:0 0 20px;color:var(--pf-muted)}
 .pf__rating{display:flex;flex-wrap:wrap;gap:8px}
 .pf__star{position:relative;display:grid;place-items:center;width:48px;height:48px;cursor:pointer;border-radius:var(--pf-radius)}
 .pf__star input{position:absolute;inset:0;width:100%;height:100%;margin:0;opacity:0;cursor:pointer}
@@ -84,6 +90,12 @@ select.pf__input{padding-inline-end:42px;background-image:linear-gradient(45deg,
 .pf__part--wide{grid-column:1/-1}
 .pf__error{display:flex;gap:8px;margin:8px 0 0;color:var(--pf-error);font-size:1rem;font-weight:500}
 .pf__notice{margin:24px 0 0;padding:12px 14px;border:1px solid var(--pf-error);border-radius:var(--pf-radius);background:var(--pf-field);color:var(--pf-text)}
+.pf__due{margin:28px 0 0;font-weight:600}
+.pf__due:empty{display:none}
+.pf__due+.pf__actions{margin-top:16px}
+.pf__due .pf__test{display:block;margin-top:2px}
+.pf__test{margin:20px 0 0;color:var(--pf-muted);font-size:1rem;font-weight:400}
+.pf__paid{margin:20px 0 0;font-weight:600}
 .pf__statement[data-align=center]{text-align:center}
 .pf__statement .pf__heading{margin:0;font-family:var(--pf-heading-font);font-weight:650;line-height:1.25;font-size:1.3rem;text-wrap:balance}
 .pf__statement[data-size=small] .pf__heading{font-size:1.0625rem}
