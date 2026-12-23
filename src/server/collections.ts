@@ -12,6 +12,8 @@ import { upgradeDefinition, upgradeHooks, upgradeSettings } from './versions.js'
 import { latestVersion, type VersionDoc } from './live.js'
 import { keepInReach, keepResponses, noteRestore, refuseShorter } from './moves.js'
 import { claim, lockCollection, release } from './locks.js'
+import { deleteRegister, givePlacesBack, placesCollection } from './places.js'
+import { safeMessage } from './log.js'
 import type { BuilderSettings, FormsContext } from './options.js'
 
 const nobody: Access = () => false
@@ -168,7 +170,7 @@ export function createCollections(context: FormsContext): CollectionConfig[] {
         remember(slugs.versions, 'form'),
         ...(options.uploads ? [remember(slugs.files, 'form')] : []),
       ],
-      afterDelete: [forget],
+      afterDelete: [forget, ({ id, req }) => deleteRegister(context, req.payload, id, req)],
       afterError: [
         async ({ req }) => {
           // A save that failed must not stand in the way of the next one. With transactions the lock is gone already.
@@ -240,12 +242,30 @@ export function createCollections(context: FormsContext): CollectionConfig[] {
       // Where it is on its way to being complete, and what is left to do. Both empty once it is. See `StartedResponse`.
       { name: 'state', type: 'text', hidden: true, index: true, ...sent },
       { name: 'todo', type: 'json', hidden: true, ...sent },
+      { name: 'turn', type: 'text', hidden: true, ...sent },
+      // For forms that can be full. Changed by its own route, which knows whether there is a place. See `places.ts`.
+      {
+        name: 'booking', label: 'Place', type: 'select', index: true, ...sent, admin: { readOnly: true, position: 'sidebar', condition: (data) => Boolean(data?.booking) },
+        options: [{ value: 'confirmed', label: 'Has a place' }, { value: 'waiting', label: 'On the waiting list' }, { value: 'canceled', label: 'Canceled' }],
+      },
+      // The follow-ups for someone who waits, for when they get a place.
+      { name: 'later', type: 'json', hidden: true, ...sent },
     ],
     indexes: [{ fields: ['form', 'key'], unique: true }, { fields: ['form', 'createdAt'] }],
     endpoints: createResponseEndpoints(context),
     hooks: {
       beforeDelete: [remember(slugs.deliveries, 'response'), ...(options.uploads ? [remember(slugs.files, 'response')] : [])],
-      afterDelete: [forget],
+      afterDelete: [forget, async ({ doc, id, req }) => {
+        const form = isRecord(doc.form) ? doc.form.id as number | string : doc.form as number | string | null | undefined
+        if (form === null || form === undefined) return
+        try {
+          await givePlacesBack(context, req.payload, { form, id }, req)
+        } catch (error) {
+          // With transactions, this brings the response back. Without, it is gone, and its place comes free later: see `dropGone`.
+          if (req.transactionID) throw error
+          req.payload.logger.error({ msg: `[payload-forms] could not give back the place of response ${id} yet: ${safeMessage(error)}` })
+        }
+      }],
     },
   }
 
@@ -275,7 +295,7 @@ export function createCollections(context: FormsContext): CollectionConfig[] {
   }
 
   const files = options.uploads ? { files: fileCollection(context, { create: nobody, read: readFiles(context, read), update: nobody, delete: nobody }) } : {}
-  const all: Partial<Record<keyof typeof slugs, CollectionConfig>> = { forms, versions, responses, deliveries, locks: lockCollection(slugs.locks), ...files }
+  const all: Partial<Record<keyof typeof slugs, CollectionConfig>> = { forms, versions, responses, deliveries, locks: lockCollection(slugs.locks), places: placesCollection(slugs.places), ...files }
   for (const { slug, fields } of Object.values(all)) context.fields.set(slug, new Set(fields.flatMap((field) => ('name' in field ? [field.name] : []))))
   return (Object.entries(all) as [keyof typeof slugs, CollectionConfig][]).map(([name, collection]) => options.overrides?.[name]?.(collection) ?? collection)
 }

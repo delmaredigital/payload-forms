@@ -21,6 +21,7 @@ export interface EmailFollowUp {
   /** The question whose answer the recipient replies to. */
   replyTo?: string
   when?: Rule
+  for?: FollowUpFor
 }
 export interface ActionFollowUp {
   id: string
@@ -30,7 +31,11 @@ export interface ActionFollowUp {
   /** Which question fills which of its inputs. */
   inputs?: Record<string, string>
   when?: Rule
+  for?: FollowUpFor
 }
+/** On forms with a waiting list. Default: `confirmed`, once someone has a place, which can be later. `waiting` runs when they join the list. */
+export type FollowUpFor = 'confirmed' | 'waiting' | 'everyone'
+export const FOLLOW_UPS_FOR: readonly FollowUpFor[] = ['confirmed', 'waiting', 'everyone']
 export type FollowUp = EmailFollowUp | ActionFollowUp
 
 /** An action as editors pick it. */
@@ -148,6 +153,7 @@ export function validateFollowUps(input: unknown, definition: FormDefinition, ty
         else if (question && required && !alwaysAnswered(question, followUp.when)) add(`“${label}” needs an answer every time. Let its question always show and be required, or have this happen only when it’s answered.`)
       }
     } else add('this kind of follow-up is not known.')
+    if (followUp.for !== undefined && !FOLLOW_UPS_FOR.includes(followUp.for as FollowUpFor)) issues.push({ id, message: `${at} says for whom it is in a way this site doesn’t know.` })
     if (followUp.when !== undefined) {
       const { when } = followUp
       const good = isRecord(when) && (when.match === 'all' || when.match === 'any') && Array.isArray(when.conditions) && when.conditions.length > 0 && when.conditions.every((condition) => {

@@ -13,6 +13,6 @@ export { checkFile, FILE_KINDS, fileEnding, fileEndings, fileType, isUploading, 
 export { countPlaces, FORM_POOL, placeLimits, placesFor, placesLeft, poolOf, tooFullFor, type Places, type PlacesTaken } from './places.js'
 export { getSteps, type Step } from './steps.js'
 export {
-  answersIn, answerText, checksOf, fitsInput, hideAnswers, isEmail, placeholdersIn, readAnswers, ruleHolds, validateFollowUps, writeEmail,
-  type ActionFollowUp, type ActionInfo, type ActionInput, type AnsweredQuestion, type EmailFollowUp, type FollowUp, type FollowUpIssue,
+  answersIn, answerText, checksOf, fitsInput, FOLLOW_UPS_FOR, hideAnswers, isEmail, placeholdersIn, readAnswers, ruleHolds, validateFollowUps, writeEmail,
+  type ActionFollowUp, type ActionInfo, type ActionInput, type AnsweredQuestion, type EmailFollowUp, type FollowUp, type FollowUpFor, type FollowUpIssue,
 } from './followUps.js'

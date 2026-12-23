@@ -1,4 +1,4 @@
-import type { Answers, Choice, FormDefinition, QuestionTypes } from './types.js'
+import type { Answers, Choice, FormDefinition, LocalizedText, QuestionTypes } from './types.js'
 import { own } from './util.js'
 
 /*
@@ -13,6 +13,8 @@ export interface Places {
   countBy?: string
   /** Whoever comes when it's full can still send the form, and waits for a place. */
   waitingList?: boolean
+  /** What someone on the waiting list sees instead of the thank-you page. */
+  waiting?: { title?: LocalizedText; message?: LocalizedText }
   /** Visitors see how many places are left. */
   showLeft?: boolean
 }

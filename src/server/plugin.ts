@@ -7,6 +7,7 @@ import { deleteAbandonedFiles } from './files.js'
 import { deleteExpired, deliverDue } from './followUps.js'
 import { findLive, forVisitors } from './live.js'
 import { release } from './locks.js'
+import { placesNow } from './places.js'
 import { settleStarted } from './responses.js'
 import type { FormsContext, FormsPluginOptions, LiveForm } from './options.js'
 
@@ -24,7 +25,7 @@ const MARK = '@delmaredigital/payload-forms'
 
 export const formsPlugin = (given: FormsPluginOptions = {}): Plugin => (config) => {
   const options = applyExtensions(given)
-  const slugs = { forms: 'forms', versions: 'form-versions', responses: 'form-responses', deliveries: 'form-deliveries', locks: 'form-locks', files: 'form-files', ...options.slugs } as FormsContext['slugs']
+  const slugs = { forms: 'forms', versions: 'form-versions', responses: 'form-responses', deliveries: 'form-deliveries', locks: 'form-locks', places: 'form-places', files: 'form-files', ...options.slugs } as FormsContext['slugs']
   for (const [name, slug] of Object.entries(slugs)) {
     if (name === 'files' && !options.uploads) continue
     if (config.collections?.some((collection) => collection.slug === slug)) {
@@ -84,7 +85,7 @@ function contextOf(payload: Payload): FormsContext {
 export async function getLiveForm(payload: Payload, id: number | string, { req, where }: { req?: PayloadRequest; where?: Where } = {}): Promise<LiveForm | null> {
   const context = contextOf(payload)
   const live = await findLive(context, payload, id, req, where)
-  return live && !live.closed ? forVisitors(context, live) : null
+  return live && !live.closed ? forVisitors(context, live, await placesNow(context, payload, live.form.id, live.latest)) : null
 }
 
 /**

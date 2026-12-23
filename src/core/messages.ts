@@ -30,6 +30,9 @@ export const defaultMessages: Record<string, string> = {
   fileUploading: 'Wait until the file has been sent.',
   fileMissing: 'This file is no longer available. Remove it and choose it again.',
   tooManyFiles: 'Send {limit} or fewer.',
+  choiceFull: 'This is full. Pick something else.',
+  placesLeft: 'Only {limit} left.',
+  notEnoughPlaces: 'There aren’t enough places left for that many people.',
   addressIncomplete: 'Enter the street, city and country.',
 }
 

@@ -1,5 +1,5 @@
 import { commitTransaction, headersWithCors, initTransaction, killTransaction, type Endpoint, type Payload, type PayloadRequest, type Where } from 'payload'
-import { checkAnswers, checkFile, checksOf, evaluateForm, extensionData, fileType, misfits, missingTypes, outdated, readAnswers, ruleHolds, validateDefinition, validateFollowUps, type AnswerError, type FileSettings, type FormDefinition } from '../core/index.js'
+import { checkAnswers, checkFile, checksOf, evaluateForm, extensionData, fileType, FORM_POOL, misfits, missingTypes, outdated, placeLimits, readAnswers, ruleHolds, validateDefinition, validateFollowUps, type AnswerError, type FileSettings, type FormDefinition } from '../core/index.js'
 import { isRecord, own } from '../core/util.js'
 import { findLive, followUpsOf, forVisitors, toId, type FormLookup, type VersionDoc } from './live.js'
 import type { FormsContext, VerifyArgs } from './options.js'
@@ -9,7 +9,8 @@ import { deleteExpired, deliver, deliverDue, planFollowUps } from './followUps.j
 import { contentFits, deleteAbandonedFiles, findFiles, maxFileBytes, storeFile, tooManyWaiting } from './files.js'
 import { safeMessage } from './log.js'
 import { newId } from './ids.js'
-import { cancel, complete, digestOf, findStarted, settleStarted, type StartedResponse, type Todo } from './responses.js'
+import { openRegister, placesNow, type Booking } from './places.js'
+import { cancel, complete, digestOf, findStarted, settleStarted, type Completed, type StartedResponse, type Todo } from './responses.js'
 import { createMemoryStore } from './rateLimit.js'
 import { restrictedIn } from './restricted.js'
 import { planAutomatic } from './extensions.js'
@@ -17,18 +18,18 @@ import { upgradeDefinition, upgradeSettings } from './versions.js'
 
 export type SubmitErrorCode =
   | 'badRequest' | 'tooLarge' | 'tooManyRequests' | 'notFound' | 'notAllowed'
-  | 'closed' | 'formChanged' | 'keyUsed' | 'badFile' | 'invalidAnswers' | 'verificationFailed' | 'unavailable'
+  | 'closed' | 'full' | 'formChanged' | 'keyUsed' | 'badFile' | 'invalidAnswers' | 'verificationFailed' | 'unavailable'
 
 /** The reply to a file. `file` stands for it when the form is sent. */
 export type UploadResult = { ok: true; file: string } | { ok: false; error: SubmitErrorCode; /** For `badFile`. */ problem?: AnswerError }
 
 export type SubmitResult =
-  | { ok: true }
+  | { ok: true; /** Only for forms that can be full. */ booking?: 'confirmed' | 'waiting' }
   | { ok: false; error: SubmitErrorCode; /** By question id, for `invalidAnswers`. */ answers?: Record<string, AnswerError> }
 
 const STATUS: Record<SubmitErrorCode, number> = {
   badRequest: 400, tooLarge: 413, tooManyRequests: 429, notFound: 404, notAllowed: 403,
-  closed: 410, formChanged: 409, keyUsed: 409, invalidAnswers: 422, badFile: 422, verificationFailed: 403, unavailable: 503,
+  closed: 410, full: 409, formChanged: 409, keyUsed: 409, invalidAnswers: 422, badFile: 422, verificationFailed: 403, unavailable: 503,
 }
 
 export function createEndpoints(context: FormsContext): Endpoint[] {
@@ -42,7 +43,13 @@ export function createEndpoints(context: FormsContext): Endpoint[] {
 
   const refuse = (req: PayloadRequest, error: SubmitErrorCode, answers?: Record<string, AnswerError>) =>
     reply(req, { ok: false, error, ...(answers && { answers }) } satisfies SubmitResult, STATUS[error])
-  const accept = (req: PayloadRequest) => reply(req, { ok: true } satisfies SubmitResult, 200)
+  const accept = (req: PayloadRequest, booking?: Booking | null) => reply(req, { ok: true, ...((booking === 'confirmed' || booking === 'waiting') && { booking }) } satisfies SubmitResult, 200)
+  /** Points at the choice that is full, or at the question how many are coming. */
+  const refuseFull = (req: PayloadRequest, { places }: FormDefinition, { full, left }: { full: string[]; left: ReadonlyMap<string, number> }) => {
+    const problem = (pool: string): AnswerError => (!left.get(pool) ? { code: 'choiceFull' } : places?.showLeft ? { code: 'placesLeft', limit: left.get(pool)! } : { code: 'notEnoughPlaces' })
+    if (full.includes(FORM_POOL) && (!left.get(FORM_POOL) || !places?.countBy)) return refuse(req, 'full')
+    return refuse(req, 'invalidAnswers', Object.fromEntries(full.map((pool) => [pool === FORM_POOL ? places!.countBy! : pool.split(':')[0]!, problem(pool)])))
+  }
 
   const read: Endpoint = {
     path: '/:id/live', method: 'get',
@@ -51,7 +58,7 @@ export function createEndpoints(context: FormsContext): Endpoint[] {
       if (!live) return refuse(req, 'notFound')
       if (!(await mayRespond({ req, form: live.form }))) return refuse(req, 'notAllowed')
       if (live.closed) return refuse(req, 'closed')
-      return reply(req, forVisitors(context, live), 200)
+      return reply(req, forVisitors(context, live, await placesNow(context, req.payload, live.form.id, live.latest)), 200)
     },
   }
 
@@ -108,14 +115,14 @@ export function createEndpoints(context: FormsContext): Endpoint[] {
         if (started.digest && started.digest !== digest) return refuse(req, 'keyUsed')
         try {
           // The first request may have stopped halfway, or still be at it.
-          const ready = await complete(context, payload, started)
-          if (!ready) {
+          const done = await complete(context, payload, started)
+          if ('refused' in done) {
             // It can't be accepted anymore. Make room, so the next try can say what is missing.
             await cancel(context, payload, started.id)
-            return refuse(req, 'unavailable')
+            return done.refused === 'full' ? refuseFull(req, latest.definition, done) : refuse(req, 'unavailable')
           }
-          if (ready.length) await followUp(payload, live, ready)
-          return accept(req)
+          if (done.ready.length) await followUp(payload, live, done.ready)
+          return accept(req, done.booking)
         } catch (error) {
           payload.logger.error({ msg: `[payload-forms] could not complete response ${started.id}: ${safeMessage(error)}` })
           return refuse(req, 'unavailable')
@@ -142,10 +149,12 @@ export function createEndpoints(context: FormsContext): Endpoint[] {
 
       const locale = toLocale(body.locale)
       const fileQuestions = new Set(version.definition.pages.flatMap(({ questions }) => questions).filter(({ type }) => type === 'file').map(({ id }) => id))
+      const limited = placeLimits(latest.definition).size > 0
       const todo: Todo = { files, ...(hidden && { restricted: hidden }), followUps: planFollowUps(version, seen) }
-      const created: StartedResponse = { id: newId(), form: form.id, todo, state: files.length || todo.followUps.length ? 'open' : null }
-      let ready: (number | string)[] | undefined
+      const created: StartedResponse = { id: newId(), form: form.id, todo, state: files.length || todo.followUps.length || limited ? 'open' : null }
+      let done: Completed | undefined
       // The response and what has to happen next are stored together, where the database has transactions.
+      if (limited) await openRegister(context, payload, form.id)
       const own = await initTransaction(req)
       try {
         const texts = options.responses?.encrypt ? [] : readAnswers(version.definition, answers, types, locale).filter(({ id, answer }) => !restricted.includes(id) && typeof answer !== 'boolean').map(({ text }) => text)
@@ -158,12 +167,13 @@ export function createEndpoints(context: FormsContext): Endpoint[] {
           // Nobody may create responses directly. This is the checked way in.
           overrideAccess: true, req,
         })
-        ready = await complete(context, payload, created, own ? { req } : {})
-        if (!ready) {
-          // Someone sent the same file with other answers a moment ago.
+        done = await complete(context, payload, created, own ? { req } : {})
+        if ('refused' in done) {
+          // Full, or someone sent the same file with other answers a moment ago.
           if (own) await killTransaction(req)
           // Another copy of this request may have been luckier.
           else if (!(await cancel(context, payload, created.id))) return await repeated() ?? refuse(req, 'unavailable')
+          if (done.refused === 'full') return refuseFull(req, latest.definition, done)
           return refuse(req, 'invalidAnswers', Object.fromEntries(Object.keys(answers).filter((id) => fileQuestions.has(id)).map((id) => [id, { code: 'fileMissing' }])))
         }
         if (own) await commitTransaction(req)
@@ -178,8 +188,8 @@ export function createEndpoints(context: FormsContext): Endpoint[] {
           return refuse(req, 'unavailable')
         }
       }
-      await followUp(payload, live, ready)
-      return accept(req)
+      await followUp(payload, live, done.ready)
+      return accept(req, done.booking)
     },
   }
 

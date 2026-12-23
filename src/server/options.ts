@@ -135,6 +135,8 @@ export interface Slugs {
   deliveries: string
   /** Internal: keeps two people from saving the same form at the same moment. */
   locks: string
+  /** Internal: who has a place, for forms that can be full. */
+  places: string
   /** Only with `uploads`. */
   files: string
 }
@@ -158,6 +160,8 @@ export interface LiveForm {
   maxFileBytes?: number
   /** The names of the `answerChecks` that answers have to pass here, by question id. */
   checks?: Record<string, string[]>
+  /** For forms that can be full, as it was a moment ago. `form` stands for the form itself, `question:choice` for a choice. */
+  places?: { full: string[]; /** Only if the form shows it. */ left?: Record<string, number> }
 }
 
 /** What the builder needs to know, passed through the admin's client config. */

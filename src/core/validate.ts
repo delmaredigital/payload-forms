@@ -149,9 +149,17 @@ export function validateDefinition(input: unknown, types: QuestionTypes = defaul
   const { places } = input
   if (places === undefined) return issues
   if (!isRecord(places)) return [...issues, { path: ['places'], message: 'The places are not valid.', id: 'places' }]
-  known(places, ['max', 'countBy', 'waitingList', 'showLeft'], ['places'], 'places')
+  known(places, ['max', 'countBy', 'waitingList', 'waiting', 'showLeft'], ['places'], 'places')
   if (places.max !== undefined && !isPlaces(places.max)) report(['places', 'max'], `The number of places must be a whole number from 1 to ${LIMITS.places}.`, 'places')
   for (const key of ['waitingList', 'showLeft']) if (places[key] !== undefined && typeof places[key] !== 'boolean') report(['places', key], `${key} must be on or off.`, 'places')
+  if (places.waiting !== undefined) {
+    if (!isRecord(places.waiting)) report(['places', 'waiting'], 'The text for the waiting list is not valid.', 'places')
+    else {
+      known(places.waiting, ['title', 'message'], ['places', 'waiting'], 'places')
+      text(places.waiting.title, LIMITS.label, ['places', 'waiting', 'title'], 'The title for the waiting list', true, 'places')
+      text(places.waiting.message, LIMITS.help, ['places', 'waiting', 'message'], 'The text for the waiting list', true, 'places')
+    }
+  }
   if (places.countBy !== undefined) {
     const source = earlier.get(places.countBy as string)
     if (source?.type.kind !== 'number') report(['places', 'countBy'], 'The question that says how many places someone needs is gone. Choose another one.', 'places')
