@@ -51,7 +51,7 @@ export const keepInReach = (context: FormsContext): CollectionBeforeChangeHook =
   const changed = [...new Set([originalDoc, stored].flatMap((before) => changedIn(req, paths, data, before, flattenedFields)))]
   if (!changed.length) return data
   const change = { context, req, id, data, before: originalDoc, stored, fields: flattenedFields }
-  if (await hasResponses(context, req, id) && !(await meets({ ...change, data: stored }, where))) {
+  if (await hasResponses(context, req, id) && !(await meets({ ...change, data: stored, before: { ...stored, _status: originalDoc._status } }, where))) {
     throw new APIError('This form has responses, so only someone who has access to it now can move it.', 403, null, true)
   }
   if (await meets(change, where)) return data
@@ -84,13 +84,21 @@ async function fits({ context, req, id, data, before, stored, fields }: Change, 
   const sent = locate(data, path, fields)
   const { value, field, rest } = sent.value === undefined ? locate(before, path, fields) : sent
   if (path === 'id' || stableStringify(value ?? null) === stableStringify(valueAt(stored, path, fields) ?? null)) return formMatches(context, req, id, { [key]: condition } as Where)
-  const values = field && storable(req, field, value)
+  const values = field && await asStored(req, field, value)
   if (!values) return undefined
   if (!rest || rest === 'id') return compare(values, condition)
   // A field of what it points to, which is stored already.
   if (!('relationTo' in field) || typeof field.relationTo !== 'string' || !values.length) return undefined
   const { totalDocs } = await req.payload.count({ collection: field.relationTo as CollectionSlug, where: { and: [{ id: { in: values } }, { [rest]: condition }] } as Where, req, overrideAccess: true })
   return totalDocs > 0
+}
+
+/** The same, with the ids of what is there: a database can take several spellings of one, such as a UUID in capitals. */
+async function asStored(req: PayloadRequest, field: FlattenedField, value: unknown): Promise<unknown[] | undefined> {
+  const values = storable(req, field, value)
+  if (!values?.length || !('relationTo' in field)) return values
+  const { docs } = await req.payload.find({ collection: field.relationTo as CollectionSlug, where: { id: { in: values } }, depth: 0, pagination: false, select: {}, trash: true, req, overrideAccess: true })
+  return docs.length === new Set(values.map(String)).size ? docs.map(({ id }) => id) : undefined
 }
 
 /** The values as they will be stored, or nothing when the database could still make something else of them: drafts aren't validated. */
