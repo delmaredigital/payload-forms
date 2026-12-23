@@ -1,0 +1,720 @@
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
+import { getLiveForm, runFormTasks, type FollowUp, type FormDefinition, type FormsPluginOptions, type Payment } from '../../src/index.js'
+import { stripePayments, type StripePaymentsOptions } from '../../src/stripe/index.js'
+import { createSite, key, type Site } from './fixture.js'
+import { fakeStripe, type FakeEvent, type FakeStripe } from './fakeStripe.js'
+
+const KEY = 'sk_test_main'
+const HOME = 'http://localhost:3000/courses?utm=mail'
+let stripe: FakeStripe
+let site: Site
+const mail = vi.fn(async (_: any) => undefined)
+const errors: string[] = []
+
+const payments = (more: Partial<StripePaymentsOptions> = {}) => stripePayments({ secretKey: KEY, webhookSecret: `whsec_${KEY}`, apiURL: stripe.url, ...more })
+/** A site whose webhooks come in, as if it were on the internet. */
+async function paidSite(options: FormsPluginOptions = {}, db: Parameters<typeof createSite>[1] = {}) {
+  const made = await createSite({ submissions: { rateLimit: false }, payments: payments(), ...options }, db)
+  made.payload.sendEmail = mail as never
+  for (const level of ['error', 'warn'] as const) made.payload.logger[level] = ((entry: { msg: string }) => { errors.push(entry.msg) }) as never
+  return made
+}
+const hook = (event: FakeEvent, on = site, path = '/forms/payments/webhook') => on.request('POST', path, undefined, { raw: event.body, headers: { 'stripe-signature': event.signature } })
+const online = (on = site) => stripe.listen(async (event) => { const { status } = await hook(event, on); if (status !== 200) throw new Error(`The webhook answered ${status}.`) })
+
+beforeAll(async () => { stripe = await fakeStripe(); site = await paidSite() })
+afterAll(() => stripe.close())
+afterEach(() => { vi.useRealTimers(); mail.mockClear(); errors.length = 0; stripe.trouble.length = 0; stripe.listen(undefined) })
+
+const course = (payment: Partial<Payment> | undefined, places?: FormDefinition['places']): FormDefinition => ({
+  ...(places && { places }), ...(payment && { payment: { currency: 'EUR', description: 'Bread course', ...payment } as Payment }),
+  pages: [{ id: 'p', questions: [
+    { id: 'email', type: 'email', label: 'Email', required: true },
+    { id: 'people', type: 'number', label: 'How many are you?', settings: { min: 1, integer: true } },
+    { id: 'gift', type: 'number', label: 'How much do you want to give?' },
+    { id: 'sum', type: 'calculation', label: 'Total', settings: { parts: [{ question: 'people', each: 12.5 }], ...(payment?.currency === undefined && { currency: 'EUR' }) } },
+  ] }],
+})
+let count = 0
+const answers = (more: object = {}) => ({ email: `person${++count}@example.com`, ...more })
+const send = (id: unknown, more: object = {}, body: object = {}, on = site) => on.submit(id, { answers: answers(more), page: HOME, ...body })
+const all = async (id: unknown, on = site) => (await on.payload.find({ collection: 'form-responses', where: { form: { equals: id } }, pagination: false, sort: 'createdAt', showHiddenFields: true, overrideAccess: true } as never)).docs as any[]
+const one = async (id: unknown, on = site) => { const docs = await all(id, on); expect(docs).toHaveLength(1); return docs[0] }
+const ask = async (id: unknown, token: string, more: object = {}, on = site) => (await on.request('POST', `/forms/${id}/payment`, { token, ...more })).body
+const sessionIn = (url: string) => url.split('/').at(-1)!
+const later = (minutes: number) => vi.useFakeTimers({ toFake: ['Date'], now: Date.now() + minutes * 60_000 })
+const email = (subject: string, more: object = {}): FollowUp => ({ id: `f-${subject}`, type: 'email', to: { question: 'email' }, subject, message: 'Hello', ...more })
+const subjects = () => mail.mock.calls.map(([{ subject }]) => subject)
+const created = () => stripe.requests.filter(({ method, path }) => method === 'POST' && path === '/v1/checkout/sessions')
+
+describe('a payment', () => {
+  it('goes from the form to Stripe and is only paid once Stripe has said so', async () => {
+    const { id } = await site.createForm({ definition: course({ amount: 25, times: 'people', email: 'email' }), followUps: [email('thanks'), email('hello', { after: 'sending' })] })
+    const { body } = await send(id, { people: 3 }, { locale: 'de-AT', amount: 1, price: 1, currency: 'JPY', payment: { amount: 1 } })
+    expect(body).toEqual({ ok: true, payment: { state: 'unpaid', amount: 75, currency: 'EUR', test: true, url: expect.stringContaining('/pay/cs_test_'), token: expect.any(String) } })
+    const session = stripe.session(sessionIn(body.payment.url))
+    const response = await one(id)
+    expect(session).toMatchObject({
+      amount_total: 7500, currency: 'eur', metadata: { payload_forms_response: response.id, payload_forms_form: String(id) },
+      params: { mode: 'payment', customer_email: response.answers.email, locale: 'de', client_reference_id: response.id, adaptive_pricing: { enabled: 'false' }, line_items: { 0: { quantity: '1', price_data: { product_data: { name: 'Bread course' } } } }, payment_intent_data: { metadata: { payload_forms_response: response.id } } },
+    })
+    const back = new URL(String(session.params.success_url))
+    expect([back.origin + back.pathname, back.searchParams.get('utm')]).toEqual(['http://localhost:3000/courses', 'mail'])
+    expect(back.searchParams.get('pf-payment')).toBe(`${body.payment.token}.paid`)
+    expect(new URL(String(session.params.cancel_url)).searchParams.get('pf-payment')).toBe(body.payment.token)
+    expect(response).toMatchObject({ payment: 'unpaid', paymentAmount: 75, paymentCurrency: 'EUR', paymentTest: true, status: 'new' })
+    expect(subjects()).toEqual(['hello'])
+
+    await stripe.pay(session.id)
+    // Nobody has told the site yet, and coming back proves nothing.
+    expect((await ask(id, body.payment.token)).payment.state).toBe('unpaid')
+    expect(subjects()).toEqual(['hello'])
+    const event = stripe.events.at(-1)!
+    expect((await hook(event)).status).toBe(200)
+    const paid = await one(id)
+    expect(paid).toMatchObject({ payment: 'paid', paymentReference: session.payment_intent, paymentLink: `https://dashboard.stripe.com/test/payments/${session.payment_intent}`, paidAt: expect.any(String) })
+    expect(paid.paymentCheckAt ?? null).toBeNull()
+    expect((await ask(id, body.payment.token)).payment).toEqual({ state: 'paid', amount: 75, currency: 'EUR', test: true })
+    expect(subjects()).toEqual(['hello', 'thanks'])
+    // The same event again, and two at once.
+    await Promise.all([hook(event), hook(event)])
+    expect(subjects()).toEqual(['hello', 'thanks'])
+    expect(errors).toEqual([])
+  })
+
+  it('says nothing about a payment where there is none, and none where there is nothing to pay', async () => {
+    const plain = await site.createForm({ definition: course(undefined) })
+    expect((await send(plain.id)).body).toEqual({ ok: true })
+    const { id } = await site.createForm({ definition: course({ amountFrom: 'gift', donation: true }), followUps: [email('thanks')] })
+    expect((await send(id)).body).toEqual({ ok: true })
+    expect((await send(id, { gift: 0 })).body).toEqual({ ok: true })
+    expect((await all(id)).map(({ payment }) => payment ?? null)).toEqual([null, null])
+    expect(subjects()).toEqual(['thanks', 'thanks'])
+    const { body } = await send(id, { gift: 5 })
+    expect(stripe.session(sessionIn(body.payment.url)).params).toMatchObject({ submit_type: 'donate' })
+  })
+
+  it('takes a calculation from the server and not from the browser', async () => {
+    const { id } = await site.createForm({ definition: course({ amountFrom: 'sum' }) })
+    const { body } = await send(id, { people: 3, sum: 1 })
+    expect(body.payment.amount).toBe(37.5)
+    expect(stripe.session(sessionIn(body.payment.url)).amount_total).toBe(3750)
+  })
+
+  it('refuses what is too little or too much at the question', async () => {
+    const { id } = await site.createForm({ definition: course({ amountFrom: 'gift' }) })
+    const before = created().length
+    expect((await send(id, { gift: 0.2 })).body).toEqual({ ok: false, error: 'invalidAnswers', answers: { gift: { code: 'amountTooSmall', limit: 'EUR 0.5' } } })
+    expect((await send(id, { gift: 1_000_000 })).body).toEqual({ ok: false, error: 'invalidAnswers', answers: { gift: { code: 'amountTooLarge', limit: 'EUR 999999.99' } } })
+    expect(await all(id)).toEqual([])
+    expect(created()).toHaveLength(before)
+  })
+
+  it.each([['JPY', 1500, 1500], ['ISK', 1500, 150_000], ['UGX', 20_000, 2_000_000], ['USD', 19.99, 1999], ['HUF', 990, 99_000]])('sends %s %d as %d', async (currency, amount, units) => {
+    const { id } = await site.createForm({ definition: course({ amount, currency }) })
+    const { body } = await send(id)
+    expect(stripe.session(sessionIn(body.payment.url)).amount_total).toBe(units)
+    online()
+    await stripe.pay(sessionIn(body.payment.url))
+    expect(await one(id)).toMatchObject({ payment: 'paid', paymentAmount: amount, paymentCurrency: currency })
+  })
+})
+
+describe('exactly one charge', () => {
+  it('on double clicks, retries, two tabs and the back button', async () => {
+    const { id } = await site.createForm({ definition: course({ amount: 25 }) })
+    const body = { answers: answers(), key: key(), page: HOME }
+    const replies = await Promise.all([1, 2, 3].map(() => site.submit(id, body)))
+    const urls = new Set(replies.map(({ body }) => body.payment.url))
+    expect(urls.size).toBe(1)
+    const { token } = replies[0]!.body.payment
+    const again = await Promise.all([ask(id, token, { pay: true }), ask(id, token, { pay: true }), site.submit(id, body).then(({ body }) => body)])
+    expect(new Set(again.map(({ payment }) => payment.url))).toEqual(urls)
+    const { id: response } = await one(id)
+    expect(stripe.sessions().filter(({ metadata }) => metadata.payload_forms_response === response)).toHaveLength(1)
+    online()
+    await stripe.pay(sessionIn([...urls][0]!))
+    expect((await ask(id, token, { pay: true })).payment).toEqual({ state: 'paid', amount: 25, currency: 'EUR', test: true })
+    expect((await site.submit(id, body)).body.payment).toMatchObject({ state: 'paid' })
+    expect(stripe.sessions().filter(({ metadata }) => metadata.payload_forms_response === response)).toHaveLength(1)
+  })
+
+  it('also when Stripe’s answer got lost, and the answers are kept when it can’t be reached', async () => {
+    const { id } = await site.createForm({ definition: course({ amount: 25 }) })
+    stripe.trouble.push('dropAfter', 'dropAfter', 'dropAfter')
+    const { body } = await send(id)
+    expect(body).toMatchObject({ ok: true, payment: { state: 'unpaid', token: expect.any(String) } })
+    expect(body.payment.url).toBeUndefined()
+    expect(errors.join()).toContain('could not open the payment page')
+    expect((await ask(id, body.payment.token, { pay: true })).payment.url).toEqual(expect.any(String))
+    const { id: response } = await one(id)
+    expect(stripe.sessions().filter(({ metadata }) => metadata.payload_forms_response === response)).toHaveLength(1)
+  }, 20_000)
+
+  it('with a new page only after the old one has expired', async () => {
+    const { id } = await site.createForm({ definition: course({ amount: 25 }) })
+    online()
+    const { body } = await send(id)
+    const first = sessionIn(body.payment.url)
+    await stripe.expire(first)
+    expect(await one(id)).toMatchObject({ payment: 'unpaid' })
+    const { payment } = await ask(id, body.payment.token, { pay: true })
+    const second = sessionIn(payment.url)
+    expect(second).not.toBe(first)
+    await stripe.pay(second)
+    // The old event comes late.
+    await hook(stripe.events.find(({ type, body }) => type === 'checkout.session.expired' && body.includes(first))!)
+    expect(await one(id)).toMatchObject({ payment: 'paid' })
+  })
+
+  it('stops the payment page when the visitor wants to change their answers', async () => {
+    const { id } = await site.createForm({ definition: course({ amount: 25 }) })
+    const { body } = await send(id)
+    expect((await ask(id, body.payment.token, { stop: true })).payment.state).toBe('unpaid')
+    expect(stripe.session(sessionIn(body.payment.url)).status).toBe('expired')
+    // Someone who paid in another tab a moment before hears that.
+    const other = (await send(id)).body.payment
+    await stripe.pay(sessionIn(other.url))
+    expect((await ask(id, other.token, { stop: true })).payment.state).toBe('paid')
+  })
+})
+
+describe('the webhook', () => {
+  it('refuses what isn’t signed, is signed with something else, is old or was changed', async () => {
+    const { id } = await site.createForm({ definition: course({ amount: 25 }) })
+    const { body } = await send(id)
+    await stripe.pay(sessionIn(body.payment.url))
+    const event = stripe.events.at(-1)!
+    const account = stripe.accountOf(KEY)
+    const session = JSON.parse(event.body).data.object
+    expect((await hook({ ...event, signature: '' })).status).toBe(400)
+    expect((await hook(stripe.eventFor(account, event.type, session, { secret: 'whsec_other' }))).status).toBe(400)
+    expect((await hook(stripe.eventFor(account, event.type, session, { at: Math.floor(Date.now() / 1000) - 3600 }))).status).toBe(400)
+    // The same content with other spaces: the signature is for the raw body.
+    expect((await hook({ ...event, body: JSON.stringify(JSON.parse(event.body)) })).status).toBe(400)
+    expect((await one(id)).payment).toBe('unpaid')
+    // A real payment can't count for a test key.
+    expect((await hook(stripe.eventFor(account, event.type, session, { livemode: true }))).status).toBe(200)
+    expect((await one(id)).payment).toBe('unpaid')
+    expect((await hook(event)).status).toBe(200)
+    expect((await one(id)).payment).toBe('paid')
+  })
+
+  it('believes what Stripe says now, not what an event says', async () => {
+    const { id } = await site.createForm({ definition: course({ amount: 25 }) })
+    const { body } = await send(id)
+    const session = stripe.session(sessionIn(body.payment.url))
+    // As if it were paid: signed, but it isn't so.
+    expect((await hook(stripe.eventFor(stripe.accountOf(KEY), 'checkout.session.completed', { ...session, status: 'complete', payment_status: 'paid' }))).status).toBe(200)
+    expect((await one(id)).payment).toBe('unpaid')
+  })
+
+  it('leaves other payments on the same account alone, and asks for the event again when something fails', async () => {
+    const account = stripe.accountOf(KEY)
+    expect((await hook(stripe.eventFor(account, 'checkout.session.completed', { object: 'checkout.session', id: 'cs_other', metadata: {} }))).body).toEqual({ ok: true })
+    expect((await hook(stripe.eventFor(account, 'checkout.session.completed', { object: 'checkout.session', metadata: { payload_forms_response: '../x' } }))).body).toEqual({ ok: true })
+    expect((await hook(stripe.eventFor(account, 'invoice.paid', { object: 'invoice' }))).body).toEqual({ ok: true })
+    const { id } = await site.createForm({ definition: course({ amount: 25 }) })
+    const { body } = await send(id)
+    await stripe.pay(sessionIn(body.payment.url))
+    stripe.trouble.push('fail', 'fail', 'fail')
+    expect((await hook(stripe.events.at(-1)!)).status).toBe(500)
+    expect((await one(id)).payment).toBe('unpaid')
+    expect((await hook(stripe.events.at(-1)!)).status).toBe(200)
+    expect((await one(id)).payment).toBe('paid')
+  }, 20_000)
+
+  it('shows refunds and disputes, in any order', async () => {
+    const { id } = await site.createForm({ definition: course({ amount: 25 }) })
+    online()
+    const { body } = await send(id)
+    const session = sessionIn(body.payment.url)
+    await stripe.pay(session)
+    const paidEvent = stripe.events.at(-1)!
+    const part = await stripe.refund(session, 1000)
+    expect(await one(id)).toMatchObject({ payment: 'partlyRefunded', paymentRefunded: 10, paymentAmount: 25 })
+    await hook(paidEvent)
+    expect((await one(id)).payment).toBe('partlyRefunded')
+    await stripe.refundFails(part)
+    expect((await one(id)).payment).toBe('paid')
+    expect((await one(id)).paymentRefunded ?? null).toBeNull()
+    await stripe.dispute(session)
+    expect((await one(id)).payment).toBe('disputed')
+    await stripe.dispute(session, 'won')
+    expect((await one(id)).payment).toBe('paid')
+    await stripe.dispute(session, 'lost')
+    expect((await one(id)).payment).toBe('disputeLost')
+    const other = (await send(id)).body.payment
+    await stripe.pay(sessionIn(other.url))
+    await stripe.refund(sessionIn(other.url))
+    expect((await all(id)).map(({ payment }) => payment)).toEqual(['disputeLost', 'refunded'])
+    expect((await ask(id, other.token)).payment.state).toBe('refunded')
+  })
+
+  it('finds the response of a refund whose payment it hasn’t heard of yet', async () => {
+    const { id } = await site.createForm({ definition: course({ amount: 25 }) })
+    const { body } = await send(id)
+    await stripe.pay(sessionIn(body.payment.url))
+    await stripe.refund(sessionIn(body.payment.url))
+    await hook(stripe.events.at(-1)!)
+    expect((await one(id)).payment).toBe('refunded')
+    await hook(stripe.events.at(-2)!)
+    expect((await one(id)).payment).toBe('refunded')
+  })
+
+  it('waits for a bank that takes its time', async () => {
+    const { id } = await site.createForm({ definition: course({ amount: 25 }, { max: 1 }), followUps: [email('thanks')] })
+    online()
+    const { body } = await send(id)
+    const session = sessionIn(body.payment.url)
+    await stripe.pay(session, { later: true })
+    expect(await one(id)).toMatchObject({ payment: 'processing', booking: 'confirmed' })
+    expect((await ask(id, body.payment.token)).payment.state).toBe('processing')
+    expect(subjects()).toEqual([])
+    // Hours later, the place is still theirs.
+    later(300)
+    await runFormTasks(site.payload)
+    expect(await one(id)).toMatchObject({ payment: 'processing', booking: 'confirmed' })
+    expect((await send(id)).body).toEqual({ ok: false, error: 'full' })
+    vi.useRealTimers()
+    await stripe.arrive(session)
+    expect((await one(id)).payment).toBe('paid')
+    expect(subjects()).toEqual(['thanks'])
+  })
+
+  it('gives the place back when the bank refuses, and lets them try again', async () => {
+    const { id } = await site.createForm({ definition: course({ amount: 25 }, { max: 1 }) })
+    online()
+    const { body } = await send(id)
+    await stripe.pay(sessionIn(body.payment.url), { later: true })
+    await stripe.arrive(sessionIn(body.payment.url), false)
+    expect(await one(id)).toMatchObject({ payment: 'failed', booking: 'canceled' })
+    const { payment } = await ask(id, body.payment.token, { pay: true })
+    expect(payment).toMatchObject({ state: 'unpaid', url: expect.any(String) })
+    expect(await one(id)).toMatchObject({ payment: 'unpaid', booking: 'confirmed' })
+    await stripe.pay(sessionIn(payment.url))
+    expect(await one(id)).toMatchObject({ payment: 'paid', booking: 'confirmed' })
+  })
+})
+
+describe('places', () => {
+  it('are held while someone pays, and free again when the page has expired', async () => {
+    const { id } = await site.createForm({ definition: course({ amount: 25 }, { max: 1, showLeft: true }) })
+    online()
+    const { body } = await send(id)
+    expect(body).toMatchObject({ booking: 'confirmed', payment: { heldUntil: expect.any(String) } })
+    expect(Date.parse(body.payment.heldUntil) - Date.now()).toBeGreaterThan(29 * 60_000)
+    expect((await send(id)).body).toEqual({ ok: false, error: 'full' })
+    await stripe.expire(sessionIn(body.payment.url))
+    expect(await one(id)).toMatchObject({ payment: 'unpaid', booking: 'canceled' })
+    expect((await getLiveForm(site.payload, id))!.places).toEqual({ full: [], left: { form: 1 } })
+    const next = await send(id)
+    expect(next.body.booking).toBe('confirmed')
+    // Too late for the first one.
+    expect((await ask(id, body.payment.token, { pay: true })).payment).toMatchObject({ state: 'unpaid', place: 'full' })
+    await stripe.expire(sessionIn(next.body.payment.url))
+    const { payment } = await ask(id, body.payment.token, { pay: true })
+    await stripe.pay(sessionIn(payment.url))
+    expect((await all(id)).map(({ payment, booking }) => [payment, booking])).toEqual([['paid', 'confirmed'], ['unpaid', 'canceled']])
+  })
+
+  it('come free without a webhook too, but only after asking Stripe', async () => {
+    const { id } = await site.createForm({ definition: course({ amount: 25 }, { max: 2 }) })
+    const [first] = [await send(id), await send(id)]
+    // One of them paid, and the event got lost.
+    await stripe.pay(sessionIn(first!.body.payment.url))
+    later(40)
+    await runFormTasks(site.payload)
+    expect((await all(id)).map(({ payment, booking }) => [payment, booking])).toEqual([['paid', 'confirmed'], ['unpaid', 'canceled']])
+    expect(errors.join()).toContain('no webhook said so')
+    expect((await getLiveForm(site.payload, id))!.places).toEqual({ full: [] })
+  })
+
+  it('stay held while Stripe can’t be asked', async () => {
+    const { id } = await site.createForm({ definition: course({ amount: 25 }, { max: 1 }) })
+    await send(id)
+    later(40)
+    stripe.trouble.push('fail', 'fail', 'fail')
+    await runFormTasks(site.payload)
+    expect(await one(id)).toMatchObject({ payment: 'unpaid', booking: 'confirmed' })
+    vi.useRealTimers()
+    later(110)
+    await runFormTasks(site.payload)
+    expect(await one(id)).toMatchObject({ payment: 'unpaid', booking: 'canceled' })
+  }, 20_000)
+
+  it('open a full form again by themselves when someone looks at it', async () => {
+    const { id } = await site.createForm({ definition: course({ amount: 25 }, { max: 1 }) })
+    await send(id)
+    later(40)
+    expect((await site.request('GET', `/forms/${id}/live`)).body.places).toEqual({ full: [] })
+  })
+
+  it('are never oversold while many people pay, give up and come back', async () => {
+    const { id } = await site.createForm({ definition: course({ amount: 25 }, { max: 3 }) })
+    online()
+    const replies = await Promise.all(Array.from({ length: 8 }, () => send(id)))
+    const sent = replies.filter(({ body }) => body.ok).map(({ body }) => body.payment)
+    expect(sent).toHaveLength(3)
+    await Promise.all([stripe.pay(sessionIn(sent[0].url)), stripe.expire(sessionIn(sent[1].url)), stripe.expire(sessionIn(sent[2].url))])
+    const back = await Promise.all([ask(id, sent[1].token, { pay: true }), ask(id, sent[2].token, { pay: true }), send(id), send(id)])
+    const confirmed = (await all(id)).filter(({ booking }) => booking === 'confirmed')
+    expect(confirmed.length).toBeLessThanOrEqual(3)
+    expect(back.filter((reply: any) => (reply.payment ?? reply.body?.payment)?.url)).toHaveLength(2)
+    expect(confirmed).toHaveLength(3)
+  }, 20_000)
+
+  it('are taken back for someone who paid at the last moment, if there still is one', async () => {
+    const { id } = await site.createForm({ definition: course({ amount: 25 }, { max: 1 }), followUps: [email('thanks')] })
+    const { body } = await send(id)
+    const session = sessionIn(body.payment.url)
+    // The team canceled the place without closing the page, such as while Stripe couldn't be reached.
+    await site.payload.db.updateOne({ collection: 'form-responses', where: { form: { equals: id } }, data: { booking: 'canceled', paymentHold: 'ended' } } as never)
+    await stripe.pay(session)
+    await hook(stripe.events.at(-1)!)
+    expect(await one(id)).toMatchObject({ payment: 'paid', booking: 'confirmed' })
+    expect(subjects()).toEqual(['thanks'])
+  })
+
+  it('say so when someone paid and there is none left, and the emails wait for a place', async () => {
+    const { id } = await site.createForm({ definition: course({ amount: 25 }, { max: 1 }), followUps: [email('thanks'), email('team', { to: { addresses: ['team@example.com'] }, for: 'everyone' })] })
+    const { body } = await send(id)
+    const session = sessionIn(body.payment.url)
+    const { id: response } = await one(id)
+    const { givePlacesBack } = await import('../../src/server/places.js')
+    const { contextOf } = await import('../../src/server/plugin.js')
+    await site.payload.db.updateOne({ collection: 'form-responses', where: { id: { equals: response } }, data: { booking: 'canceled', paymentHold: 'ended' } } as never)
+    await givePlacesBack(contextOf(site.payload), site.payload, { form: id, id: response })
+    online()
+    await stripe.pay(sessionIn((await send(id)).body.payment.url))
+    mail.mockClear()
+    await stripe.pay(session)
+    expect((await all(id))[0]).toMatchObject({ payment: 'paid', booking: 'canceled' })
+    expect(errors.join()).toContain('its place went to someone else')
+    expect((await ask(id, body.payment.token)).payment).toMatchObject({ state: 'paid', place: 'missing' })
+    expect(subjects()).toEqual(['team'])
+    // The team finds one more chair.
+    const { status } = await site.request('POST', `/form-responses/${response}/place`, { booking: 'confirmed', over: true }, { as: site.tokens.editor })
+    expect(status).toBe(200)
+    expect(subjects()).toEqual(['team', 'thanks'])
+    expect((await ask(id, body.payment.token)).payment).toEqual({ state: 'paid', amount: 25, currency: 'EUR', test: true })
+  })
+
+  it('from a waiting list are paid once the team has given one', async () => {
+    const link = email('pay', { after: 'sending', message: 'Pay {{_amount}} here: [Pay now]({{_payment}}) or {{_payment}}' })
+    const { id } = await site.createForm({ definition: course({ amount: 25 }, { max: 1, waitingList: true }), followUps: [link, email('thanks'), email('wait', { for: 'waiting' })] })
+    online()
+    await stripe.pay(sessionIn((await send(id)).body.payment.url))
+    mail.mockClear()
+    const waiting = await send(id)
+    expect(waiting.body).toEqual({ ok: true, booking: 'waiting', payment: { state: 'waiting', amount: 25, currency: 'EUR', test: true, token: expect.any(String) } })
+    expect(subjects()).toEqual(['wait'])
+    const [, response] = await all(id)
+    expect(response.paymentCheckAt ?? null).toBeNull()
+    await site.request('POST', `/form-responses/${response.id}/place`, { booking: 'confirmed', over: true }, { as: site.tokens.editor })
+    expect(subjects()).toEqual(['wait', 'pay'])
+    const { html, text } = mail.mock.calls.at(-1)![0]
+    const [address] = /http:\/\/localhost:3000\/courses\?[^\s)]+/.exec(text)!
+    expect(text).toContain('Pay €25.00 here')
+    expect(html).toContain(`<a href="${address!.replaceAll('&', '&#38;')}"`)
+    const token = new URL(address!).searchParams.get('pf-payment')!
+    // The team gave this place, so no clock takes it away.
+    later(60 * 24 * 3)
+    await runFormTasks(site.payload)
+    expect((await all(id))[1]).toMatchObject({ payment: 'unpaid', booking: 'confirmed' })
+    const { payment } = await ask(id, token, { pay: true })
+    await stripe.pay(sessionIn(payment.url))
+    expect((await all(id))[1]).toMatchObject({ payment: 'paid', booking: 'confirmed' })
+    expect(subjects()).toEqual(['wait', 'pay', 'thanks'])
+  })
+
+  it('that the team cancels can’t be paid anymore', async () => {
+    const { id } = await site.createForm({ definition: course({ amount: 25 }, { max: 1 }) })
+    const { body } = await send(id)
+    const { id: response } = await one(id)
+    const cancel = () => site.request('POST', `/form-responses/${response}/place`, { booking: 'canceled' }, { as: site.tokens.editor })
+    expect((await cancel()).status).toBe(200)
+    expect(stripe.session(sessionIn(body.payment.url)).status).toBe('expired')
+    expect((await ask(id, body.payment.token, { pay: true })).payment).toEqual({ state: 'unpaid', amount: 25, currency: 'EUR', test: true, closed: true })
+    const other = (await send(id)).body.payment
+    await stripe.pay(sessionIn(other.url))
+    const second = (await all(id))[1]
+    const refused = await site.request('POST', `/form-responses/${second.id}/place`, { booking: 'canceled' }, { as: site.tokens.editor })
+    expect([refused.status, refused.body.errors[0].message]).toEqual([409, 'They paid a moment ago. Reload the page to see it.'])
+    expect((await all(id))[1]).toMatchObject({ payment: 'paid', booking: 'confirmed' })
+  })
+
+  it('count nobody who never paid when limits come later', async () => {
+    const { id } = await site.createForm({ definition: course({ amount: 25 }) })
+    online()
+    const [first, second] = [await send(id), await send(id)]
+    await stripe.expire(sessionIn(first.body.payment.url))
+    await stripe.pay(sessionIn(second.body.payment.url))
+    await site.payload.update({ collection: 'forms', id, data: { definition: course({ amount: 25 }, { max: 2, showLeft: true }), _status: 'published' }, overrideAccess: true } as never)
+    expect((await getLiveForm(site.payload, id))!.places).toEqual({ full: [], left: { form: 1 } })
+    // Who comes back now has to ask for a place like everyone else.
+    const { payment } = await ask(id, first.body.payment.token, { pay: true })
+    expect(payment.url).toEqual(expect.any(String))
+    expect((await getLiveForm(site.payload, id))!.places).toEqual({ full: ['form'], left: { form: 0 } })
+  })
+})
+
+describe('what a visitor can ask', () => {
+  it('needs the right token of the right form', async () => {
+    const [form, other] = [await site.createForm({ definition: course({ amount: 25 }) }), await site.createForm({ definition: course({ amount: 25 }) })]
+    const { token } = (await send(form.id)).body.payment
+    const [own, id, signature] = token.split('.')
+    for (const wrong of [undefined, '', 7, `${own}.${id}.x`, `${other.id}.${id}.${signature}`, token.slice(0, -1), 'a'.repeat(5000)]) {
+      expect(await ask(form.id, wrong as string), String(wrong)).toEqual({ ok: false, error: 'notFound' })
+    }
+    expect(await ask(other.id, token)).toEqual({ ok: false, error: 'notFound' })
+    expect(await ask(form.id, `${token}.paid`)).toMatchObject({ ok: true })
+    expect(JSON.stringify(await ask(form.id, token))).not.toContain('person')
+    const plain = await site.request('POST', `/forms/${form.id}/payment`, undefined, { raw: JSON.stringify({ token }), headers: { 'content-type': 'text/plain' } })
+    expect(plain.status).toBe(400)
+  })
+
+  it('ends with the form: no new page once it is closed, but one that is open still works', async () => {
+    const { id } = await site.createForm({ definition: course({ amount: 25 }) })
+    online()
+    const { payment } = (await send(id)).body
+    await site.payload.update({ collection: 'forms', id, data: { acceptingResponses: false, _status: 'published' }, overrideAccess: true } as never)
+    expect((await ask(id, payment.token, { pay: true })).payment.url).toBe(payment.url)
+    await stripe.expire(sessionIn(payment.url))
+    expect((await ask(id, payment.token, { pay: true })).payment).toMatchObject({ state: 'unpaid', closed: true })
+  })
+
+  it('only leads back to this site, without what the link answered', async () => {
+    const definition = course({ amount: 25 })
+    definition.pages[0]!.questions[1]!.link = 'people'
+    const { id } = await site.createForm({ definition })
+    for (const page of ['https://evil.example/x', 'javascript:alert(1)', 'nonsense', 'http://localhost:3000@evil.example/']) expect((await send(id, {}, { page })).body, page).toEqual({ ok: false, error: 'unavailable' })
+    expect(await all(id)).toEqual([])
+    expect(errors.join()).toContain('isn’t known as part of this site')
+    const { body } = await send(id, {}, { page: 'http://localhost:3000/a?people=4&PEOPLE=5&x=1&pf-payment=old#part' })
+    const back = new URL(String(stripe.session(sessionIn(body.payment.url)).params.cancel_url))
+    expect([back.pathname, [...back.searchParams.keys()], back.hash]).toEqual(['/a', ['x', 'pf-payment'], ''])
+  })
+
+  it('may come back to other places the site names', async () => {
+    const other = await paidSite({ payments: payments({ origins: ({ form }) => [`https://form-${form.id}.example`] }) })
+    const { id } = await other.createForm({ definition: course({ amount: 25 }) })
+    expect((await send(id, {}, { page: `https://form-${id}.example/x` }, other)).body.payment.url).toEqual(expect.any(String))
+    expect((await send(id, {}, { page: 'https://form-99.example/x' }, other)).body).toEqual({ ok: false, error: 'unavailable' })
+  })
+
+  it('has limits', async () => {
+    const strict = await paidSite({ submissions: { rateLimit: { max: 2, visitor: () => 'someone' } } })
+    const { id } = await strict.createForm({ definition: course({ amount: 25 }) })
+    const { token } = (await send(id, {}, {}, strict)).body.payment
+    expect([(await ask(id, token, { pay: true }, strict)).ok, (await ask(id, token, { pay: true }, strict)).ok, (await ask(id, token, { pay: true }, strict)).error]).toEqual([true, true, 'tooManyRequests'])
+    expect((await ask(id, token, {}, strict)).ok).toBe(true)
+  })
+})
+
+describe('publishing', () => {
+  const publish = (on: Site) => on.createForm({ definition: course({ amount: 25 }) })
+  it('is refused with the reason until payments are set up', async () => {
+    const [none, missing, live, half] = await Promise.all([paidSite({ payments: undefined }), paidSite({ payments: stripePayments({}) }), paidSite({ payments: payments({ secretKey: 'sk_live_x', apiURL: undefined }) }), paidSite({ payments: payments({ webhookSecret: '' }) })])
+    await expect(publish(none)).rejects.toMatchObject({ data: { errors: [{ message: 'This site can’t take payments yet. Ask your developer to set them up, or remove the payment under Settings.' }] } })
+    for (const one of [missing, half]) await expect(publish(one)).rejects.toMatchObject({ data: { errors: [{ message: 'Stripe isn’t connected for this form yet. Ask your developer to add its keys, or remove the payment under Settings.' }] } })
+    await expect(publish(live)).rejects.toMatchObject({ data: { errors: [{ message: 'This site has a key for real payments, but only test payments are switched on. Ask your developer.' }] } })
+    // Drafts can be saved, and forms without a payment published.
+    await none.payload.create({ collection: 'forms', draft: true, data: { title: 'Draft', definition: course({ amount: 25 }), _status: 'draft' }, overrideAccess: true } as never)
+    await live.createForm({ definition: course(undefined) })
+    // Sites without payments keep their tables as they were.
+    expect(none.config.collections.find(({ slug }) => slug === 'form-responses')!.flattenedFields.some(({ name }) => name.startsWith('payment'))).toBe(false)
+  }, 30_000)
+
+  it('never shows or stores a key', async () => {
+    const wrong = await paidSite({ payments: payments({ secretKey: 'sk_test_wrong_secret' }) })
+    const { id } = await publish(wrong)
+    const { body } = await send(id, {}, {}, wrong)
+    expect(body.payment.url).toBeUndefined()
+    const seen = JSON.stringify([body, errors, await all(id, wrong), (await wrong.request('GET', `/forms/${id}`, undefined, { as: wrong.tokens.editor })).body, (await wrong.request('GET', `/forms/${id}/payments`, undefined, { as: wrong.tokens.editor })).body, wrong.config.collections.map(({ admin }) => admin.custom)])
+    expect(seen).not.toContain('sk_test')
+    expect(seen).not.toContain('whsec')
+    expect(errors.join()).toContain('Stripe answered with StripeAuthenticationError')
+  })
+
+  it('tells the builder and the visitor whether it’s a test', async () => {
+    const { id } = await publish(site)
+    expect((await site.request('GET', `/forms/${id}/payments`, undefined, { as: site.tokens.editor })).body).toEqual({ ready: true, test: true })
+    expect((await site.request('GET', `/forms/${id}/payments`, undefined, { as: site.tokens.customer })).status).toBe(404)
+    expect((await getLiveForm(site.payload, id))!.payment).toEqual({ test: true })
+  })
+
+  it('closes a form whose keys are gone, instead of collecting what nobody can pay', async () => {
+    const keys: StripePaymentsOptions['keys'] = vi.fn(() => ({ secretKey: KEY, webhookSecret: `whsec_${KEY}` }))
+    const other = await paidSite({ payments: stripePayments({ account: () => 'a', keys, apiURL: stripe.url }) })
+    const { id } = await publish(other)
+    expect((await send(id, {}, {}, other)).body.payment.url).toEqual(expect.any(String))
+    vi.mocked(keys).mockReturnValue(undefined)
+    expect((await send(id, {}, {}, other)).body).toEqual({ ok: false, error: 'closed' })
+    expect(errors.join()).toContain('is closed, because it asks for a payment')
+  })
+})
+
+describe('the team', () => {
+  const editor = (on = site) => ({ as: on.tokens.editor })
+  it('can’t delete a response while money may still come', async () => {
+    const { id } = await site.createForm({ definition: course({ amount: 25 }) })
+    online()
+    const [open, processing] = [(await send(id)).body.payment, (await send(id)).body.payment]
+    await stripe.pay(sessionIn(processing.url), { later: true })
+    const [first, second] = await all(id)
+    const remove = ({ id }: { id: string }) => site.request('DELETE', `/form-responses/${id}`, undefined, editor())
+    expect((await remove(second)).body.errors[0].message).toContain('is on its way')
+    expect((await remove(first)).status).toBe(200)
+    expect(stripe.session(sessionIn(open.url)).status).toBe('expired')
+    stripe.listen(undefined)
+    const paid = (await send(id)).body.payment
+    await stripe.pay(sessionIn(paid.url))
+    const [, third] = await all(id)
+    expect((await remove(third)).body.errors[0].message).toContain('paid a moment ago')
+    await hook(stripe.events.at(-1)!)
+    expect((await remove(third)).status).toBe(200)
+  })
+
+  it('can ask Stripe again and pass on where to pay', async () => {
+    const { id } = await site.createForm({ definition: course({ amount: 25 }) })
+    const { payment } = (await send(id)).body
+    const { id: response } = await one(id)
+    const path = `/form-responses/${response}/payment`
+    const { link } = (await site.request('POST', path, { link: true }, editor())).body
+    expect(new URL(link).searchParams.get('pf-payment')).toBe(payment.token)
+    await stripe.pay(sessionIn(payment.url))
+    expect((await site.request('POST', path, {}, { as: site.tokens.customer })).status).toBe(404)
+    expect((await site.request('POST', path, {})).status).toBe(404)
+    expect((await site.request('POST', path, {}, editor())).body).toEqual({ ok: true })
+    expect((await one(id)).payment).toBe('paid')
+  })
+
+  it('can’t change a payment by hand, and doesn’t see the bookkeeping', async () => {
+    const { id } = await site.createForm({ definition: course({ amount: 25 }) })
+    await send(id)
+    const { id: response } = await one(id)
+    await site.request('PATCH', `/form-responses/${response}`, { payment: 'paid', paymentAmount: 1, status: 'done' }, editor())
+    expect(await one(id)).toMatchObject({ payment: 'unpaid', paymentAmount: 25, status: 'done' })
+    const { body } = await site.request('GET', `/form-responses/${response}`, undefined, editor())
+    expect(Object.keys(body).filter((name) => /^pay|^paid/.test(name)).sort()).toEqual(['paidAt', 'payment', 'paymentAmount', 'paymentCurrency', 'paymentLink', 'paymentReference', 'paymentRefunded', 'paymentTest'].filter((name) => name in body).sort())
+    expect(body).not.toHaveProperty('paymentAttempt')
+    expect(body).not.toHaveProperty('paymentAccount')
+  })
+
+  it('gets the payments in the CSV file, and can filter', async () => {
+    const { id } = await site.createForm({ definition: course({ amount: 25 }) })
+    online()
+    await send(id)
+    const { payment } = (await send(id)).body
+    await stripe.pay(sessionIn(payment.url))
+    await stripe.refund(sessionIn(payment.url), 500)
+    const { body } = await site.text(`/forms/${id}/export`, site.tokens.editor)
+    const [head, first, second] = body.split('\r\n')
+    expect(head).toContain('Status,Payment,Amount,Refunded amount,Currency,Paid at,Payment reference')
+    expect(first).toContain('Not paid (test),25,,EUR,,,')
+    expect(second).toMatch(/Partly refunded \(test\),25,5,EUR,[^,]+,pi_/)
+    expect((await site.text(`/forms/${id}/export?payment=unpaid`, site.tokens.editor)).body.trim().split('\r\n')).toHaveLength(2)
+    expect((await site.text(`/forms/${id}/export?payment=noPlace`, site.tokens.editor)).body.trim().split('\r\n')).toHaveLength(1)
+  })
+
+  it('gets the payment in its actions', async () => {
+    const run = vi.fn(async (_: any) => undefined)
+    const saved = vi.fn(async (_: any) => undefined)
+    const other = await paidSite({ followUps: { actions: [{ name: 'own', label: 'Own', run }] }, submissions: { rateLimit: false, save: saved } }, { transactions: true })
+    const { id } = await other.createForm({ definition: course({ amount: 25 }), followUps: [{ id: 'f', type: 'action', action: 'own' }] })
+    online(other)
+    const { payment } = (await send(id, {}, {}, other)).body
+    expect(saved.mock.calls[0]![0].response.payment).toEqual({ amount: 25, currency: 'EUR' })
+    expect(run).not.toHaveBeenCalled()
+    await stripe.pay(sessionIn(payment.url))
+    expect(run.mock.calls[0]![0].response.payment).toEqual({ state: 'paid', amount: 25, currency: 'EUR', test: true, reference: expect.stringContaining('pi_'), paidAt: expect.any(String) })
+  })
+
+  it('keeps encrypted answers encrypted', async () => {
+    const other = await paidSite({ responses: { encrypt: true } })
+    const { id } = await other.createForm({ definition: course({ amount: 25, email: 'email' }) })
+    const { payment } = (await send(id, {}, {}, other)).body
+    expect(stripe.session(sessionIn(payment.url)).params.customer_email).toContain('person')
+    const raw = await other.payload.db.findOne({ collection: 'form-responses', where: { form: { equals: id } } } as never)
+    expect(JSON.stringify(raw)).not.toContain('person')
+  })
+})
+
+describe('several businesses on one site', () => {
+  const secrets: Record<string, string> = { a: 'sk_test_a', b: 'sk_test_b' }
+  let shared: Site
+  beforeAll(async () => {
+    shared = await paidSite({
+      overrides: { forms: (forms) => ({ ...forms, fields: [...forms.fields, { name: 'tenant', type: 'text' }] }) },
+      payments: stripePayments({ apiURL: stripe.url, account: ({ form }) => form.doc.tenant as string, keys: (account) => (secrets[account] ? { secretKey: secrets[account], webhookSecret: `whsec_${secrets[account]}` } : undefined) }),
+    })
+  })
+  const make = (tenant?: string) => shared.createForm({ definition: course({ amount: 25 }), ...(tenant && { tenant }) })
+
+  it('uses the keys of the one a form belongs to, also when it is published', async () => {
+    const [a, b] = [await make('a'), await make('b')]
+    await expect(make('c')).rejects.toThrow()
+    await expect(make()).rejects.toThrow()
+    const [first, second] = [(await send(a.id, {}, {}, shared)).body.payment, (await send(b.id, {}, {}, shared)).body.payment]
+    expect(stripe.accountOf('sk_test_a').sessions.has(sessionIn(first.url))).toBe(true)
+    expect(stripe.accountOf('sk_test_b').sessions.has(sessionIn(second.url))).toBe(true)
+  })
+
+  it('lets nobody say something about another’s payment', async () => {
+    const [a, b] = [await make('a'), await make('b')]
+    const mine = (await send(a.id, {}, {}, shared)).body.payment
+    const theirs = (await send(b.id, {}, {}, shared)).body.payment
+    await stripe.pay(sessionIn(mine.url))
+    const event = stripe.events.at(-1)!
+    expect((await hook(event, shared, '/forms/payments/webhook/b')).status).toBe(400)
+    expect((await hook(event, shared)).status).toBe(400)
+    expect((await hook(event, shared, '/forms/payments/webhook/nobody')).status).toBe(400)
+    // B signs an event about a response of A, with everything right but whose it is.
+    const response = await one(a.id, shared)
+    const forged = stripe.eventFor(stripe.accountOf('sk_test_b'), 'checkout.session.completed', { ...stripe.session(sessionIn(theirs.url)), metadata: { payload_forms_response: response.id } })
+    const asked = stripe.requests.length
+    expect((await hook(forged, shared, '/forms/payments/webhook/b')).status).toBe(200)
+    expect(stripe.requests).toHaveLength(asked)
+    expect((await one(a.id, shared)).payment).toBe('unpaid')
+    expect((await hook(event, shared, '/forms/payments/webhook/a')).status).toBe(200)
+    expect((await one(a.id, shared)).payment).toBe('paid')
+    expect(await ask(b.id, mine.token, {}, shared)).toEqual({ ok: false, error: 'notFound' })
+  })
+
+  it('keeps a payment with the account it began with when the form moves', async () => {
+    const { id } = await make('a')
+    const { url } = (await send(id, {}, {}, shared)).body.payment
+    await shared.payload.update({ collection: 'forms', id, data: { tenant: 'b', _status: 'published' }, overrideAccess: true } as never)
+    await stripe.pay(sessionIn(url))
+    expect((await hook(stripe.events.at(-1)!, shared, '/forms/payments/webhook/a')).status).toBe(200)
+    expect((await one(id, shared)).payment).toBe('paid')
+  })
+})
+
+describe('the options', () => {
+  it('say what is wrong with them', () => {
+    expect(() => stripePayments({ account: () => 'a' })).toThrow('need each other')
+    expect(() => stripePayments({ account: () => 'a', keys: () => undefined, secretKey: KEY })).toThrow('takes no `secretKey`')
+    expect(() => stripePayments({ origins: ['www.example.com'] })).toThrow('must be an address')
+  })
+  it('never use a stand-in with a live key', async () => {
+    const provider = payments({ secretKey: 'rk_live_x', live: true })
+    expect(await provider.open('default', site.payload)).toBe('live')
+    const real = stripePayments({ secretKey: 'rk_live_x', webhookSecret: 'whsec_x', live: true })
+    expect(await real.open('default', site.payload)).toMatchObject({ test: false })
+  })
+})
+
+it('works in transactions too', async () => {
+  const other = await paidSite({}, { transactions: true })
+  const { id } = await other.createForm({ definition: course({ amount: 25 }, { max: 2 }), followUps: [email('thanks')] })
+  online(other)
+  const replies = await Promise.all([1, 2, 3, 4].map(() => send(id, {}, {}, other)))
+  const sent = replies.filter(({ body }) => body.ok).map(({ body }) => body.payment)
+  expect(sent).toHaveLength(2)
+  await stripe.pay(sessionIn(sent[0].url))
+  await stripe.expire(sessionIn(sent[1].url))
+  expect((await all(id, other)).map(({ payment, booking }) => `${payment} ${booking}`).sort()).toEqual(['paid confirmed', 'unpaid canceled'])
+  expect(subjects()).toEqual(['thanks'])
+}, 20_000)

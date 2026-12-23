@@ -9,6 +9,7 @@ import { latestVersion, toId, type VersionDoc } from './live.js'
 import { safeMessage } from './log.js'
 import { alone, isMongo } from './mongo.js'
 import type { FormsContext } from './options.js'
+import { settleOverdue } from './payments.js'
 import { settleStarted } from './responses.js'
 import { updateIf } from './updateIf.js'
 
@@ -136,6 +137,8 @@ async function countStored(context: FormsContext, payload: Payload, form: Id, la
     collection: context.slugs.responses, pagination: false, trash: true, ...full, req, select: { answers: true, restricted: true, createdAt: true } as never,
     where: { and: [
       { form: { equals: form } }, { or: [{ state: { exists: false } }, { state: { equals: 'accepted' } }] }, { or: [{ booking: { exists: false } }, { booking: { equals: 'confirmed' } }] },
+      // Someone who never paid, from before the form could be full.
+      ...(context.options.payments ? [{ or: [{ paymentHold: { exists: false } }, { paymentHold: { not_equals: 'ended' } }] }] : []),
       ...(changed ? [] : [{ createdAt: { greater_than: new Date(published - SETTLED).toISOString() } }]),
     ] },
   })
@@ -271,18 +274,28 @@ export async function grantPlaces(context: FormsContext, payload: Payload, { for
 export interface PlacesNow { limits: Map<string, number>; taken: Map<string, number>; left: Map<string, number>; waiting: number; /** Full, or others wait for it. */ full: string[] }
 
 const lastTidied = new Map<string, number>()
+/** Once a minute, for work that every visitor could start. */
+const isTime = (key: string): boolean => {
+  if ((lastTidied.get(key) ?? 0) >= Date.now() - MINUTE) return false
+  if (lastTidied.size > 1000) lastTidied.clear()
+  lastTidied.set(key, Date.now())
+  return true
+}
 /** How full a form is right now, or undefined when it can't be full. */
 export async function placesNow(context: FormsContext, payload: Payload, form: Id, latest: VersionDoc): Promise<PlacesNow | undefined> {
   const limits = placeLimits(latest.definition)
   if (!limits.size) return
   await openRegister(context, payload, form)
+  if (context.options.payments && isTime(`${payload.config.serverURL}:${context.slugs.places}:${form}:paid`)) {
+    // A place that nobody paid for is free again, also when the payment service couldn't say so. Whoever opens the form doesn't wait long for it.
+    const work = settleOverdue(context, payload, { form, limit: 5 }).catch((error: unknown) => { payload.logger.error({ msg: `[payload-forms] could not look after the payments of form ${form}: ${safeMessage(error)}` }) })
+    await Promise.race([work, new Promise((done) => setTimeout(done, 3000).unref())])
+  }
   const ledger = await decideOnce(context, payload, form, undefined, async ({ ledger: before }) => {
     let ledger = await countStored(context, payload, form, latest, before) ?? before
     const key = `${payload.config.serverURL}:${context.slugs.places}:${form}`
     // A full form gets no responses, so nobody else would notice an entry that a crash left behind.
-    if (shortFor(latest, ledger, { amount: 1, picks: [...limits.keys()] }).short.length && (lastTidied.get(key) ?? 0) < Date.now() - MINUTE) {
-      if (lastTidied.size > 1000) lastTidied.clear()
-      lastTidied.set(key, Date.now())
+    if (shortFor(latest, ledger, { amount: 1, picks: [...limits.keys()] }).short.length && isTime(key)) {
       await settleStarted(context, payload)
       ledger = await dropGone(context, payload, form, ledger) ?? ledger
     }

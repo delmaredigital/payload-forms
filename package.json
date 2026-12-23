@@ -37,6 +37,10 @@
       "types": "./dist/languages/*.d.ts",
       "default": "./dist/languages/*.js"
     },
+    "./stripe": {
+      "types": "./dist/stripe/index.d.ts",
+      "default": "./dist/stripe/index.js"
+    },
     "./styles.css": "./dist/styles.css"
   },
   "files": [
@@ -56,7 +60,8 @@
     "@payloadcms/ui": "^3.97.0",
     "next": ">=15.2.9 <17",
     "payload": "^3.97.0",
-    "react": "^19.0.0"
+    "react": "^19.0.0",
+    "stripe": "^23.0.0"
   },
   "devDependencies": {
     "@payloadcms/db-mongodb": "3.97.0",
@@ -81,6 +86,7 @@
     "react": "19.3.1",
     "react-dom": "19.3.1",
     "sharp": "^0.35.6",
+    "stripe": "^23.4.0",
     "typescript": "^5.9.3",
     "vitest": "^4.1.12"
   },
@@ -113,6 +119,9 @@
       "optional": true
     },
     "next": {
+      "optional": true
+    },
+    "stripe": {
       "optional": true
     }
   }

@@ -1,6 +1,7 @@
 'use client'
 
 import { createContext, useContext, useEffect, useState, type ReactNode } from 'react'
+import { returnIn } from './Payment.js'
 import { createTexts, textsFor, type Languages } from './texts.js'
 import { SiteExtensions, SiteLanguages, type VisitorExtension } from './extensions.js'
 import { fetchLive, PayloadForm, type FormToShow, type PayloadFormProps } from './PayloadForm.js'
@@ -41,7 +42,9 @@ export function FormLoader({ id, loading, unavailable, ...props }: FormLoaderPro
   useEffect(() => {
     if (prepared) return
     const stop = new AbortController()
-    fetchLive(url, stop.signal).then(async (response) => {
+    // Someone who comes back from paying sees how that went, also when the form has closed since.
+    const payment = returnIn(id)
+    fetchLive(payment ? `${url}?pf-payment=${encodeURIComponent(payment)}` : url, stop.signal).then(async (response) => {
       const body = (await response.json()) as FormToShow & { error?: string }
       setFound(response.ok ? { url, form: body } : { url, failed: body.error === 'closed' ? 'closed' : 'other' })
     }).catch(() => { if (!stop.signal.aborted) setFound({ url, failed: 'other' }) })

@@ -6,6 +6,7 @@ import { maxFileBytes } from './files.js'
 import { formMatches } from './access.js'
 import { isMongo } from './mongo.js'
 import type { FormInfo, FormsContext, LiveForm } from './options.js'
+import { readyFor, sayNotReady } from './payments.js'
 
 export interface VersionDoc {
   id: number | string
@@ -29,7 +30,7 @@ export async function latestVersion({ slugs }: FormsContext, payload: Payload, f
 }
 
 export type FormLookup =
-  | { form: FormInfo; latest: VersionDoc; closed: boolean }
+  | { form: FormInfo; latest: VersionDoc; closed: boolean; /** For forms that ask for money. */ payment?: { test: boolean } }
   | undefined
 
 /**
@@ -55,19 +56,24 @@ export async function findLive(context: FormsContext, payload: Payload, rawId: u
   // A type can have become stricter, or the site can have put its own in its place.
   const wrong = misfits(latest.definition, context.types, context.custom)
   if (wrong.length) payload.logger.error({ msg: `[payload-forms] form ${form.id} is closed, because the settings of these questions are no longer valid: ${wrong.join(', ')}. Correct them in the builder and publish it again.` })
-  const closed = missing.length > 0 || old.length > 0 || wrong.length > 0 || Boolean(context.options.disabled) || form.acceptingResponses === false
+  const info: FormInfo = { id: form.id, title: form.title, doc: form }
+  const account = latest.definition.payment && await readyFor(context, payload, info)
+  // Better closed than full of people who think they have signed up.
+  const broke = typeof account === 'string' && account
+  if (broke) payload.logger.error({ msg: `[payload-forms] form ${form.id} is closed, because it asks for a payment: ${sayNotReady(broke)}` })
+  const closed = Boolean(broke) || missing.length > 0 || old.length > 0 || wrong.length > 0 || Boolean(context.options.disabled) || form.acceptingResponses === false
     || Boolean(form.closesAt && Date.parse(form.closesAt) <= Date.now())
-  return { form: { id: form.id, title: form.title, doc: form }, latest, closed }
+  return { form: info, latest, closed, ...(typeof account === 'object' && { payment: { test: account.connection.test } }) }
 }
 
 /** What the answers to a version have to be like for what happens afterwards. */
 export const followUpsOf = ({ followUps, automatic }: Pick<VersionDoc, 'followUps' | 'automatic'>): unknown[] => [followUps, automatic].flatMap((list) => (Array.isArray(list) ? list : []))
 
 /** The live form as visitors may see it: nothing about who gets an email or why. */
-export function forVisitors(context: FormsContext, { form, latest }: NonNullable<FormLookup>, places?: PlacesNow): LiveForm {
+export function forVisitors(context: FormsContext, { form, latest, payment }: NonNullable<FormLookup>, places?: PlacesNow): LiveForm {
   // Those that depend on a rule are left to the server, because the rule is nobody else's business.
   const checks = checksOf(followUpsOf(latest), context.options.followUps?.actions ?? [])
-  return { id: form.id, version: latest.number, definition: latest.definition, maxFileBytes: maxFileBytes(context), ...isCounted(context, form), ...(Object.keys(checks).length > 0 && { checks }), ...(places && { places: { full: places.full, ...(latest.definition.places?.showLeft && { left: Object.fromEntries(places.left) }) } }) }
+  return { id: form.id, version: latest.number, definition: latest.definition, maxFileBytes: maxFileBytes(context), ...(payment && { payment }), ...isCounted(context, form), ...(Object.keys(checks).length > 0 && { checks }), ...(places && { places: { full: places.full, ...(latest.definition.places?.showLeft && { left: Object.fromEntries(places.left) }) } }) }
 }
 
 /** An id from a URL, in the one form the database uses, or undefined when it can't be an id. */

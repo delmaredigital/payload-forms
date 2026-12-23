@@ -1,5 +1,5 @@
 export { deleteForms, formsPlugin, getLiveForm, runFormTasks } from './server/plugin.js'
-export { createRecord, webhook, type ActionArgs, type CreateRecordOptions, type FormAction, type WebhookOptions } from './server/actions.js'
+export { createRecord, webhook, type ActionArgs, type CreateRecordOptions, type FormAction, type ResponsePayment, type WebhookOptions } from './server/actions.js'
 export { createMemoryStore, type RateLimitStore } from './server/rateLimit.js'
 export type { DraftArgs, DraftOptions } from './server/drafts.js'
 export { getFormsInPage } from './server/puck.js'

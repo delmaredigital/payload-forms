@@ -1,4 +1,5 @@
 import type { Confirmation, FormDesign, FormScreen, PageLook } from './design.js'
+import type { Payment } from './payment.js'
 import type { Places } from './places.js'
 
 /**
@@ -80,6 +81,8 @@ export interface FormDefinition {
   design?: FormDesign
   /** How many people can sign up, for forms that can be full. */
   places?: Places
+  /** What people pay when they send it. */
+  payment?: Payment
   /** Which version of its data each extension kept here. Written by the server. */
   versions?: Record<string, number>
 }

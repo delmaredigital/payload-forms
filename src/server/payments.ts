@@ -1,0 +1,516 @@
+import { createHmac, hkdfSync, timingSafeEqual } from 'node:crypto'
+import { APIError, type CollectionBeforeDeleteHook, type Field, type Payload, type PayloadRequest, type Where } from 'payload'
+import { formatMoney, givenIn, isOwed, isPaid, isRecord, PAYMENT_STATES, placeLimits, resolveText, type Answers, type Due, type FormDefinition, type PaymentState } from '../core/index.js'
+import { fromUnits, HOLD, toUnits } from '../core/payment.js'
+import { own } from '../core/util.js'
+import type { ResponsePayment } from './actions.js'
+import { changeBooking } from './bookings.js'
+import { isEncrypted } from './encrypt.js'
+import { deliver } from './followUps.js'
+import { latestVersion } from './live.js'
+import { PlainError, safeMessage } from './log.js'
+import type { FormInfo, FormsContext } from './options.js'
+import type { AccountProblem, PaymentAccount, PaymentLook } from './paymentProvider.js'
+import { pause, type Booking } from './places.js'
+import { complete, dueNow, settleGrant, type StartedResponse } from './responses.js'
+import { newId } from './ids.js'
+import { inTurn } from './turns.js'
+import { updateIf } from './updateIf.js'
+
+/*
+ * What has been paid. The payment service decides that, never the browser and
+ * never a clock of ours. Whatever happens there only makes us look: what is
+ * stored always comes from an answer it gave after the last change. So events
+ * may come twice, late or in any order.
+ *
+ * A response has one payment page at a time. A new one is only made when nobody
+ * can pay on the last one anymore, so nobody can pay twice.
+ */
+
+type Id = number | string
+export interface Attempt {
+  /** 0 until the first page is asked for. */
+  number: number
+  /** Where the visitor filled in the form, to come back to. */
+  page: string
+  /** What there is to pay, in the smallest unit. */
+  units: number
+  /** When it was started, in milliseconds. */
+  at?: number
+  /** When the page closes. */
+  until: number
+  /** The page at the payment service. Its address is given out only after this is stored. */
+  session?: string
+  /** Nobody can pay there anymore. */
+  over?: boolean
+}
+/** `held` while a place is only kept for the payment, `ended` once that came to nothing. Empty when the place is theirs, or the team decided about it. */
+type Hold = 'held' | 'ended'
+export interface PaymentDoc extends StartedResponse {
+  version: Id; answers: unknown; locale?: string | null
+  payment?: PaymentState | null; paymentAmount?: number | null; paymentCurrency?: string | null; paymentRefunded?: number | null; paymentTest?: boolean | null
+  paymentReference?: string | null; paymentLink?: string | null; paidAt?: string | null
+  paymentAccount?: string | null; paymentHold?: Hold | null; paymentAttempt?: Attempt | null; paymentRevision?: number | null; paymentCheckAt?: string | null
+}
+
+const MINUTE = 60_000
+const DAY = 1440 * MINUTE
+/** After a page has closed, the service gets this long to say so itself. */
+const GRACE = 2 * MINUTE
+/** How long someone who wants to change a payment tries, while others change it at the same moment. */
+const PATIENCE = 8_000
+const NEW = { exists: false } as const
+
+/* Setting up */
+
+export const paymentFields = ({ labels: { label } }: FormsContext, sent: { access: { update: () => boolean } }): Field[] => {
+  const shown = { readOnly: true, position: 'sidebar', condition: (data: Record<string, unknown>) => Boolean(data?.payment) } as const
+  const hidden = { ...sent, hidden: true } as const
+  return [
+    { name: 'payment', label: label('Payment'), type: 'select', index: true, ...sent, admin: shown, options: PAYMENT_STATES.map((value) => ({ value, label: label(PAYMENT_LABELS[value]) })) },
+    { name: 'paymentAmount', label: label('Amount'), type: 'number', ...sent, admin: shown },
+    { name: 'paymentCurrency', label: label('Currency'), type: 'text', ...sent, admin: shown },
+    { name: 'paymentRefunded', label: label('Refunded amount'), type: 'number', ...sent, admin: shown },
+    { name: 'paymentTest', label: label('Test payment'), type: 'checkbox', ...sent, admin: shown },
+    // What the payment service calls it, and where to see it there.
+    { name: 'paymentReference', label: label('Payment reference'), type: 'text', index: true, ...sent, admin: shown },
+    { name: 'paymentLink', type: 'text', ...sent, admin: { hidden: true } },
+    { name: 'paidAt', label: label('Paid at'), type: 'date', ...sent, admin: shown },
+    // Whose keys it was made with. Later changes to the form don't touch it.
+    { name: 'paymentAccount', type: 'text', ...hidden },
+    { name: 'paymentHold', type: 'text', index: true, ...hidden },
+    { name: 'paymentAttempt', type: 'json', ...hidden },
+    // Goes up with every change, so that nobody writes down something that is no longer so.
+    { name: 'paymentRevision', type: 'number', ...hidden },
+    // When to look at the payment service if it hasn't told us anything by then. Empty when there is nothing to wait for.
+    { name: 'paymentCheckAt', type: 'date', index: true, ...hidden },
+  ]
+}
+/** In English, also for the CSV file. */
+export const PAYMENT_LABELS: Record<PaymentState, string> = {
+  unpaid: 'Not paid', processing: 'On its way', paid: 'Paid', failed: 'Payment failed', partlyRefunded: 'Partly refunded', refunded: 'Refunded', disputed: 'Disputed', disputeLost: 'Dispute lost',
+}
+
+/** Whether a form can take money right now, and why not. */
+export async function readyFor({ options }: FormsContext, payload: Payload, form: FormInfo): Promise<{ account: string; connection: PaymentAccount } | 'none' | AccountProblem> {
+  const provider = options.payments
+  if (!provider) return 'none'
+  try {
+    const account = await provider.accountOf({ payload, form })
+    if (account === undefined) return 'missing'
+    const connection = await provider.open(account, payload)
+    return typeof connection === 'string' ? connection : { account, connection }
+  } catch (error) {
+    payload.logger.error({ msg: `[payload-forms] could not find out which payment account form ${form.id} uses: ${safeMessage(error)}` })
+    return 'missing'
+  }
+}
+/** For whoever publishes the form. */
+export const sayNotReady = (problem: 'none' | AccountProblem): string => ({
+  none: 'This site can’t take payments yet. Ask your developer to set them up, or remove the payment under Settings.',
+  missing: 'Stripe isn’t connected for this form yet. Ask your developer to add its keys, or remove the payment under Settings.',
+  live: 'This site has a key for real payments, but only test payments are switched on. Ask your developer.',
+}[problem])
+
+/* Addresses */
+
+const secretOf = (payload: Payload) => Buffer.from(hkdfSync('sha256', payload.secret, '', 'payload-forms payment', 32))
+const signatureOf = (payload: Payload, form: Id, id: Id) => createHmac('sha256', secretOf(payload)).update(`${form}.${id}`).digest('base64url')
+/** Lets whoever sent a response see and finish its payment. It says nothing about the answers and opens nothing else. */
+export const tokenOf = (payload: Payload, { form, id }: { form: Id; id: Id }): string => `${form}.${id}.${signatureOf(payload, form, id)}`
+/** The response a token is for, or undefined when it isn't one of ours or belongs to another form. */
+export function readToken(payload: Payload, form: Id, token: unknown): string | undefined {
+  const [own, id, given] = typeof token === 'string' && token.length < 300 ? token.split('.') : []
+  if (!own || !id || !given || own !== String(form)) return
+  const [a, b] = [Buffer.from(given), Buffer.from(signatureOf(payload, own, id))]
+  return a.length === b.length && timingSafeEqual(a, b) ? id : undefined
+}
+export const RETURN = 'pf-payment'
+function backTo(page: string, token: string, paid = false): string {
+  const url = new URL(page)
+  url.searchParams.set(RETURN, paid ? `${token}.paid` : token)
+  return url.href
+}
+
+const originOf = (value: unknown) => (typeof value === 'string' && URL.canParse(value) ? new URL(value).origin : undefined)
+/**
+ * Where a visitor comes back to: the page they say they are on, if it is one of
+ * this site's. Otherwise someone could send people through a real payment to a
+ * page of their own. What the link answers is taken off, so that no answer
+ * reaches the payment service that way.
+ */
+export async function returnPage({ options }: FormsContext, req: PayloadRequest, page: unknown, info: FormInfo, definition: FormDefinition): Promise<string | undefined> {
+  const form = info.id
+  const { serverURL, csrf, cors } = req.payload.config
+  // Whoever asks can write any host there, so it only counts when the site doesn't say where it is.
+  const host = serverURL ? undefined : req.headers.get('host') ?? (req.url && URL.canParse(req.url) ? new URL(req.url).host : undefined)
+  const known = new Set([serverURL, ...(csrf ?? []), ...(Array.isArray(cors) ? cors : typeof cors === 'object' && Array.isArray(cors?.origins) ? cors.origins : []), ...(await options.payments?.originsOf({ payload: req.payload, form: info }) ?? [])].map(originOf))
+  const url = typeof page === 'string' && page.length <= 2_000 && URL.canParse(page) ? new URL(page) : undefined
+  if (url && /^https?:$/.test(url.protocol) && (known.has(url.origin) || (host && url.host === host))) {
+    url.hash = ''
+    url.username = url.password = ''
+    for (const name of [...Object.keys(givenIn(definition, url.search)), RETURN]) for (const key of [...url.searchParams.keys()]) if (key.toLowerCase() === name.toLowerCase()) url.searchParams.delete(key)
+    return url.href
+  }
+  // Someone who sends the form without our page, such as an app.
+  const fallback = options.formURL && URL.canParse(options.formURL, serverURL || undefined) ? new URL(options.formURL.replace(':id', String(form)), serverURL || undefined).href : undefined
+  if (page === undefined && fallback) return fallback
+  req.payload.logger.error({ msg: `[payload-forms] form ${form} can’t take a payment from ${url ? `a page on ${url.origin}` : 'a page without an address'}, because that isn’t known as part of this site. Set \`serverURL\`, or add it to \`origins\` of \`stripePayments\`.` })
+}
+
+/* Storing */
+
+/** How long a payment page stays open, in minutes. Without limited places, nobody waits for it. */
+const minutesOf = (definition: FormDefinition) => definition.payment?.holdMinutes ?? (placeLimits(definition).size ? HOLD.min : HOLD.max)
+/** Stripe counts from when it gets the request, and allows neither less nor more. */
+const untilOf = (definition: FormDefinition) => Date.now() + Math.min(minutesOf(definition) * MINUTE + MINUTE, DAY - 5 * MINUTE)
+const inTime = (at: number) => new Date(at).toISOString()
+
+/** What a response starts with when there is something to pay. */
+export function startPayment(due: Due, { account, connection }: { account: string; connection: PaymentAccount }, page: string, definition: FormDefinition) {
+  const until = untilOf(definition)
+  return {
+    payment: 'unpaid', paymentAmount: due.amount, paymentCurrency: due.currency, paymentTest: connection.test, paymentAccount: account, paymentRevision: 0,
+    paymentAttempt: { number: 0, page, units: toUnits(due.amount, due.currency), until } satisfies Attempt, paymentCheckAt: inTime(until + GRACE),
+  } as const
+}
+
+/** Only for the plugin's own bookkeeping. Nothing of this is returned as it is. */
+const read = async ({ slugs }: FormsContext, payload: Payload, id: Id): Promise<PaymentDoc | null> =>
+  await payload.findByID({ collection: slugs.responses, id, depth: 0, disableErrors: true, trash: true, showHiddenFields: true, overrideAccess: true }) as unknown as PaymentDoc | null
+/** Changes a payment if nobody else did since it was read. */
+const change = ({ slugs }: FormsContext, payload: Payload, { id, paymentRevision }: PaymentDoc, data: Partial<PaymentDoc>, where: Where[] = []) =>
+  updateIf(payload, slugs.responses, { and: [{ id: { equals: id } }, { state: NEW }, { paymentRevision: { equals: paymentRevision ?? 0 } }, ...where] }, { ...data, paymentRevision: (paymentRevision ?? 0) + 1 })
+
+/** Waits for whoever is working on the response, or finishes it for them. */
+async function free(context: FormsContext, payload: Payload, doc: PaymentDoc): Promise<Id[]> {
+  if (doc.state === 'accepted') { const done = await complete(context, payload, doc); return 'ready' in done ? done.ready : [] }
+  if (doc.state === 'granting') return await settleGrant(context, payload, doc) ?? []
+  return []
+}
+/** A request of our own, without a user. */
+const nobody = (payload: Payload) => ({ payload, context: {}, headers: new Headers(), query: {}, user: null }) as unknown as PayloadRequest
+const book = (context: FormsContext, payload: Payload, id: Id, wanted: 'confirmed' | 'canceled', hold: { from: Hold; to: Hold | null }) =>
+  inTurn(payload, () => changeBooking(context, payload, id, wanted, { req: nobody(payload), hold }))
+const isLimited = async (context: FormsContext, payload: Payload, form: Id) => { const latest = await latestVersion(context, payload, form); return Boolean(latest && placeLimits(latest.definition).size) }
+
+async function connectionOf({ options }: FormsContext, payload: Payload, { paymentAccount }: PaymentDoc): Promise<PaymentAccount | undefined> {
+  const found = await options.payments?.open(paymentAccount ?? '', payload)
+  return typeof found === 'object' ? found : undefined
+}
+
+/** How the payment stands at the service, or undefined when no page was ever made. */
+async function look(context: FormsContext, payload: Payload, doc: PaymentDoc): Promise<PaymentLook | undefined> {
+  const { session, until } = doc.paymentAttempt ?? {}
+  if (!session) return
+  const connection = await connectionOf(context, payload, doc)
+  const found = connection && connection.test === Boolean(doc.paymentTest) ? await connection.look(session) : { state: 'unknown' as const }
+  // The site takes real payments now, or has another test account. No money is in play, so the clock may decide.
+  if (found.state === 'unknown' && doc.paymentTest && isOwed(doc.payment) && (until ?? 0) < Date.now()) return { state: 'expired' }
+  if (found.state === 'unknown') throw new PlainError(`The payment of response ${doc.id} can’t be found with the keys of the account “${doc.paymentAccount}”.`)
+  return found
+}
+
+/** What to store because of how the payment stands. */
+function decide(doc: PaymentDoc, found: PaymentLook | undefined): { data: Partial<PaymentDoc>; checkAt: number | null } {
+  const attempt = doc.paymentAttempt!
+  const over = { ...attempt, over: true }
+  const about = found && 'reference' in found ? { paymentReference: found.reference ?? null, paymentLink: found.link ?? null } : {}
+  // Nobody ever got the address of a page.
+  if (!found) return attempt.over || attempt.until < Date.now() ? { data: { paymentAttempt: over }, checkAt: null } : { data: {}, checkAt: attempt.until + GRACE }
+  if (found.state === 'open') return { data: {}, checkAt: Math.max(attempt.until, Date.now()) + GRACE }
+  if (found.state === 'expired') return { data: { paymentAttempt: over }, checkAt: null }
+  if (found.state === 'failed') return { data: { payment: 'failed', paymentAttempt: over, ...about }, checkAt: null }
+  // A bank can take two weeks.
+  if (found.state === 'processing') return { data: { payment: 'processing', ...about }, checkAt: Date.now() + DAY }
+  if (found.state !== 'paid') return { data: {}, checkAt: null }
+  const { units, currency, refunded, dispute, at } = found
+  const payment: PaymentState = dispute === 'lost' ? 'disputeLost' : dispute ? 'disputed' : refunded >= units && units > 0 ? 'refunded' : refunded ? 'partlyRefunded' : 'paid'
+  return {
+    data: { payment, paymentAttempt: over, ...about, paymentAmount: fromUnits(units, currency), paymentCurrency: currency, paymentRefunded: refunded ? fromUnits(refunded, currency) : null, paidAt: doc.paidAt ?? at ?? inTime(Date.now()) },
+    checkAt: null,
+  }
+}
+const same = (one: unknown, other: unknown) => JSON.stringify(one ?? null) === JSON.stringify(other ?? null)
+const differs = (doc: PaymentDoc, data: Partial<PaymentDoc>) => Object.entries(data).some(([key, value]) => {
+  const before = doc[key as keyof PaymentDoc]
+  return key === 'paidAt' ? Date.parse(String(before)) !== Date.parse(String(value)) : key === 'paymentAttempt' ? Boolean((before as Attempt).over) !== Boolean((value as Attempt).over) : !same(before, value)
+})
+
+/** Does the next thing that follows from how a payment stands. Undefined when there is nothing left to do. */
+async function follow(context: FormsContext, payload: Payload, doc: PaymentDoc): Promise<Id[] | undefined> {
+  const { id, form, booking, payment, paymentHold: hold, paymentAttempt } = doc
+  if (hold === 'held' && (payment === 'unpaid' || payment === 'failed') && paymentAttempt?.over) {
+    // Nobody can pay for this place anymore, so someone else may have it.
+    if (booking || await isLimited(context, payload, form)) await book(context, payload, id, 'canceled', { from: 'held', to: 'ended' })
+    else await change(context, payload, doc, { paymentHold: 'ended' })
+    return []
+  }
+  if (hold === 'held' && !isOwed(payment)) { await change(context, payload, doc, { paymentHold: null }); return [] }
+  if (hold === 'ended' && !isOwed(payment)) {
+    if (!isPaid(payment)) { await change(context, payload, doc, { paymentHold: null }); return [] }
+    const result = await retake(context, payload, doc, null)
+    if (result === 'full') {
+      payload.logger.warn({ msg: `[payload-forms] response ${id} is paid, but its place went to someone else before that. Give it a place, or refund the payment.` })
+      await change(context, payload, doc, { paymentHold: null })
+    }
+    return result && result !== 'full' ? result : []
+  }
+  if (!isPaid(payment)) return
+  const { now, later } = dueNow(doc.later ?? [], doc)
+  if (!now.length) return
+  const accepted: Partial<PaymentDoc> = { state: 'accepted', turn: newId(), todo: { files: [], followUps: now }, later: later.length ? later : null }
+  if (!(await change(context, payload, doc, accepted))) return []
+  const done = await complete(context, payload, { ...doc, ...accepted })
+  return 'ready' in done ? done.ready : []
+}
+
+/** Gets a place back that was let go. */
+async function retake(context: FormsContext, payload: Payload, doc: PaymentDoc, to: Hold | null): Promise<'full' | Id[] | undefined> {
+  if (!doc.booking) {
+    if (!(await isLimited(context, payload, doc.form))) { await change(context, payload, doc, { paymentHold: to }); return [] }
+    // The form can be full since then, so it has to ask like everyone else.
+    await change(context, payload, doc, { booking: 'canceled' })
+    return []
+  }
+  const result = await book(context, payload, doc.id, 'confirmed', { from: 'ended', to })
+  return result.ok ? result.ready : result.error === 'full' ? 'full' : undefined
+}
+
+export interface Settled { /** Follow-ups that can run now. */ ready: Id[]; /** The service said something new that it should have told us before. */ news: boolean }
+/**
+ * Asks the payment service how a payment stands, stores it, and does what
+ * follows. May run any number of times, also on several servers at once. If it
+ * stops halfway, `paymentCheckAt` stays, and the next one does the rest.
+ */
+export async function settlePayment(context: FormsContext, payload: Payload, id: Id): Promise<Settled | undefined> {
+  const ready: Id[] = []
+  const end = Date.now() + PATIENCE
+  let news = false
+  let checkAt: number | null | undefined
+  for (let tries = 0; tries === 0 || Date.now() < end; tries++) {
+    const doc = await read(context, payload, id)
+    if (!doc?.payment || !doc.paymentAttempt || doc.state === 'cancelled') return
+    if (doc.state) {
+      ready.push(...await free(context, payload, doc))
+      await pause(tries)
+      continue
+    }
+    if (checkAt === undefined) {
+      const found = await look(context, payload, doc)
+      const { data, checkAt: next } = decide(doc, found)
+      if (differs(doc, data)) {
+        // Until everything that follows is done, someone else has to look again.
+        if (!(await change(context, payload, doc, { ...data, paymentCheckAt: inTime(Date.now() + GRACE) }))) { await pause(tries); continue }
+        news ||= found !== undefined && found.state !== 'expired'
+        checkAt = next
+        continue
+      }
+      checkAt = next
+    }
+    const done = await follow(context, payload, doc)
+    if (done) { ready.push(...done); continue }
+    const wanted = checkAt === null ? null : inTime(checkAt)
+    // If someone changed it since, they see to this.
+    if (same(doc.paymentCheckAt ? inTime(Date.parse(doc.paymentCheckAt)) : null, wanted) || await change(context, payload, doc, { paymentCheckAt: wanted })) return { ready, news }
+    checkAt = undefined
+    await pause(tries)
+  }
+  throw new PlainError(`The payment of response ${id} is being changed by too many at the same moment.`)
+}
+
+/* Paying */
+
+/** How a payment stands, for whoever sent the form. Nothing here comes from the answers but the amount. */
+export interface PaymentStatus {
+  state: 'unpaid' | 'processing' | 'paid' | 'failed' | 'refunded' | 'waiting'
+  amount: number
+  currency: string
+  /** No real money moves. */
+  test: boolean
+  /** The payment page, if they can pay there now. */
+  url?: string
+  /** Until when their place is kept, in ISO. */
+  heldUntil?: string
+  /** `full` when it's too late to pay for a place, `missing` when they paid and have none. */
+  place?: 'full' | 'missing'
+  /** They can't start to pay anymore, because the form is closed or the team canceled their place. */
+  closed?: true
+}
+function statusOf(doc: PaymentDoc): PaymentStatus {
+  const { payment, booking, paymentHold, paymentAttempt } = doc
+  const state = payment === 'refunded' || payment === 'disputeLost' ? 'refunded' as const : isPaid(payment) ? 'paid' as const : booking === 'waiting' ? 'waiting' as const : payment as 'unpaid' | 'processing' | 'failed'
+  return {
+    state, amount: doc.paymentAmount ?? 0, currency: doc.paymentCurrency ?? '', test: Boolean(doc.paymentTest),
+    ...(state === 'unpaid' && booking === 'confirmed' && paymentHold === 'held' && paymentAttempt && !paymentAttempt.over && { heldUntil: inTime(paymentAttempt.until) }),
+    ...(state === 'paid' && booking === 'canceled' && !paymentHold && { place: 'missing' as const }),
+    ...((state === 'unpaid' || state === 'failed') && booking === 'canceled' && !paymentHold && { closed: true as const }),
+  }
+}
+export async function paymentStatus(context: FormsContext, payload: Payload, id: Id): Promise<PaymentStatus | undefined> {
+  const doc = await read(context, payload, id)
+  return doc?.payment && doc.state !== 'cancelled' && doc.state !== 'open' ? statusOf(doc) : undefined
+}
+
+/** Asks for the payment page of the current attempt. The same request always gives the same page. */
+async function createPage(context: FormsContext, payload: Payload, doc: PaymentDoc) {
+  const connection = await connectionOf(context, payload, doc)
+  if (!connection || connection.test !== Boolean(doc.paymentTest)) throw new PlainError(`There are no keys for the payment of response ${doc.id}.`)
+  const { number, page, units, until } = doc.paymentAttempt!
+  // Nobody signed in. It only reads what this response belongs to.
+  const version = await payload.findByID({ collection: context.slugs.versions, id: doc.version, depth: 0, overrideAccess: true }) as unknown as { definition: FormDefinition }
+  const { payment } = version.definition
+  const locale = doc.locale ?? undefined
+  const { localization } = payload.config
+  const email = payment?.email !== undefined && !isEncrypted(doc.answers) && isRecord(doc.answers) ? own(doc.answers as Answers, payment.email) : undefined
+  const token = tokenOf(payload, doc)
+  return connection.create({
+    response: String(doc.id), form: String(doc.form), key: `payload-forms-${doc.id}-${number}`, units, currency: doc.paymentCurrency!,
+    description: resolveText(payment?.description, locale, localization ? localization.defaultLocale : undefined).trim().slice(0, 250) || 'Payment',
+    ...(typeof email === 'string' && { email }), locale, donation: payment?.donation, expiresAt: until, success: backTo(page, token, true), cancel: backTo(page, token),
+  })
+}
+
+/** Gives the address where someone pays for their response. Asked twice, also at the same moment, it is the same one. */
+export async function pay(context: FormsContext, payload: Payload, id: Id, { mayStart }: { /** Whether the form still takes responses. A page that is open can be used either way. */ mayStart: boolean }): Promise<PaymentStatus | undefined> {
+  const end = Date.now() + PATIENCE * 2
+  for (let tries = 0; tries === 0 || Date.now() < end; tries++) {
+    const doc = await read(context, payload, id)
+    if (!doc?.payment || !doc.paymentAttempt || doc.state === 'cancelled') return
+    if (doc.state) { await deliverAll(context, payload, await free(context, payload, doc)); await pause(tries); continue }
+    const status = statusOf(doc)
+    if (status.closed || (status.state !== 'unpaid' && status.state !== 'failed')) return status
+    const attempt = doc.paymentAttempt
+    if (attempt.over || !attempt.number) {
+      if (!mayStart) return { ...status, closed: true }
+      const { definition } = await payload.findByID({ collection: context.slugs.versions, id: doc.version, depth: 0, overrideAccess: true }) as unknown as { definition: FormDefinition }
+      const until = untilOf(definition)
+      // Written down before anything is asked for. Who comes at the same moment goes on with this one.
+      await change(context, payload, doc, { payment: 'unpaid', paymentAttempt: { number: attempt.number + 1, page: attempt.page, units: attempt.units, at: Date.now(), until }, paymentCheckAt: inTime(until + GRACE) })
+      continue
+    }
+    if (attempt.session) {
+      const found = await look(context, payload, doc)
+      if (found?.state === 'open') return { ...status, url: found.url }
+      await deliverAll(context, payload, (await settlePayment(context, payload, id))?.ready ?? [])
+      continue
+    }
+    if (doc.paymentHold === 'ended') {
+      const place = await retake(context, payload, doc, 'held')
+      if (place !== 'full') { if (!place) await pause(tries); continue }
+      await change(context, payload, doc, { paymentAttempt: { ...attempt, over: true }, paymentCheckAt: null })
+      return { ...status, place: 'full' }
+    }
+    // If an earlier try made a page after all, it has closed by now, and nobody ever got its address.
+    const page = Date.now() >= attempt.until ? 'late' as const : await createPage(context, payload, doc)
+    if (page === 'late') {
+      if (Date.now() - (attempt.at ?? 0) < MINUTE) throw new PlainError('The payment service says that the page would close too soon or too late. Check the clock of this server.')
+      await change(context, payload, doc, { paymentAttempt: { ...attempt, over: true } }); continue }
+    if (await change(context, payload, doc, { paymentAttempt: { ...attempt, session: page.id } })) return { ...status, url: page.url }
+    await pause(tries)
+  }
+  throw new PlainError(`The payment of response ${id} is being changed by too many at the same moment.`)
+}
+
+/** Closes the payment page, so that nobody can pay for this anymore. Afterwards the payment says how it ended: they may just have paid. */
+export async function stopPaying(context: FormsContext, payload: Payload, id: Id): Promise<PaymentStatus | undefined> {
+  for (let tries = 0; tries < 20; tries++) {
+    const doc = await read(context, payload, id)
+    if (!doc?.payment || !doc.paymentAttempt || doc.state === 'cancelled') return
+    if (doc.state) { await deliverAll(context, payload, await free(context, payload, doc)); await pause(tries); continue }
+    const { session, over } = doc.paymentAttempt
+    if (isOwed(doc.payment) && !over) {
+      if (session) await (await connectionOf(context, payload, doc))?.close(session)
+      else if (!(await change(context, payload, doc, { paymentAttempt: { ...doc.paymentAttempt, over: true }, paymentCheckAt: inTime(Date.now() + GRACE) }))) { await pause(tries); continue }
+    }
+    await deliverAll(context, payload, (await settlePayment(context, payload, id))?.ready ?? [])
+    return paymentStatus(context, payload, id)
+  }
+  throw new PlainError(`The payment of response ${id} is being changed by too many at the same moment.`)
+}
+
+async function deliverAll(context: FormsContext, payload: Payload, ready: readonly Id[]) {
+  for (const id of ready) await deliver(context, payload, id)
+}
+
+/** For emails: the amount as people read it, and where they pay or see how it stands. */
+export function paymentInWords(payload: Payload, doc: Pick<PaymentDoc, 'id' | 'form' | 'payment' | 'paymentAmount' | 'paymentCurrency' | 'paymentAttempt'>, locale?: string): { amount: string; link: string } | undefined {
+  if (!doc.payment || !doc.paymentAttempt) return
+  return { amount: formatMoney(doc.paymentAmount ?? 0, doc.paymentCurrency ?? '', locale), link: backTo(doc.paymentAttempt.page, tokenOf(payload, doc)) }
+}
+
+/** Where someone pays for their response, for the team to pass on. */
+export async function payingLink(context: FormsContext, payload: Payload, id: Id): Promise<string | undefined> {
+  const doc = await read(context, payload, id)
+  return doc?.payment && doc.paymentAttempt ? backTo(doc.paymentAttempt.page, tokenOf(payload, doc)) : undefined
+}
+
+/** For actions. */
+export const sayPayment = (doc: PaymentDoc): { payment?: ResponsePayment } => (doc.payment ? {
+  payment: {
+    state: doc.payment, amount: doc.paymentAmount ?? 0, currency: doc.paymentCurrency ?? '', test: Boolean(doc.paymentTest),
+    ...(doc.paymentRefunded && { refunded: doc.paymentRefunded }), ...(doc.paymentReference && { reference: doc.paymentReference }), ...(doc.paidAt && { paidAt: doc.paidAt }),
+  },
+} : {})
+
+/* Looking after them */
+
+/** Asks about payments that should have ended by now, for when the service couldn't tell us. */
+export async function settleOverdue(context: FormsContext, payload: Payload, { form, limit = 20 }: { form?: Id; limit?: number } = {}): Promise<Id[]> {
+  const { slugs, options } = context
+  if (!options.payments) return []
+  const { docs } = await payload.find({
+    collection: slugs.responses, depth: 0, limit, pagination: false, sort: 'paymentCheckAt', overrideAccess: true, select: {},
+    where: { and: [{ paymentCheckAt: { less_than_equal: inTime(Date.now()) } }, ...(form === undefined ? [] : [{ form: { equals: form } }])] },
+  })
+  const ready: Id[] = []
+  for (const { id } of docs as { id: Id }[]) {
+    try {
+      const settled = await settlePayment(context, payload, id)
+      ready.push(...settled?.ready ?? [])
+      if (settled?.news) payload.logger.warn({ msg: `[payload-forms] the payment of response ${id} changed, and no webhook said so in time. Check the webhook endpoint in Stripe.` })
+    } catch (error) {
+      payload.logger.error({ msg: `[payload-forms] could not look after the payment of response ${id}: ${safeMessage(error)}` })
+      // So that one that never works doesn't keep the others waiting.
+      await updateIf(payload, slugs.responses, { and: [{ id: { equals: id } }, { paymentCheckAt: { less_than_equal: inTime(Date.now()) } }] }, { paymentCheckAt: inTime(Date.now() + 60 * MINUTE) }).catch(() => false)
+    }
+  }
+  return ready
+}
+
+/** Which response a payment belongs to, when an event names only the payment. */
+export async function findByReference({ slugs }: FormsContext, payload: Payload, account: string, reference: string): Promise<Id | undefined> {
+  const { docs } = await payload.find({
+    collection: slugs.responses, depth: 0, limit: 1, pagination: false, trash: true, select: {}, overrideAccess: true,
+    where: { and: [{ paymentReference: { equals: reference } }, { paymentAccount: { equals: account } }] },
+  })
+  return (docs[0] as { id: Id } | undefined)?.id
+}
+/** Whether an account may say something about a response. One business must never touch what belongs to another. */
+export async function belongsTo(context: FormsContext, payload: Payload, id: string, account: string): Promise<boolean> {
+  const doc = /^[\w-]{1,64}$/.test(id) ? await read(context, payload, id) : null
+  return Boolean(doc?.payment) && doc!.paymentAccount === account
+}
+
+/** Nobody may pay for a response that is gone, and money that is on its way needs one to belong to. */
+export const keepWhilePaying = (context: FormsContext): CollectionBeforeDeleteHook => async ({ id, req }) => {
+  const { payload } = req
+  const doc = await read(context, payload, id)
+  if (!doc?.payment || !isOwed(doc.payment)) return
+  const onItsWay = () => new APIError('A payment for this response is on its way. Delete it once the payment has arrived or failed.', 409, null, true)
+  if (doc.payment === 'processing') throw onItsWay()
+  const { session, over } = doc.paymentAttempt ?? {}
+  if (!session || over) return
+  const connection = await connectionOf(context, payload, doc)
+  // Without the keys nobody can close it, and nobody would hear of the payment either.
+  if (!connection || connection.test !== Boolean(doc.paymentTest)) return
+  let found: PaymentLook
+  try {
+    found = await connection.close(session)
+  } catch (error) {
+    payload.logger.error({ msg: `[payload-forms] could not close the payment page of response ${id}: ${safeMessage(error)}` })
+    throw new APIError('The payment page of this response couldn’t be closed, so someone could still pay there. Try again.', 503, null, true)
+  }
+  if (found.state === 'processing') throw onItsWay()
+  if (found.state === 'paid') throw new APIError('This response was paid a moment ago. Reload the page to see it.', 409, null, true)
+}

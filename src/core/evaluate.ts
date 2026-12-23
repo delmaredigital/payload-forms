@@ -1,5 +1,6 @@
 import { CALCULATION } from './calculation.js'
 import { extensionOf, ownError } from './extensions.js'
+import { paymentDue } from './payment.js'
 import { defaultQuestionTypes } from './questionTypes.js'
 import type { AnswerError, AnswerKind, Answers, Condition, FormDefinition, Operator, Question, QuestionTypes, Rule } from './types.js'
 import { isRecord, own } from './util.js'
@@ -114,6 +115,9 @@ export function evaluateForm(definition: FormDefinition, input: unknown, types: 
     result.pages.add(page.id)
     for (const question of page.questions) if (passes(question.showWhen)) visit(question)
   }
+  // Said at the question the amount comes from.
+  const due = paymentDue(definition, answers)
+  if (due && 'error' in due && due.question !== undefined) errors[due.question] ??= due.error
   return result
 }
 

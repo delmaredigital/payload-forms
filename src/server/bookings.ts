@@ -3,7 +3,7 @@ import { newId } from './ids.js'
 import { startSteps } from './mongo.js'
 import type { FormsContext } from './options.js'
 import { givePlacesBack, grantPlaces, openRegister, placeFrom, type Booking } from './places.js'
-import { complete, lookAgain, settleGrant, type StartedResponse } from './responses.js'
+import { complete, dueNow, lookAgain, settleGrant, type StartedResponse } from './responses.js'
 import { updateIf } from './updateIf.js'
 
 type Id = number | string
@@ -17,8 +17,11 @@ export type BookingResult = { ok: true; booking: Booking; /** Follow-ups that ar
  * To give a place, the response is marked first. Only one person can do that,
  * nobody can cancel it until it's decided, and `settleStarted` sees where to go
  * on when the server stops halfway.
+ *
+ * `hold` is for places that are only kept until someone has paid. Then nothing
+ * changes if it isn't what it was. Without it, the place no longer depends on that.
  */
-export async function changeBooking(context: FormsContext, payload: Payload, id: Id, wanted: 'confirmed' | 'canceled', { over = false, req }: { over?: boolean; req: PayloadRequest }): Promise<BookingResult> {
+export async function changeBooking(context: FormsContext, payload: Payload, id: Id, wanted: 'confirmed' | 'canceled', { over = false, req, hold }: { over?: boolean; req: PayloadRequest; hold?: { from: 'held' | 'ended'; to: 'held' | 'ended' | null } }): Promise<BookingResult> {
   const { responses } = context.slugs
   const changed = { ok: false, error: 'changed' } as const
   const first = await lookAgain(context, payload, id)
@@ -37,12 +40,18 @@ export async function changeBooking(context: FormsContext, payload: Payload, id:
     const booking = now.booking ?? null
     /** Changes the response only if nobody else did in the meantime. */
     const write = (data: Record<string, unknown>) =>
-      updateIf(payload, responses, { and: [{ id: { equals: id } }, { state: { exists: false } }, booking ? { booking: { equals: booking } } : { booking: { exists: false } }] }, data, inside)
+      updateIf(payload, responses, { and: [{ id: { equals: id } }, { state: { exists: false } }, booking ? { booking: { equals: booking } } : { booking: { exists: false } },
+        ...(now.payment ? [{ paymentRevision: { equals: now.paymentRevision } }] : []), ...(hold ? [{ paymentHold: { equals: hold.from } }] : [])] }, data, inside)
+    const paymentHold = context.options.payments ? { paymentHold: hold?.to ?? null } : {}
 
     if (wanted === 'canceled') {
-      if (booking === 'canceled') return { ok: true, booking, ready: [] }
+      if (booking === 'canceled') {
+        // From now on it's the team's decision, and paying again doesn't bring the place back.
+        if (now.payment && !hold && !(await write(paymentHold))) return changed
+        return { ok: true, booking, ready: [] }
+      }
       // First the response, so that nobody who counts them gives it its place again.
-      if (!(await write({ booking: 'canceled' }))) return changed
+      if (!(await write({ booking: 'canceled', ...paymentHold }))) return changed
       const only = await placeFrom(context, payload, { form, id }, inside)
       // Someone may be giving it a new place already. Then the old one is theirs.
       const after = await lookAgain(context, payload, id, inside)
@@ -52,7 +61,8 @@ export async function changeBooking(context: FormsContext, payload: Payload, id:
     // Without a booking, it was sent before the form could be full, and has a place.
     if (booking === 'confirmed' || booking === null) return { ok: true, booking: 'confirmed', ready: [] }
     const turn = newId()
-    const grant: StartedResponse = { ...now, state: 'granting', turn, todo: { files: [], followUps: now.later ?? [], at: Date.now() } }
+    const { now: followUps, later } = dueNow(now.later ?? [], { booking: 'confirmed', payment: now.payment })
+    const grant: StartedResponse = { ...now, state: 'granting', turn, todo: { files: [], followUps, later, hold: hold?.to === 'held' ? 'held' : null, at: Date.now() } }
     if (!(await write({ state: grant.state, turn, todo: grant.todo }))) return changed
     const granted = await grantPlaces(context, payload, { form, id, turn, over }, inside)
     const ready = await settleGrant(context, payload, grant, { decided: granted.ok, req: inside })

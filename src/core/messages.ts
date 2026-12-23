@@ -1,4 +1,5 @@
 import type { AnswerError } from './types.js'
+import { formatMoney } from './payment.js'
 import { localeTag } from './util.js'
 
 /** English texts for answer errors. A site can pass its own for other languages. */
@@ -34,6 +35,8 @@ export const defaultMessages: Record<string, string> = {
   choiceFull: 'This is full. Pick something else.',
   placesLeft: 'Only {limit} left.',
   notEnoughPlaces: 'There aren’t enough places left for that many people.',
+  amountTooSmall: 'The amount has to be at least {limit}.',
+  amountTooLarge: 'The amount can be at most {limit}.',
   addressIncomplete: 'Enter the street, city and country.',
 }
 
@@ -42,6 +45,8 @@ function limitText(limit: AnswerError['limit'], locale?: string): string {
   const tag = localeTag(locale)
   if (typeof limit === 'number') return new Intl.NumberFormat(tag, { maximumFractionDigits: 20 }).format(limit)
   if (typeof limit === 'string' && /^\d{4}-\d\d-\d\d$/.test(limit) && !Number.isNaN(Date.parse(limit))) return new Intl.DateTimeFormat(tag, { dateStyle: 'long', timeZone: 'UTC' }).format(new Date(limit))
+  const money = /^([A-Z]{3}) ([\d.]+)$/.exec(String(limit))
+  if (money) return formatMoney(Number(money[2]), money[1]!, locale)
   return String(limit ?? '')
 }
 

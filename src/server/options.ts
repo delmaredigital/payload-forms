@@ -4,6 +4,7 @@ import type { FormAction } from './actions.js'
 import type { ServerExtension } from './extensions.js'
 import type { DraftOptions } from './drafts.js'
 import type { Labels } from './labels.js'
+import type { PaymentProvider } from './paymentProvider.js'
 import type { RateLimitStore } from './rateLimit.js'
 
 export interface FormInfo {
@@ -29,7 +30,7 @@ export interface SaveArgs {
   req: PayloadRequest
   form: FormInfo
   /** As it is stored, and `booking` for forms that can be full. */
-  response: { id: number | string; answers: Answers; locale?: string; booking?: 'confirmed' | 'waiting' }
+  response: { id: number | string; answers: Answers; locale?: string; booking?: 'confirmed' | 'waiting'; /** What they have to pay. Nobody has paid yet when this runs. */ payment?: { amount: number; currency: string } }
 }
 /** What is wrong with the answers, by question id. Then nothing is stored, and the visitor sees it at the question. */
 export type SaveResult = void | undefined | Record<string, AnswerError>
@@ -105,6 +106,11 @@ export interface FormsPluginOptions {
      */
     maxWaiting?: number
   }
+  /**
+   * Lets forms ask for money: `stripePayments(…)` from `@delmaredigital/payload-forms/stripe`.
+   * Without it, a form with a payment can't be published.
+   */
+  payments?: PaymentProvider
   /**
    * Counts how many people open, start and send each form, and on which page
    * they stop, for the Insights tab. Only plain numbers per day: no cookies and
@@ -200,6 +206,8 @@ export interface LiveForm {
   definition: FormDefinition
   /** Only when the site takes files. */
   maxFileBytes?: number
+  /** For forms that ask for money. With `test`, no real money moves. */
+  payment?: { test: boolean }
   /** The names of the `answerChecks` that answers have to pass here, by question id. */
   checks?: Record<string, string[]>
   /** The form tells the server how far visitors get, as plain numbers. */
@@ -218,6 +226,8 @@ export interface BuilderSettings {
   actions: ActionInfo[]
   encrypted: boolean
   uploads: boolean
+  /** Whether the site can take payments. */
+  payments?: boolean
   /** Whether the site says who sees restricted answers. */
   restricted?: boolean
   /** Whether a model can draft a form. */

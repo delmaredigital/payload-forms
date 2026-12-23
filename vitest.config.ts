@@ -12,6 +12,7 @@ const own = [
   { find: /^@delmaredigital\/payload-forms$/, replacement: src('index.ts') },
   { find: /^@delmaredigital\/payload-forms\/extend$/, replacement: src('extend/index.tsx') },
   { find: /^@delmaredigital\/payload-forms\/core$/, replacement: src('core/index.ts') },
+  { find: /^@delmaredigital\/payload-forms\/stripe$/, replacement: src('stripe/index.ts') },
 ]
 
 export default defineConfig({

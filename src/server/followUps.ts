@@ -9,6 +9,7 @@ import { followUpsOf, latestVersion, type VersionDoc } from './live.js'
 import { PlainError, withoutAnswers } from './log.js'
 import { alone, canStartOver } from './mongo.js'
 import type { FormInfo, FormsContext } from './options.js'
+import { paymentInWords, sayPayment, type PaymentDoc } from './payments.js'
 import { restrictedIn } from './restricted.js'
 import { updateIf } from './updateIf.js'
 import { keepSettings, readSettings } from './versions.js'
@@ -140,7 +141,7 @@ async function run(context: FormsContext, payload: Payload, { id, form: formId, 
   const { slugs, types, options } = context
   // In the transaction, if there is one: another connection may not be free.
   const full = { depth: 0, overrideAccess: true, req } as const
-  const response = (await payload.findByID({ collection: slugs.responses, id: responseId, ...full })) as unknown as { id: Id; createdAt: string; version: Id; answers: Answers; locale?: string | null; restricted?: string[] | null }
+  const response = (await payload.findByID({ collection: slugs.responses, id: responseId, ...full, ...(options.payments && { showHiddenFields: true }) })) as unknown as PaymentDoc & { createdAt: string; answers: Answers; restricted?: string[] | null }
   // One after the other: MongoDB doesn't support more at once in a transaction.
   const version = await payload.findByID({ collection: slugs.versions, id: response.version, ...full }) as unknown as { definition: FormDefinition }
   const form = await payload.findByID({ collection: slugs.forms, id: formId, draft: false, ...full }) as unknown as { id: Id; title: string }
@@ -176,7 +177,7 @@ async function run(context: FormsContext, payload: Payload, { id, form: formId, 
     const to = 'question' in followUp.to ? own(answers, followUp.to.question) : followUp.to.addresses
     if (typeof to !== 'string' && !Array.isArray(to)) throw new PlainError('There is no address to send this to.')
     const replyTo = followUp.replyTo && !restricted.includes(followUp.replyTo) && own(answers, followUp.replyTo)
-    const content = writeEmail(followUp, hideAnswers(version.definition, questions, restricted, locale), { locale: emailLocale, toVisitor })
+    const content = writeEmail(followUp, hideAnswers(version.definition, questions, restricted, locale), { locale: emailLocale, toVisitor, payment: paymentInWords(payload, response, emailLocale) })
     const { from: sender } = options.followUps ?? {}
     const from = typeof sender === 'function' ? await sender({ payload, form: info }) : sender
     await payload.sendEmail({ to, ...content, ...(typeof replyTo === 'string' && { replyTo }), ...(from && { from }) })
@@ -192,7 +193,7 @@ async function run(context: FormsContext, payload: Payload, { id, form: formId, 
   const kept = readSettings(options.extensions?.find(({ name }) => name === extension), settings)
   return action.run({
     payload, req, form: info, inputs, sources, settings: kept, delivery: { id, attempt },
-    response: { id: response.id, createdAt: response.createdAt, locale, answers, questions },
+    response: { id: response.id, createdAt: response.createdAt, locale, answers, questions, ...sayPayment(response) },
   })
 
   /** Choices mean something only inside the form, so other collections get their text. */
@@ -236,7 +237,9 @@ export async function deleteExpired(context: FormsContext, payload: Payload, onl
       if (!keep) break
       const old = await payload.find({
         collection: slugs.responses, depth: 0, limit: 50, pagination: false, select: {}, overrideAccess: true,
-        where: { and: [{ form: { equals: id } }, { createdAt: { less_than: new Date(Date.now() - keep * 86_400_000).toISOString() } }] },
+        where: { and: [{ form: { equals: id } }, { createdAt: { less_than: new Date(Date.now() - keep * 86_400_000).toISOString() } },
+          // The money needs something to belong to. It takes two weeks at most.
+          ...(context.options.payments ? [{ or: [{ payment: { exists: false } }, { payment: { not_equals: 'processing' } }] }] : [])] },
       })
       if (!old.docs.length) break
       // Asked again right before each batch: someone may just have published that responses are kept.

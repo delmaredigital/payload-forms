@@ -15,6 +15,7 @@ import { keepInReach, keepResponses, noteRestore, refuseShorter } from './moves.
 import { claim, lockCollection, release } from './locks.js'
 import { clearDeletion, finishDeletions, noteDeletion } from './deletions.js'
 import { inTransaction, isConflict } from './mongo.js'
+import { keepWhilePaying, paymentFields, readyFor, sayNotReady } from './payments.js'
 import { deleteRegister, givePlacesBack, placesCollection } from './places.js'
 import { safeMessage } from './log.js'
 import { ACCEPTED, lookAgain } from './responses.js'
@@ -38,7 +39,7 @@ export function createCollections(context: FormsContext): CollectionConfig[] {
   const actions = (options.followUps?.actions ?? []).map(({ name, label, description, inputs, hidden }) => ({ name, label, description, inputs, ...(hidden && { hidden }) }))
   const media = options.media === undefined ? undefined : [options.media].flat()
 
-  const custom = { payloadForms: { formURL: options.formURL, media, slugs, users: context.users, actions, encrypted: Boolean(encrypt), uploads: Boolean(options.uploads), restricted: Boolean(options.access?.readRestricted), drafts: Boolean(options.drafts), extensions: extensions.map(({ name, version = 1, admin }) => ({ name, version, ...(admin && { admin: true }) })) } satisfies BuilderSettings }
+  const custom = { payloadForms: { formURL: options.formURL, media, slugs, users: context.users, actions, encrypted: Boolean(encrypt), uploads: Boolean(options.uploads), payments: Boolean(options.payments), restricted: Boolean(options.access?.readRestricted), drafts: Boolean(options.drafts), extensions: extensions.map(({ name, version = 1, admin }) => ({ name, version, ...(admin && { admin: true }) })) } satisfies BuilderSettings }
 
   const encryption = encrypt ? encryptionHooks(encrypt) : undefined
   const upgrades = (upgrade: typeof upgradeDefinition) => (extensions.length ? { hooks: upgradeHooks(extensions, upgrade) } : {})
@@ -69,14 +70,17 @@ export function createCollections(context: FormsContext): CollectionConfig[] {
       {
         name: 'definition', label: label('Definition'), type: 'json', required: true, ...upgrades(upgradeDefinition),
         // Payload skips this for drafts, so a half-built form can be saved but not published.
-        validate: (value: unknown) => {
+        validate: async (value: unknown, { data, id, req }: { data: Partial<Record<string, unknown>>; id?: number | string; req: PayloadRequest }) => {
           // First, because old settings can look wrong in many ways.
           const old = outdated(extensions, value, undefined)
           if (old.length) return otherVersion(old)
           const issues = validateDefinition(value, types)
           if (!issues.length) {
             // Nobody could see the answers, and the editor would find out too late.
-            return !options.access?.readRestricted && restrictedIn(value as FormDefinition).length ? 'This site doesn’t say who may see restricted answers. Ask your developer to set `access.readRestricted`.' : true
+            if (!options.access?.readRestricted && restrictedIn(value as FormDefinition).length) return 'This site doesn’t say who may see restricted answers. Ask your developer to set `access.readRestricted`.'
+            if (!(value as FormDefinition).payment) return true
+            const ready = await readyFor(context, req.payload, { id: id ?? '', title: String(data?.title ?? ''), doc: { ...data, ...(id !== undefined && { id }) } })
+            return typeof ready === 'string' ? sayNotReady(ready) : true
           }
           const more = issues.length > 5 ? ` And ${issues.length - 5} more.` : ''
           return issues.slice(0, 5).map(({ message }) => message).join(' ') + more
@@ -267,12 +271,13 @@ export function createCollections(context: FormsContext): CollectionConfig[] {
       },
       // The follow-ups for someone who waits, for when they get a place.
       { name: 'later', type: 'json', hidden: true, ...sent },
+      ...(options.payments ? paymentFields(context, sent) : []),
     ],
     indexes: [{ fields: ['form', 'key'], unique: true }, { fields: ['form', 'createdAt'] }],
     endpoints: createResponseEndpoints(context),
     hooks: {
       beforeChange: [keepAssignee(context), keepStage(context)],
-      beforeDelete: [remember(context, slugs.deliveries, 'response'), ...(options.uploads ? [remember(context, slugs.files, 'response')] : []), rememberForm(context)],
+      beforeDelete: [...(options.payments ? [keepWhilePaying(context)] : []), remember(context, slugs.deliveries, 'response'), ...(options.uploads ? [remember(context, slugs.files, 'response')] : []), rememberForm(context)],
       afterDelete: [forget(context), async ({ id, req }) => {
         const form = formsOf(req).get(id)
         formsOf(req).delete(id)

@@ -46,7 +46,7 @@ const digits = ({ decimals, currency }: CalculationSettings) => {
   try { return new Intl.NumberFormat('en', { style: 'currency', currency }).resolvedOptions().maximumFractionDigits ?? 2 } catch { return 2 }
 }
 /** Half away from zero, on the number as people write it: 1.005 is 1.01. */
-function round(value: number, places: number): number {
+export function round(value: number, places: number): number {
   const [amount, exponent = '0'] = String(Math.abs(value)).split('e')
   const moved = Math.round(Number(`${amount}e${Number(exponent) + places}`))
   const [whole, after = '0'] = String(moved).split('e')

@@ -3,6 +3,7 @@ import { checkDesign, checkLook, isSafeUrl } from './design.js'
 import { OPERATORS } from './evaluate.js'
 import { extensionOf, isExtensionName } from './extensions.js'
 import { checkText, defaultQuestionTypes, isPlaces, LIMITS } from './questionTypes.js'
+import { paymentProblems } from './payment.js'
 import { placeLimits } from './places.js'
 import { canLink, isLinkName } from './prefill.js'
 import type { Choice, FormDefinition, Question, QuestionType, QuestionTypes } from './types.js'
@@ -40,7 +41,7 @@ export function validateDefinition(input: unknown, types: QuestionTypes = defaul
   }
 
   // Questions seen so far: a rule may only look back.
-  const earlier = new Map<string, { type: QuestionType; settings: Record<string, unknown>; restricted: boolean }>()
+  const earlier = new Map<string, { type: QuestionType; settings: Record<string, unknown>; restricted: boolean; hidden: boolean }>()
   const ids = new Set<string>()
   const links = new Set<string>()
   const claim = (id: unknown, path: Path, what: string) => {
@@ -74,7 +75,7 @@ export function validateDefinition(input: unknown, types: QuestionTypes = defaul
     report(['pages'], 'The form has no pages.')
     return issues
   }
-  known(input, ['pages', 'submitLabel', 'welcome', 'confirmation', 'design', 'places', 'versions'], [])
+  known(input, ['pages', 'submitLabel', 'welcome', 'confirmation', 'design', 'places', 'payment', 'versions'], [])
   if (input.versions !== undefined && (!isRecord(input.versions) || !Object.entries(input.versions).every(([name, version]) => isExtensionName(name) && Number.isInteger(version) && (version as number) > 0))) report(['versions'], 'What extensions keep on this form is not valid.')
   const checkAlt = (alt: unknown) => checkText(alt, LIMITS.label, { optional: true })
   const look = (value: Record<string, unknown>, path: Path, id?: unknown) => {
@@ -157,12 +158,16 @@ export function validateDefinition(input: unknown, types: QuestionTypes = defaul
       const problem = issues.length === before ? type.checkSettings?.(settings) : undefined
       if (problem) report([...at, 'settings'], `${problem}.`, id)
       if (question.type === CALCULATION && !problem && issues.length === before) for (const message of calculationProblems(settings, question.restricted === true, earlier)) report([...at, 'settings', 'parts'], message, id)
-      if (isId(id)) earlier.set(id, { type, settings, restricted: question.restricted === true })
+      if (isId(id)) earlier.set(id, { type, settings, restricted: question.restricted === true, hidden: question.hidden === true })
     })
   })
   if (count > LIMITS.questions) report(['pages'], `A form can have up to ${LIMITS.questions} questions.`)
   if (!answerable) report(['pages'], count ? 'The form has no questions that visitors can answer.' : 'The form has no questions.')
 
+  if (input.payment !== undefined) {
+    // An issue somewhere else can make a question look as if it were gone.
+    for (const [key, message] of paymentProblems(input.payment, earlier, (value) => checkText(value, 250))) report(['payment', ...(key ? [key] : [])], message, 'payment')
+  }
   const { places } = input
   if (places === undefined) return issues
   if (!isRecord(places)) return [...issues, { path: ['places'], message: 'The places are not valid.', id: 'places' }]

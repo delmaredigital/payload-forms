@@ -1,5 +1,6 @@
 import { createHmac, hkdfSync } from 'node:crypto'
 import type { Payload, PayloadRequest, Where } from 'payload'
+import { isPaid } from '../core/payment.js'
 import { stableStringify } from '../core/util.js'
 import { attachFiles } from './files.js'
 import { writeFollowUps, type PlannedFollowUp } from './followUps.js'
@@ -12,7 +13,7 @@ import { updateIf } from './updateIf.js'
 
 type Id = number | string
 /** Stored with a response, so that someone else can go on when the server stops halfway. */
-export interface Todo { files: Id[]; restricted?: Id[]; followUps: PlannedFollowUp[]; /** When someone started to give it a place, in milliseconds. */ at?: number }
+export interface Todo { files: Id[]; restricted?: Id[]; followUps: PlannedFollowUp[]; /** What still has to wait once this is done, for a place that someone gives. */ later?: PlannedFollowUp[]; /** Whether that place is only held for a payment. */ hold?: 'held' | null; /** When someone started to give it a place, in milliseconds. */ at?: number }
 /**
  * Without transactions, a response is stored in steps. It is `open` while its
  * files are attached. Then one write decides: either it is `accepted`, and from
@@ -28,8 +29,11 @@ export interface StartedResponse {
   /** The decision that `todo` belongs to. Someone who is late can't clear what a newer one has to do. */
   turn?: string | null
   digest?: string | null; state?: 'open' | 'accepted' | 'cancelled' | 'granting' | null; todo?: Todo | null
-  /** What happens once someone who waits gets a place. */
+  /** What happens once someone who waits gets a place, or has paid. */
   later?: PlannedFollowUp[] | null
+  /** How the payment stands, on sites that take them. See `payments.ts`. */
+  payment?: string | null
+  paymentRevision?: number | null
 }
 /** Responses that stay. Nobody should act on one that may still be taken back. */
 export const ACCEPTED: Where = { or: [{ state: { exists: false } }, { state: { in: ['accepted', 'granting'] } }] }
@@ -47,24 +51,30 @@ export function digestOf({ options }: FormsContext, payload: Payload, form: Id, 
   return createHmac('sha256', secret).update(stableStringify([form, key, answers ?? null])).digest('hex')
 }
 
-export async function findStarted({ slugs }: FormsContext, payload: Payload, form: Id, key: string): Promise<StartedResponse | undefined> {
+/** Only sites with payments have the fields for them. */
+const forPayments = ({ options }: FormsContext) => (options.payments ? { payment: true, paymentRevision: true } : {})
+
+export async function findStarted(context: FormsContext, payload: Payload, form: Id, key: string): Promise<StartedResponse | undefined> {
   const { docs } = await payload.find({
-    collection: slugs.responses, where: { and: [{ form: { equals: form } }, { key: { equals: key } }] }, limit: 1, depth: 0, pagination: false,
-    select: { form: true, digest: true, state: true, todo: true, booking: true, turn: true } as never, showHiddenFields: true,
+    collection: context.slugs.responses, where: { and: [{ form: { equals: form } }, { key: { equals: key } }] }, limit: 1, depth: 0, pagination: false,
+    select: { form: true, digest: true, state: true, todo: true, booking: true, turn: true, ...forPayments(context) } as never, showHiddenFields: true,
     // Visitors cannot read responses. Nothing of this is returned to them.
     overrideAccess: true,
   })
   return docs[0] as unknown as StartedResponse | undefined
 }
 
-export const lookAgain = async ({ slugs }: FormsContext, payload: Payload, id: Id, req?: PayloadRequest): Promise<StartedResponse | null> =>
+export const lookAgain = async (context: FormsContext, payload: Payload, id: Id, req?: PayloadRequest): Promise<StartedResponse | null> =>
   // Only for the plugin's own bookkeeping.
-  await payload.findByID({ collection: slugs.responses, id, depth: 0, disableErrors: true, trash: true, showHiddenFields: true, select: { form: true, state: true, todo: true, booking: true, turn: true, later: true } as never, overrideAccess: true, req }) as unknown as StartedResponse | null
+  await payload.findByID({ collection: context.slugs.responses, id, depth: 0, disableErrors: true, trash: true, showHiddenFields: true, select: { form: true, state: true, todo: true, booking: true, turn: true, later: true, ...forPayments(context) } as never, overrideAccess: true, req }) as unknown as StartedResponse | null
 
-/** What happens now, and what only once someone who waits gets a place. */
-function splitFollowUps(planned: readonly PlannedFollowUp[], booking: Booking | null) {
-  const now = planned.filter(({ followUp: { for: wanted = 'confirmed' } }) => wanted === 'everyone' || wanted === (booking ?? 'confirmed'))
-  return { now, later: booking === 'waiting' ? planned.filter(({ followUp: { for: wanted = 'confirmed' } }) => wanted === 'confirmed') : [] }
+/** What happens now, and what only once someone who waits gets a place, or has paid. */
+export function dueNow(planned: readonly PlannedFollowUp[], { booking, payment }: Pick<StartedResponse, 'booking' | 'payment'>) {
+  const isDue = ({ followUp: { for: wanted = 'confirmed', after = 'payment' } }: PlannedFollowUp) =>
+    (wanted === 'everyone' || wanted === (booking ?? 'confirmed'))
+    // Nobody on the waiting list is asked to pay yet.
+    && (!payment || after === 'sending' || booking === 'waiting' || isPaid(payment))
+  return { now: planned.filter(isDue), later: planned.filter((one) => !isDue(one) && one.followUp.for !== 'waiting') }
 }
 
 /**
@@ -82,8 +92,8 @@ export async function complete(context: FormsContext, payload: Payload, started:
     const outcome = await takePlaces(context, payload, { form, id }, req)
     if ('full' in outcome) return { refused: 'full', ...outcome }
     const { booking } = outcome
-    const followUps = splitFollowUps(todo.followUps, booking)
-    const accepted = { state: 'accepted', turn: newId(), booking, todo: { ...todo, followUps: followUps.now }, later: followUps.later.length ? followUps.later : null } as const
+    const followUps = dueNow(todo.followUps, { booking, payment: now.payment })
+    const accepted = { state: 'accepted', turn: newId(), booking, todo: { ...todo, followUps: followUps.now }, later: followUps.later.length ? followUps.later : null, ...(now.payment && (booking === 'waiting' ? { paymentCheckAt: null } : { paymentHold: 'held' })) } as const
     let problem: unknown
     const mine = await updateIf(payload, responses, { and: [{ id: { equals: id } }, { state: { equals: 'open' } }] }, accepted, req).catch((error: unknown) => {
       // A transaction is broken now.
@@ -130,7 +140,7 @@ export async function settleGrant(context: FormsContext, payload: Payload, { id,
     await updateIf(payload, context.slugs.responses, stillMine, { state: null, turn: null, todo: null }, req)
     return
   }
-  const accepted = { state: 'accepted', booking: 'confirmed', later: null } as const
+  const accepted = { state: 'accepted', booking: 'confirmed', later: todo?.later?.length ? todo.later : null, ...(context.options.payments && { paymentHold: todo?.hold ?? null }) } as const
   if (!(await updateIf(payload, context.slugs.responses, stillMine, accepted, req))) {
     // It took so long that someone else went on with it, or the response is gone.
     const stored = await lookAgain(context, payload, id, req)
@@ -168,7 +178,7 @@ export async function settleStarted(context: FormsContext, payload: Payload): Pr
   const before = (minutes: number) => ({ createdAt: { less_than: new Date(Date.now() - minutes * 60_000).toISOString() } })
   const { docs } = await payload.find({
     collection: context.slugs.responses, depth: 0, limit: 20, pagination: false, showHiddenFields: true, overrideAccess: true,
-    select: { form: true, state: true, todo: true, booking: true, turn: true } as never,
+    select: { form: true, state: true, todo: true, booking: true, turn: true, ...forPayments(context) } as never,
     // Until then, the request may still be at it.
     where: { or: [{ and: [{ state: { in: ['accepted', 'cancelled', 'granting'] } }, before(2)] }, { and: [{ state: { equals: 'open' } }, before(10)] }] },
   })

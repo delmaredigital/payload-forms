@@ -90,6 +90,12 @@ select.pf__input{padding-inline-end:42px;background-image:linear-gradient(45deg,
 .pf__part--wide{grid-column:1/-1}
 .pf__error{display:flex;gap:8px;margin:8px 0 0;color:var(--pf-error);font-size:1rem;font-weight:500}
 .pf__notice{margin:24px 0 0;padding:12px 14px;border:1px solid var(--pf-error);border-radius:var(--pf-radius);background:var(--pf-field);color:var(--pf-text)}
+.pf__due{margin:28px 0 0;font-weight:600}
+.pf__due:empty{display:none}
+.pf__due+.pf__actions{margin-top:16px}
+.pf__due .pf__test{display:block;margin-top:2px}
+.pf__test{margin:20px 0 0;color:var(--pf-muted);font-size:1rem;font-weight:400}
+.pf__paid{margin:20px 0 0;font-weight:600}
 .pf__statement[data-align=center]{text-align:center}
 .pf__statement .pf__heading{margin:0;font-family:var(--pf-heading-font);font-weight:650;line-height:1.25;font-size:1.3rem;text-wrap:balance}
 .pf__statement[data-size=small] .pf__heading{font-size:1.0625rem}

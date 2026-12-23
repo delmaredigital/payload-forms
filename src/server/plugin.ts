@@ -6,11 +6,12 @@ import { deleteOldCounts } from './counts.js'
 import { exactly } from './exactly.js'
 import { applyExtensions } from './extensions.js'
 import { deleteAbandonedFiles } from './files.js'
-import { deleteExpired, deliverDue } from './followUps.js'
+import { deleteExpired, deliver, deliverDue } from './followUps.js'
 import { labelsOf } from './labels.js'
 import { findLive, forVisitors } from './live.js'
 import { release } from './locks.js'
 import { alone } from './mongo.js'
+import { settleOverdue } from './payments.js'
 import { placesNow, tidyRegisters } from './places.js'
 import { settleStarted } from './responses.js'
 import { savesTogether } from './together.js'
@@ -63,19 +64,22 @@ export const formsPlugin = (given: FormsPluginOptions = {}): Plugin => (config) 
 }
 
 /**
- * Tries waiting follow-ups again and deletes responses their form no longer
+ * Tries waiting follow-ups again, looks after payments nobody told us about, and deletes responses their form no longer
  * keeps. Run it every few minutes, from a cron route or a Payload job.
  */
 export async function runFormTasks(payload: Payload, { limit = 50 }: { limit?: number } = {}): Promise<{ sent: number; failed: number; deleted: number }> {
   const context = contextOf(payload)
   await settleStarted(context, payload)
+  const paid = { sent: 0, failed: 0 }
+  for (const id of await settleOverdue(context, payload, { limit })) paid[(await deliver(context, payload, id)) === 'sent' ? 'sent' : 'failed']++
   await tidyRegisters(context, payload)
   await deleteAbandonedFiles(context, payload)
   await deleteLeftovers(context, payload)
   await deleteOldCounts(context, payload)
   // Long after anyone could still be working on the same thing.
   await release(payload, context.slugs.locks, { olderThan: new Date(Date.now() - 86_400_000) })
-  return { ...(await deliverDue(context, payload, limit)), deleted: await deleteExpired(context, payload) }
+  const { sent, failed } = await deliverDue(context, payload, limit)
+  return { sent: sent + paid.sent, failed: failed + paid.failed, deleted: await deleteExpired(context, payload) }
 }
 
 export function contextOf(payload: Payload): FormsContext {
