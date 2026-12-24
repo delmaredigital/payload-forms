@@ -126,7 +126,14 @@ export function Inbox({ form, settings: { slugs, actions, encrypted, users, paym
   const [payment, setPayment] = useState('')
   const [places, setPlaces] = useState<Places>({ pools: [] })
   /** What has been answered, also if it went wrong. */
-  const [loaded, setLoaded] = useState({ versions: false, places: false })
+  const [loaded, setLoaded] = useState({ versions: false, places: false, stages: false, people: !users })
+  /** The responses don't wait for something that never comes. */
+  const [waited, setWaited] = useState(false)
+  useEffect(() => {
+    if (!list) return
+    const timer = setTimeout(() => setWaited(true), 4000)
+    return () => clearTimeout(timer)
+  }, [list !== undefined])
   const [search, setSearch] = useState('')
   const [number, setNumber] = useState(1)
   const [open, setOpen] = useState<Id>()
@@ -180,11 +187,15 @@ export function Inbox({ form, settings: { slugs, actions, encrypted, users, paym
   }, [request, slugs.versions, form])
 
   useEffect(() => {
-    void request<{ stages?: unknown }>(`/${slugs.forms}/${form}?depth=0&draft=false`).then((result) => { if (result.ok) setStages(readStages(result.data?.stages)) })
+    void request<{ stages?: unknown }>(`/${slugs.forms}/${form}?depth=0&draft=false`).then((result) => {
+      if (result.ok) setStages(readStages(result.data?.stages))
+      setLoaded((old) => ({ ...old, stages: true }))
+    })
   }, [request, slugs.forms, form])
   useEffect(() => {
     if (!users) return
     void request<{ docs?: Record<string, unknown>[] }>(`/${users}?depth=0&limit=200&sort=${encodeURIComponent(nameField)}`).then((result) => {
+      setLoaded((old) => ({ ...old, people: true }))
       // Some sites let people see only themselves. Then they can still take a response.
       if (!result.ok || !Array.isArray(result.data?.docs)) return
       const found = result.data.docs.map((person) => ({ id: person.id as Id, name: String(person[nameField] || person.name || person.email || t('Person {id}', { id: String(person.id) })) }))
@@ -231,7 +242,7 @@ export function Inbox({ form, settings: { slugs, actions, encrypted, users, paym
   const docs = list?.docs ?? []
   const limited = places.pools.length > 0 || docs.some(({ booking }) => booking)
   /** Everything at once, so nothing moves while someone is about to click it. */
-  const ready = list !== undefined && loaded.versions && (loaded.places || !versions[0] || placeLimits(versions[0].definition).size === 0)
+  const ready = list !== undefined && (waited || (loaded.versions && loaded.stages && loaded.people && (loaded.places || !versions[0] || placeLimits(versions[0].definition).size === 0)))
   /** Mostly who it is from. What the team does with a response comes after that. */
   const [first, others] = [columns.slice(0, 2), columns.slice(2)]
   /** Said once above them instead of on each. */
@@ -258,7 +269,7 @@ export function Inbox({ form, settings: { slugs, actions, encrypted, users, paym
         {stages.length ? <div className="pfb-inbox__place"><Select aria-label={t('Stage')} value={status} options={[{ value: '', label: t('All stages') }, ...placesToGo(stages, t), ...(stages.some(({ done }) => done) ? [{ value: 'done', label: t('Everything finished') }] : [])]} onChange={(value) => filter(() => setStatus(value))} /></div>
           : <Segments label={t('Status')} value={status} options={[{ value: '', label: t('All') }, { value: 'new', label: t('New') }, { value: 'done', label: t('Done') }]} onChange={(value) => filter(() => setStatus(value))} />}
         {!encrypted && <input className="pfb-input" type="search" aria-label={t('Search responses')} placeholder={t('Search responses')} value={search} onChange={(event) => filter(() => setSearch(event.target.value))} />}
-        {ready && canAssign && (people.length > 1 || assigned || assignee) && <div className="pfb-inbox__place"><Select aria-label={t('Assigned to')} value={assignee} options={[{ value: '', label: t('Assigned to anyone') }, { value: 'none', label: t('Assigned to nobody') }, ...team]} onChange={(value) => filter(() => setAssignee(value))} /></div>}
+        {ready && canAssign && <div className="pfb-inbox__place"><Select aria-label={t('Assigned to')} value={assignee} options={[{ value: '', label: t('Assigned to anyone') }, { value: 'none', label: t('Assigned to nobody') }, ...team]} onChange={(value) => filter(() => setAssignee(value))} /></div>}
         {ready && limited && <div className="pfb-inbox__place"><Select aria-label={t('Place')} value={booking} options={[{ value: '', label: t('All places') }, ...Object.entries(BOOKINGS).map(([value, label]) => ({ value, label: t(label) }))]} onChange={(value) => filter(() => setBooking(value))} /></div>}
         {ready && paid && <div className="pfb-inbox__place"><Select aria-label={t('Payment')} value={payment} options={[{ value: '', label: t('All payments') }, { value: 'attention', label: t(ATTENTION) }, ...Object.entries(PAYMENTS).map(([value, label]) => ({ value, label: t(label) })), ...(limited ? [{ value: 'noPlace', label: t(NO_PLACE) }] : [])]} onChange={(value) => filter(() => setPayment(value))} /></div>}
         <span role="status" className="pfb-status">{ready ? t({ one: '{count} response', other: '{count} responses' }, { count: list.totalDocs }) : t('Loading…')}</span>

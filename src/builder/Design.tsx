@@ -153,11 +153,8 @@ export function DesignPanel({ page }: { page: string }) {
       {layout === 'background' && look.image && (
         <Row label={t('How much of the background color covers it')}>{(id) => <input id={id} type="range" min={0} max={90} step={2} value={look.shade ?? DEFAULT_SHADE} onChange={(event) => setLook({ shade: event.target.valueAsNumber })} />}</Row>
       )}
-      {ratio < 4.5 && (
-        <p className="pfb-contrast pfb-contrast--bad" role="status">
-          {`${t('Text can be hard to read here (contrast {contrast}, aim for 4.5).', { contrast: shown })} ${layout === 'background' ? t('Cover more of the picture, or change the text color.') : t('Change the text or background color.')}`}
-        </p>
-      )}
+      {/* Always there: screen readers only say what changes in it. */}
+      <div role="status" className="pfb-live">{ratio < 4.5 && <p className="pfb-contrast pfb-contrast--bad">{`${t('Text can be hard to read here (contrast {contrast}, aim for 4.5).', { contrast: shown })} ${layout === 'background' ? t('Cover more of the picture, or change the text color.') : t('Change the text or background color.')}`}</p>}</div>
       {look.image && layout !== 'plain' && <button type="button" className="pfb-link" onClick={toAll}>{t('Use this picture and layout on every page')}</button>}
       <hr />
       <h2>{t('Whole form')}</h2>

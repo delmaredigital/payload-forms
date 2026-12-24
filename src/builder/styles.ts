@@ -134,7 +134,7 @@ textarea.pfb-input{resize:vertical;field-sizing:content;max-height:320px}
 .pfb-colors{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px}
 .pfb-color input[type=color]{display:block;width:100%;height:42px;padding:3px;border:1px solid var(--line);border-radius:4px;background:var(--input);cursor:pointer}
 .pfb-contrast{display:flex;gap:8px;padding:10px 12px;border-radius:4px;background:var(--soft)}
-.pfb-contrast--bad{color:var(--err)}
+.pfb-contrast--bad{color:var(--err)}.pfb-live:empty{margin-block-start:-18px}
 .pfb-log{margin-bottom:8px;padding:10px 12px;border-radius:6px;background:var(--soft)}
 .pfb-log[data-rule=true]{background:var(--blue-soft)}
 .pfb-log__top{display:flex;justify-content:space-between;gap:10px;font-weight:500}

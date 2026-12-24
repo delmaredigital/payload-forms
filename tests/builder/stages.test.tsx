@@ -79,6 +79,32 @@ it('filters, and moves several at once', async () => {
   await waitFor(() => expect(changes).toEqual([['2', { stage: 'hired', status: 'done' }], ['1', { stage: 'hired', status: 'done' }]]))
 })
 
+it('shows everything at once, but doesn’t wait forever for the rest', async () => {
+  const answer = fetch
+  const show = () => render(<Inbox form={3} settings={{ slugs, users: 'users', actions: [], encrypted: false }} request={createRequest('/api')} adminPage={(path) => path} me={7} />)
+  let release = () => {}
+  const late = new Promise<void>((done) => { release = done })
+  vi.stubGlobal('fetch', vi.fn(async (address: string, options?: RequestInit) => { if (new URL(address, 'http://x').pathname === '/api/forms/3') await late; return answer(address, options) }))
+  show()
+  await new Promise((done) => setTimeout(done, 100))
+  // Not first with the words of forms without stages, which would change under the pointer.
+  expect(screen.queryByRole('table')).toBeNull()
+  release()
+  expect(await screen.findByRole('columnheader', { name: 'Stage' })).toBeTruthy()
+  cleanup()
+  vi.stubGlobal('fetch', vi.fn(async (address: string, options?: RequestInit) => (new URL(address, 'http://x').pathname === '/api/users' ? new Promise<Response>(() => {}) : answer(address, options))))
+  show()
+  expect(await screen.findByRole('table', {}, { timeout: 6000 })).toBeTruthy()
+})
+
+it('lets people who see only themselves find their own responses', async () => {
+  const answer = fetch
+  docs = docs.map((doc) => ({ ...doc, assignee: null }))
+  vi.stubGlobal('fetch', vi.fn(async (address: string, options?: RequestInit) => (new URL(address, 'http://x').pathname === '/api/users' ? Response.json({ docs: [{ id: 7, email: 'ana@example.com' }] }) : answer(address, options))))
+  render(<Inbox form={3} settings={{ slugs, users: 'users', actions: [], encrypted: false }} request={createRequest('/api')} adminPage={(path) => path} me={7} />)
+  expect(await screen.findByRole('combobox', { name: 'Assigned to' })).toBeTruthy()
+})
+
 it('stays simple without stages', async () => {
   stages = []
   render(<Inbox form={3} settings={{ slugs, actions: [], encrypted: false }} request={createRequest('/api')} adminPage={(path) => path} />)

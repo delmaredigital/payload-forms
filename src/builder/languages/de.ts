@@ -728,6 +728,7 @@ export const de: Dictionary = {
     'Their place is kept until then. If they pay later and it’s full, the response says “Paid, but no place”.': 'Der Platz bleibt bis dahin reserviert. Wird später bezahlt und ist alles belegt, steht bei der Einsendung „Bezahlt, aber ohne Platz“.',
     'Payment (test)': 'Zahlung (Test)',
     'A waiting list is under Settings.': 'Eine Warteliste gibt es unter „Einstellungen“.',
+    'Say how many places each one has.': 'Geben Sie an, wie viele Plätze jede Option hat.',
     'They can start again afterwards. A response nobody paid for stays under Responses as “Not paid”.': 'Danach kann neu begonnen werden. Eine Einsendung ohne Zahlung bleibt unter „Einsendungen“ als „Nicht bezahlt“ stehen.',
     'Nobody on the waiting list pays before you give them a place. Add an email to the visitor below, sent as soon as they send the form, and insert “{name}”, so that they can pay then.': 'Wer auf der Warteliste steht, bezahlt erst, wenn Sie einen Platz vergeben. Fügen Sie unten eine E-Mail an den Besucher hinzu, die sofort nach dem Senden verschickt wird, und fügen Sie „{name}“ ein, damit dann bezahlt werden kann.',
     'Amount to pay': 'Zu zahlender Betrag',

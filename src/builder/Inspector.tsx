@@ -90,7 +90,7 @@ function Choices({ question }: { question: Question }) {
       </div>
       <button type="button" className="pfb-link" onClick={() => insert(choices.length)}>{t('Add a choice')}</button>
       {!question.restricted && <Check
-        label={t('Choices can be full')} checked={limited} hint={limited ? t('A waiting list is under Settings.') : undefined}
+        label={t('Choices can be full')} checked={limited} hint={!limited ? undefined : choices.some(({ places }) => places) ? t('A waiting list is under Settings.') : t('Say how many places each one has.')}
         onChange={(on) => { setWantsPlaces(on); if (!on) set(choices.map((choice) => ops.patch(choice, { places: undefined }))) }}
       />}
     </div>
