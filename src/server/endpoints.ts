@@ -607,6 +607,8 @@ const PLACE: Record<string, string> = { confirmed: 'Has a place', waiting: 'Wait
 const bookingFilter = (booking: unknown): Where[] =>
   booking === 'waiting' || booking === 'canceled' ? [{ booking: { equals: booking } }] : booking === 'confirmed' ? [{ or: [{ booking: { exists: false } }, { booking: { equals: 'confirmed' } }] }] : []
 const paymentFilter = (payment: unknown): Where[] =>
+  // Money that someone has to decide about.
+  payment === 'attention' ? [{ or: [{ payment: { equals: 'disputed' } }, { and: [{ payment: { in: ['paid', 'partlyRefunded'] } }, { or: [{ paymentProblem: { exists: true } }, { booking: { equals: 'canceled' } }] }] }] }] :
   payment === 'noPlace' ? [{ payment: { in: ['paid', 'partlyRefunded', 'disputed'] } }, { booking: { equals: 'canceled' } }] : (PAYMENT_STATES as readonly unknown[]).includes(payment) ? [{ payment: { equals: payment } }] : []
 const payCells = ({ payment, paymentAmount, paymentRefunded, paymentCurrency, paymentTest, paidAt, paymentReference }: { payment?: string; paymentAmount?: number; paymentCurrency?: string; paymentRefunded?: number; paymentTest?: boolean; paidAt?: string; paymentReference?: string }) =>
   payment ? [`${PAYMENT_LABELS[payment as keyof typeof PAYMENT_LABELS] ?? payment}${paymentTest ? ' (test)' : ''}`, String(paymentAmount ?? ''), String(paymentRefunded ?? ''), paymentCurrency ?? '', paidAt ?? '', paymentReference ?? ''] : ['', '', '', '', '', '']

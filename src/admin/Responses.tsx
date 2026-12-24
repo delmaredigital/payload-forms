@@ -4,7 +4,7 @@ import { SetStepNav, useAuth, useConfig, useDocumentInfo, useField, useFormField
 import type { ClientCollectionConfig } from 'payload'
 import { formatAdminURL } from 'payload/shared'
 import { useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react'
-import { NO_PLACE, PaymentCell, PaymentDetails, PAYMENTS, paymentWhere, type Paying } from './Money.js'
+import { ATTENTION, NO_PLACE, PaymentCell, PaymentDetails, PAYMENTS, paymentWhere, type Paying } from './Money.js'
 import { createRequest, type Request } from './request.js'
 import { useTitle } from './useTitle.js'
 import { AdminLanguage } from './AdminLanguage.js'
@@ -242,7 +242,7 @@ export function Inbox({ form, settings: { slugs, actions, encrypted, users, paym
           : <Segments label={t('Status')} value={status} options={[{ value: '', label: t('All') }, { value: 'new', label: t('New') }, { value: 'done', label: t('Done') }]} onChange={(value) => filter(() => setStatus(value))} />}
         {canAssign && <div className="pfb-inbox__place"><Select aria-label={t('Assigned to')} value={assignee} options={[{ value: '', label: t('Assigned to anyone') }, { value: 'none', label: t('Assigned to nobody') }, ...team]} onChange={(value) => filter(() => setAssignee(value))} /></div>}
         {limited && <div className="pfb-inbox__place"><Select aria-label={t('Place')} value={booking} options={[{ value: '', label: t('With or without a place') }, ...Object.entries(BOOKINGS).map(([value, label]) => ({ value, label: t(label) }))]} onChange={(value) => filter(() => setBooking(value))} /></div>}
-        {paid && <div className="pfb-inbox__place"><Select aria-label={t('Payment')} value={payment} options={[{ value: '', label: t('Paid or not') }, ...Object.entries(PAYMENTS).map(([value, label]) => ({ value, label: t(label) })), ...(limited ? [{ value: 'noPlace', label: t(NO_PLACE) }] : [])]} onChange={(value) => filter(() => setPayment(value))} /></div>}
+        {paid && <div className="pfb-inbox__place"><Select aria-label={t('Payment')} value={payment} options={[{ value: '', label: t('Paid or not') }, { value: 'attention', label: t(ATTENTION) }, ...Object.entries(PAYMENTS).map(([value, label]) => ({ value, label: t(label) })), ...(limited ? [{ value: 'noPlace', label: t(NO_PLACE) }] : [])]} onChange={(value) => filter(() => setPayment(value))} /></div>}
         {!encrypted && <input className="pfb-input" type="search" aria-label={t('Search responses')} placeholder={t('Search responses')} value={search} onChange={(event) => filter(() => setSearch(event.target.value))} />}
         <span role="status" className="pfb-status">{list ? t({ one: '{count} response', other: '{count} responses' }, { count: list.totalDocs }) : t('Loading…')}</span>
         <a className="pfb-button" href={request.url(`/${slugs.forms}/${form}/export${status || booking || assignee || payment ? `?${new URLSearchParams({ ...(status && (status.startsWith('stage:') ? { stage: status.slice(6) } : { status })), ...(assignee && { assignee }), ...(booking && { booking }), ...(payment && { payment }) })}` : ''}`)} download>{status === 'new' ? t('Download new as CSV') : status === 'done' ? t('Download done as CSV') : t('Download as CSV')}</a>

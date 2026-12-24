@@ -6,7 +6,7 @@ import { deleteOldCounts } from './counts.js'
 import { exactly } from './exactly.js'
 import { applyExtensions } from './extensions.js'
 import { deleteAbandonedFiles } from './files.js'
-import { deleteExpired, deliver, deliverDue } from './followUps.js'
+import { deleteExpired, deliver, deliverDue, noteEmails } from './followUps.js'
 import { labelsOf } from './labels.js'
 import { findFor, forVisitors } from './live.js'
 import { release } from './locks.js'
@@ -54,6 +54,8 @@ export const formsPlugin = (given: FormsPluginOptions = {}): Plugin => (config) 
   return {
     ...config, ...(context.labels.i18n && { i18n: context.labels.i18n }),
     onInit: async (payload) => {
+      // First, because the site may replace it.
+      noteEmails(payload)
       await config.onInit?.(payload)
       warnAboutTwins(context, payload)
       if (savesTogether(options)) await needTransactions(payload)

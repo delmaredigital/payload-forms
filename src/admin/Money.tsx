@@ -17,6 +17,8 @@ export const PAYMENTS: Record<PaymentState, string> = {
   unpaid: mark('Not paid'), processing: mark('On its way'), paid: mark('Paid'), failed: mark('Payment failed'), partlyRefunded: mark('Partly refunded'), refunded: mark('Refunded'), disputed: mark('Disputed'), disputeLost: mark('Dispute lost'),
 }
 export const NO_PLACE = mark('Paid, but no place')
+/** Everything in red, in one go. */
+export const ATTENTION = mark('Needs attention')
 /** Someone has to do something about these: give them a place, or the money back. */
 const lacksPlace = ({ payment, booking }: WithPlace) => isPaid(payment) && booking === 'canceled'
 const TROUBLE = { twice: mark('Paid twice'), deleted: mark('Paid, but deleted'), refund: mark('Refund failed') }
@@ -49,7 +51,13 @@ export function PaymentCell({ response }: { response: WithPlace }) {
 
 /** Where a filter looks. */
 export function paymentWhere(where: URLSearchParams, payment: string): void {
-  if (payment === 'noPlace') {
+  if (payment === 'attention') {
+    // The same as on the server, for the CSV file.
+    where.set('where[and][5][or][0][payment][equals]', 'disputed')
+    where.set('where[and][5][or][1][and][0][payment][in]', 'paid,partlyRefunded')
+    where.set('where[and][5][or][1][and][1][or][0][paymentProblem][exists]', 'true')
+    where.set('where[and][5][or][1][and][1][or][1][booking][equals]', 'canceled')
+  } else if (payment === 'noPlace') {
     where.set('where[and][5][payment][in]', 'paid,partlyRefunded,disputed')
     where.set('where[and][6][booking][equals]', 'canceled')
   } else if (payment) where.set('where[and][5][payment][equals]', payment)

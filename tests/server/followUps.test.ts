@@ -45,6 +45,19 @@ const send = async (followUps: FollowUp[], answers: Record<string, unknown> = { 
 const later = (minutes: number) => vi.useFakeTimers({ toFake: ['Date'], now: Date.now() + minutes * 60_000 })
 
 describe('emails', () => {
+  it('doesn’t say that an email went out on a site without an email adapter', async () => {
+    const other = await createSite({ submissions: { rateLimit: false } })
+    const { id } = await other.createForm({ followUps: [email()] })
+    await other.submit(id, { answers: { email: 'ada@example.com', diet: 'none' } })
+    const [found] = (await other.payload.find({ collection: 'form-deliveries', where: { form: { equals: id } }, overrideAccess: true } as never)).docs as any[]
+    expect(found).toMatchObject({ status: 'waiting', attempts: 1, error: expect.stringContaining('Add an email adapter') })
+    // It goes out once there is one.
+    other.payload.sendEmail = mail
+    later(30)
+    expect(await runFormTasks(other.payload)).toMatchObject({ sent: 1 })
+    expect(mail).toHaveBeenCalledOnce()
+  })
+
   it('sends the team every answer, as plain text whatever the visitor typed', async () => {
     const id = await send([email({ replyTo: 'email' })], { email: 'ada@example.com', diet: 'other', detail: '<img src=x> [a](https://evil.example) **b** {{email}}' })
     expect(mail).toHaveBeenCalledOnce()

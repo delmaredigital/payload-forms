@@ -72,6 +72,12 @@ export async function writeFollowUps({ slugs }: FormsContext, payload: Payload, 
   return planned.map(({ id }) => id)
 }
 
+/** Without an email adapter, Payload only logs that there was an email, and nobody gets it. Unless the site puts its own `sendEmail` there. */
+const logsOnly = new WeakMap<Payload, Payload['sendEmail']>()
+export function noteEmails(payload: Payload): void {
+  if (payload.email?.name === 'console') logsOnly.set(payload, payload.sendEmail)
+}
+
 /** Does what a delivery says, and writes down how it went. Never throws. */
 export async function deliver(context: FormsContext, payload: Payload, id: Id, { again = false }: { /** Someone asked for it, also after it had failed for good. */ again?: boolean } = {}): Promise<DeliveryDoc['status'] | undefined> {
   const { slugs } = context
@@ -180,6 +186,7 @@ async function run(context: FormsContext, payload: Payload, { id, form: formId, 
     const content = writeEmail(followUp, hideAnswers(version.definition, questions, restricted, locale), { locale: emailLocale, toVisitor, payment: paymentInWords(context, payload, response, emailLocale) })
     const { from: sender } = options.followUps ?? {}
     const from = typeof sender === 'function' ? await sender({ payload, form: info }) : sender
+    if (logsOnly.get(payload) === payload.sendEmail) throw new PlainError('This site can’t send emails yet. Add an email adapter to the Payload config.')
     await payload.sendEmail({ to, ...content, ...(typeof replyTo === 'string' && { replyTo }), ...(from && { from }) })
     return
   }

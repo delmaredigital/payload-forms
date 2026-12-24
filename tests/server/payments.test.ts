@@ -1,3 +1,4 @@
+import { paymentWhere } from '../../src/admin/Money.js'
 import { Stripe } from 'stripe'
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 import { getLiveForm, runFormTasks, type FollowUp, type FormDefinition, type FormsPluginOptions, type Payment } from '../../src/index.js'
@@ -1391,6 +1392,29 @@ describe('the team', () => {
     expect(second).toMatch(/Partly refunded \(test\),25,5,EUR,[^,]+,pi_/)
     expect((await site.text(`/forms/${id}/export?payment=unpaid`, site.tokens.editor)).body.trim().split('\r\n')).toHaveLength(2)
     expect((await site.text(`/forms/${id}/export?payment=noPlace`, site.tokens.editor)).body.trim().split('\r\n')).toHaveLength(1)
+  })
+
+  it('finds what someone has to look into, in the inbox and in the CSV file', async () => {
+    const { id } = await site.createForm({ definition: course({ amount: 25 }) })
+    online()
+    const paid = async () => {
+      const session = sessionIn((await send(id)).body.payment.url)
+      await stripe.pay(session)
+      return { session, response: (await site.payload.find({ collection: 'form-responses', where: { form: { equals: id } }, sort: '-createdAt', limit: 1 })).docs[0]!.id }
+    }
+    await send(id)
+    await paid()
+    const failed = await paid()
+    const disputed = await paid()
+    const refunded = await paid()
+    await stripe.refundFails(await stripe.refund(failed.session))
+    await stripe.dispute(disputed.session)
+    await stripe.refund(refunded.session)
+    const where = new URLSearchParams({ depth: '0', 'where[and][0][form][equals]': String(id) })
+    paymentWhere(where, 'attention')
+    const { body } = await site.request('GET', `/form-responses?${where}`, undefined, editor())
+    expect(body.docs.map((doc: { id: unknown }) => String(doc.id)).sort()).toEqual([failed.response, disputed.response].map(String).sort())
+    expect((await site.text(`/forms/${id}/export?payment=attention`, site.tokens.editor)).body.trim().split('\r\n')).toHaveLength(3)
   })
 
   it.skipIf(!canHaveTransactions)('gets the payment in its actions', async () => {

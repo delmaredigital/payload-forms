@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { Render, type Config } from '@puckeditor/core'
-import { cleanup, render, screen } from '@testing-library/react'
+import { cleanup, render, screen, waitFor } from '@testing-library/react'
 import { readFile } from 'node:fs/promises'
 import { renderToString } from 'react-dom/server'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -43,11 +43,24 @@ describe('the Puck block', () => {
     expect(await source('puck/index.tsx')).not.toContain('use client')
     expect(await source('react/FormLoader.tsx')).toMatch(/^'use client'/)
   })
-  it('keeps only which form it is', async () => {
+  it('keeps only which form it is, because everyone can read a page', async () => {
     const { form } = createFormBlock().fields
     vi.mocked(fetch).mockResolvedValue(Response.json({ docs: [{ id: 7, title: 'Sign up', definition, followUps: ['secret'] }] }))
     const [doc] = await form.fetchList({ query: 'sign' })
-    expect(form.mapProp(doc!)).toEqual({ id: 7, title: 'Sign up' })
+    expect(form.mapProp(doc!)).toEqual({ id: 7 })
     expect(new URL(vi.mocked(fetch).mock.lastCall![0] as string, 'http://x').searchParams.get('where[and][1][title][like]')).toBe('sign')
+  })
+  it('looks up the name for the editor', async () => {
+    const { form } = createFormBlock().fields
+    vi.mocked(fetch).mockResolvedValue(Response.json({ id: 7, title: 'Sign up' }))
+    render(<>{form.getItemSummary({ id: 7 })}</>)
+    expect(await screen.findByText('Sign up')).toBeTruthy()
+    expect(vi.mocked(fetch).mock.lastCall![0]).toBe('/api/forms/7?depth=0')
+    cleanup()
+    // Someone who may edit pages, but not see forms.
+    vi.mocked(fetch).mockResolvedValue(Response.json({ errors: [] }, { status: 403 }))
+    render(<>{form.getItemSummary({ id: 8 })}</>)
+    await waitFor(() => expect(vi.mocked(fetch).mock.lastCall![0]).toBe('/api/forms/8?depth=0'))
+    expect(screen.getByText('Form')).toBeTruthy()
   })
 })

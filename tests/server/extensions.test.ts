@@ -68,6 +68,7 @@ describe('setting up extensions', () => {
     const got = vi.fn()
     const pick: QuestionType<string> = { name: 'pick', kind: 'choice', settings: { choices: () => undefined }, parse: (value) => ({ value: value as string }), format: (value) => `Room ${value}` }
     const site = await createSite({ extensions: [{ name: 'rooms', questionTypes: [pick] }], followUps: { actions: [{ name: 'note', label: 'Note', inputs: [{ name: 'room', label: 'Room' }], run: async ({ inputs }) => { got(inputs); if (got.mock.calls.length === 1) throw new Error('Down') } }] } })
+    site.payload.sendEmail = vi.fn() as never
     const { id } = await site.createForm({
       definition: { pages: [{ id: 'p', questions: [{ id: 'room', type: 'rooms/pick', label: 'Room', settings: { choices: [{ id: 'internal-1', label: 'One' }] } }] }] },
       followUps: [{ id: 'f', type: 'action', action: 'note', inputs: { room: 'room' } }],

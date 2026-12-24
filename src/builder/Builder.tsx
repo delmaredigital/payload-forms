@@ -296,8 +296,10 @@ export function Builder(props: BuilderProps) {
             {autosave.state === 'failed' && <> {t.message(failure.current)} <button type="button" className="pfb-link" onClick={() => void flush()}>{t('Try again')}</button></>}
           </span>
           {locales && locales.length > 1 && <div style={{ width: 130 }}><Select aria-label={t('Language you’re editing')} value={locale ?? ''} options={locales.map(({ code, label }) => ({ value: code, label }))} onChange={setLocale} /></div>}
-          <IconButton className="pfb-iconbutton--line" icon="undo" label={t('Undo')} disabled={!canUndo} onClick={undo} />
-          <IconButton className="pfb-iconbutton--line" icon="redo" label={t('Redo')} disabled={!canRedo} onClick={redo} />
+          <div className="pfb-bar__pair">
+            <IconButton className="pfb-iconbutton--line" icon="undo" label={t('Undo')} disabled={!canUndo} onClick={undo} />
+            <IconButton className="pfb-iconbutton--line" icon="redo" label={t('Redo')} disabled={!canRedo} onClick={redo} />
+          </div>
           <Segments label={t('Mode')} value={mode} options={MODES.map(({ value, label }) => ({ value, label: t(label) }))} onChange={(value) => start(value as Mode)} />
           <IconButton className="pfb-iconbutton--line" icon={full ? 'shrink' : 'expand'} label={full ? t('Leave full screen') : t('Full screen')} onClick={() => setFull(!full)} />
           <Menu

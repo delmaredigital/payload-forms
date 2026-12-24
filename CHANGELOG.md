@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.1.2] - 2026-12-24
+
+### Added
+
+- The inbox and the CSV export can filter payments by “Needs attention”: disputes, failed refunds, payments without a place, and those that came in twice or after the response was deleted.
+
+### Fixed
+
+- The Puck block keeps only which form it is. Before, the page also kept the form's name, which is only meant for your team, and everyone who can read the page through Payload's API could see it. To remove it from a page, choose the form again and publish the page.
+- On a site without an email adapter, a follow-up no longer says that its email was sent. It says what is missing, and is tried again.
+- On phones, undo and redo stay next to each other in the builder.
+
 ## [0.1.1] - 2026-12-23
 
 ### Fixed

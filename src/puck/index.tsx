@@ -1,5 +1,6 @@
 import type { CSSProperties } from 'react'
 import { FormLoader, type FormLoaderProps } from '../react/FormLoader.js'
+import { FormName } from './FormName.js'
 
 export { FormsProvider } from '../react/FormLoader.js'
 
@@ -7,6 +8,7 @@ export interface FormBlockOptions extends Omit<FormLoaderProps, 'id' | 'fullPage
   /** The name of the block in the editor. */
   label?: string
 }
+/** Pages saved before 0.1.2 have the title too. */
 type Picked = { id: string | number; title?: string } | null | undefined
 export interface FormBlockProps { form?: Picked }
 
@@ -41,9 +43,9 @@ export function createFormBlock({ label = 'Form', ...options }: FormBlockOptions
           return ((await response.json()) as { docs: { id: string | number; title?: string }[] }).docs
         },
         mapRow: ({ title }: { title?: string }) => ({ Form: title || 'Untitled form' }),
-        // Only which form it is: a copy of the form would go stale.
-        mapProp: ({ id, title }: { id: string | number; title?: string }) => ({ id, title }),
-        getItemSummary: (item: Picked) => item?.title || 'Form',
+        // Only which form it is. Everyone can read what a published page keeps, and the name of a form is only for the team.
+        mapProp: ({ id }: { id: string | number }) => ({ id }),
+        getItemSummary: (item: Picked) => (item?.id === undefined ? 'Form' : <FormName key={item.id} id={item.id} url={`${serverURL}${path}`} />),
       },
     },
     render: ({ form, puck }: FormBlockProps & { puck?: { isEditing?: boolean } }) => {
