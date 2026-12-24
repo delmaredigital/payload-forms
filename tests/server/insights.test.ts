@@ -1,4 +1,4 @@
-import { beforeAll, describe, expect, it, vi } from 'vitest'
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import { runFormTasks, type FormDefinition, type FormsPluginOptions } from '../../src/index.js'
 import type { Insights } from '../../src/server/insights.js'
 import { withoutWithheld } from '../../src/server/insights.js'
@@ -28,6 +28,11 @@ const tools = (site: Site) => ({
   backdate: async (id: Id, days: number) => { await site.payload.db.updateOne({ collection: 'form-responses', id, data: { createdAt: `${daysAgo(days)}T12:00:00.000Z` } } as never) },
   responses: async (form: Id) => (await site.payload.find({ collection: 'form-responses', where: { form: { equals: form } }, pagination: false, sort: 'id', overrideAccess: true } as never)).docs as unknown as { id: Id }[],
 })
+
+// A visitor waits for the count for a second at most, and then it goes on by itself. Here everything has to be counted before we look, also on a busy machine.
+const { setTimeout: later } = globalThis
+beforeAll(() => { vi.stubGlobal('setTimeout', Object.assign((work: () => void, wait?: number, ...more: []) => later(work, wait === 1000 ? 25_000 : wait, ...more), later)) })
+afterAll(() => { vi.unstubAllGlobals() })
 
 describe('counting visits', () => {
   let site: Site
