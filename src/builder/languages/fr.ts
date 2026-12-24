@@ -518,6 +518,7 @@ export const fr: Dictionary = {
     // The parts of the admin panel around it
     Forms: 'Formulaires',
     Form: 'Formulaire',
+    'Until it’s published, visitors can’t fill it in.': 'Tant qu’il n’est pas publié, les visiteurs ne peuvent pas le remplir.',
     'New form': 'Nouveau formulaire',
     'Untitled form': 'Formulaire sans titre',
     'The form couldn’t be created. Try again.': 'Le formulaire n’a pas pu être créé. Réessayez.',

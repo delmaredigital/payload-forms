@@ -6,7 +6,7 @@ import { FormBuilder } from '../../src/admin/index.js'
 import type { ExtensionCheck, ServerExtension } from '../../src/index.js'
 import { createAdminExtension, TextRow, type FormPanelProps } from '../../src/extend/index.js'
 import type { Theme } from '../../src/templates/index.js'
-import { PayloadForm, FormLoader, type FieldProps, type FormToShow } from '../../src/react/index.js'
+import { PayloadForm, FormBlock, FormLoader, type FieldProps, type FormToShow } from '../../src/react/index.js'
 import { createFormBlock, FormsProvider } from '../../src/puck/index.js'
 import type { CollectionConfig, Payload } from 'payload'
 declare const payload: Payload, form: FormToShow
@@ -108,3 +108,5 @@ export async function titleOf(id: string) {
   const definition = (await getLiveForm(payload, id))?.definition
   return resolveText(definition?.welcome?.title) || resolveText(definition?.pages[0]?.title)
 }
+declare const block: { blockType: 'form'; form?: (number | null) | { id: number; title: string } }
+export const shown = <FormBlock form={block.form} locale="de" />

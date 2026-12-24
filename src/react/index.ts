@@ -1,5 +1,5 @@
 export { PayloadForm, type FormToShow, type PayloadFormProps, type FormStyle, type SendBody, type SendResult } from './PayloadForm.js'
-export { FormLoader, FormsProvider, type FormLoaderProps, type FormsProviderProps } from './FormLoader.js'
+export { FormBlock, FormLoader, FormsProvider, type FormLoaderProps, type FormsProviderProps } from './FormLoader.js'
 export type { VisitorExtension } from './extensions.js'
 export type { FieldProps, FormContext } from './fields.js'
 export { defaultTexts } from './allTexts.js'

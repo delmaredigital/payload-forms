@@ -31,6 +31,16 @@ export interface FormLoaderProps extends Omit<PayloadFormProps, 'form'> {
   unavailable?: ReactNode
 }
 
+export interface FormBlockProps extends Omit<FormLoaderProps, 'id'> {
+  /** What Payload stored in the block. It is always an id, although Payload's generated types also allow the form itself. */
+  form?: string | number | { id: string | number } | null
+}
+/** Shows the block that `formBlock()` adds to Payload's `blocks` field and rich text. */
+export function FormBlock({ form, ...props }: FormBlockProps) {
+  const id = typeof form === 'object' ? form?.id : form
+  return id === undefined ? null : <FormLoader {...props} id={id} />
+}
+
 /** A published form by its id. It comes from a `FormsProvider`, or else from the API. */
 export function FormLoader({ id, loading, unavailable, ...props }: FormLoaderProps) {
   const prepared = useContext(Loaded)[String(id)]

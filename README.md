@@ -105,9 +105,10 @@ import { PayloadForm } from '@delmaredigital/payload-forms/react'
 
 type Props = { params: Promise<{ id: string }>; searchParams: Promise<Record<string, string | string[]>> }
 
-// One read for the page and its title.
-const load = cache(async ({ params, searchParams }: Props) =>
-  getLiveForm(await getPayload({ config }), (await params).id, { searchParams }))
+// One read for the page and its title. `cache` only recognizes texts and numbers.
+const read = cache(async (id: string, query: string) =>
+  getLiveForm(await getPayload({ config }), id, { searchParams: JSON.parse(query) }))
+const load = async ({ params, searchParams }: Props) => read((await params).id, JSON.stringify(await searchParams))
 
 export async function generateMetadata(props: Props) {
   const definition = (await load(props))?.definition

@@ -1,5 +1,6 @@
+import { createRequire } from 'node:module'
 import { beforeAll, describe, expect, it } from 'vitest'
-import { formBlock, getFormsInPage } from '../../src/index.js'
+import { deleteForms, formBlock, getFormsInPage } from '../../src/index.js'
 import { createSite, type Site } from './fixture.js'
 
 let site: Site
@@ -34,6 +35,28 @@ describe('the block for Payload’s own pages', () => {
     expect((await save([{ blockType: 'form', form: { no: 'id' } }])).status).toBe(400)
     await site.payload.update({ collection: 'forms', id: form, data: { _status: 'draft' }, overrideAccess: true } as never)
     expect((await save([{ blockType: 'form', form }], body.doc.id)).status).toBe(200)
+  })
+
+  it('doesn’t stop anyone from deleting a form that pages use', async () => {
+    const [{ id: one }, { id: two }] = [await site.createForm(), await site.createForm()]
+    expect((await site.submit(one, { answers: { email: 'ada@example.com', diet: 'none' } })).status).toBe(200)
+    const { body } = await save([{ blockType: 'form', form: one }, { blockType: 'form', form: two }])
+    await deleteForms(site.payload, { where: { id: { equals: one } } })
+    expect((await site.request('DELETE', `/forms/${two}`, undefined, { as: site.tokens.editor })).status).toBe(200)
+    const page = await site.request('GET', `/pages/${body.doc.id}`)
+    expect(page.status).toBe(200)
+    expect(Object.keys(await getFormsInPage(site.payload, page.body))).toEqual([])
+  })
+
+  it('leaves the names of the collections alone in GraphQL', async () => {
+    // It comes with @payloadcms/next.
+    const near = createRequire(createRequire(process.env.PAYLOAD_MAJOR === '4' ? new URL('../../compat/payload-4/package.json', import.meta.url) : import.meta.url).resolve('@payloadcms/next/routes'))
+    const { configToSchema } = await import(near.resolve('@payloadcms/graphql'))
+    // Throws when two types have the same name.
+    const { schema } = configToSchema(site.config)
+    expect(Object.keys(schema.getType('Form').getFields())).toContain('definition')
+    expect(Object.keys(schema.getType('EmbeddedForm').getFields())).toContain('form')
+    expect(schema.getType('EmbeddedSignUp')).toBeTruthy()
   })
 
   it('finds the forms of a page, also inside other blocks and in rich text', async () => {

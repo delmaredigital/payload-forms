@@ -3,7 +3,7 @@ import Link from 'next/link'
 import { notFound } from 'next/navigation'
 import { getPayload } from 'payload'
 import { getFormsInPage } from '@delmaredigital/payload-forms'
-import { FormLoader, FormsProvider } from '@delmaredigital/payload-forms/react'
+import { FormBlock, FormsProvider } from '@delmaredigital/payload-forms/react'
 
 type Block = { id: string; blockType: 'form'; form?: number | null } | { id: string; blockType: 'text'; text: string }
 
@@ -16,7 +16,7 @@ export default async function Page({ params }: { params: Promise<{ id: string }>
     <FormsProvider forms={await getFormsInPage(payload, page.layout)}>
       <main style={{ maxWidth: 720, margin: '0 auto', padding: 24 }}>
         <Link href="/puck">Another page</Link>
-        {page.layout?.map((block) => block.blockType === 'text' ? <p key={block.id}>{block.text}</p> : block.form && <FormLoader key={block.id} id={block.form} />)}
+        {page.layout?.map((block) => block.blockType === 'text' ? <p key={block.id}>{block.text}</p> : <FormBlock key={block.id} form={block.form} />)}
       </main>
     </FormsProvider>
   )

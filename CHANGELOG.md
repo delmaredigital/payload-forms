@@ -4,7 +4,7 @@
 
 ### Added
 
-- `formBlock()` puts a form between the other blocks of a page, in Payload's `blocks` field and in rich text. `getFormsInPage` finds those forms too ([#2](https://github.com/delmaredigital/payload-forms/issues/2)).
+- `formBlock()` puts a form between the other blocks of a page, in Payload's `blocks` field and in rich text, and the `FormBlock` component shows it. `getFormsInPage` finds those forms too ([#2](https://github.com/delmaredigital/payload-forms/issues/2)).
 
 ### Fixed
 
