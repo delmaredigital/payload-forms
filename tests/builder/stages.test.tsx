@@ -45,14 +45,14 @@ const open = async () => {
   await screen.findByRole('combobox', { name: 'Assigned to' })
   return container
 }
-const cells = () => screen.getAllByRole('row').slice(1).map((row) => within(row).getAllByRole('cell').slice(2, 4).map((cell) => cell.textContent))
+const cells = () => screen.getAllByRole('row').slice(1).map((row) => within(row).getAllByRole('cell').slice(3, 5).map((cell) => cell.textContent))
 const options = (name: string, within_: HTMLElement = document.body) => within(within(within_).getByRole('combobox', { name })).getAllByRole('option').map((option) => option.textContent)
 
 it('shows and changes the stage and who does it', async () => {
   const container = await open()
   // A stage that is gone, and someone who is gone.
   expect(cells()).toEqual([['New', ''], ['In progress', 'Someone else']])
-  await user.click(screen.getAllByRole('button', { name: /2026/ })[0]!)
+  await user.click(screen.getAllByRole('button', { name: /^Dec|^[A-Z][a-z]{2} \d/ })[0]!)
   const panel = screen.getByRole('complementary', { name: 'Response' })
   expect(within(panel).queryByRole('checkbox', { name: 'Done' })).toBeNull()
   // "Done" would say nothing next to "Hired".

@@ -56,8 +56,8 @@ const cells = () => screen.getAllByRole('row').slice(1).map((row) => within(row)
 describe('the inbox', () => {
   it('lists answers with the wording each visitor saw', async () => {
     await open()
-    expect(screen.getAllByRole('columnheader').slice(3).map((cell) => cell.textContent)).toEqual(['Name', 'Meal', 'Old one (removed)'])
-    expect(cells()).toEqual([['New', 'Ada', 'Stew', ''], ['Done', 'Grace', 'Soup', 'x']])
+    expect(screen.getAllByRole('columnheader').slice(2).map((cell) => cell.textContent)).toEqual(['Name', 'Meal', 'Status', 'Old one (removed)'])
+    expect(cells()).toEqual([['Ada', 'Stew', 'New', ''], ['Grace', 'Soup', 'Done', 'x']])
     expect(screen.getByRole('link', { name: 'Download as CSV' }).getAttribute('href')).toBe('/api/forms/3/export')
   })
 
@@ -93,7 +93,7 @@ describe('the inbox', () => {
     await user.click(screen.getByRole('checkbox', { name: 'Select all on this page' }))
     await user.click(screen.getByRole('button', { name: 'Mark as new' }))
     expect(await screen.findByText('Not allowed.')).toBeTruthy()
-    expect(cells().map(([status]) => status)).toEqual(['Done', 'Done'])
+    expect(cells().map(([, , status]) => status)).toEqual(['Done', 'Done'])
   })
 
   it('shows what was saved when only some of it was', async () => {
@@ -103,7 +103,7 @@ describe('the inbox', () => {
     await user.click(screen.getByRole('checkbox', { name: 'Select all on this page' }))
     await user.click(screen.getByRole('button', { name: 'Mark as done' }))
     expect(await screen.findByText('Not allowed.')).toBeTruthy()
-    expect(cells().map(([status]) => status)).toEqual(['Done', 'New'])
+    expect(cells().map(([, , status]) => status)).toEqual(['Done', 'New'])
   })
 
   it('asks before it deletes', async () => {

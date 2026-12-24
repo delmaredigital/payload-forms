@@ -133,7 +133,7 @@ describe('a payment in the builder', () => {
     const { saved } = open({ definition: { ...definition, places: { max: 8 }, payment: { currency: 'EUR', amount: 10, description: 'Course' } } })
     await user.click(button('Settings'))
     expect((screen.getByRole('combobox', { name: 'Time to pay' }) as HTMLSelectElement).selectedOptions[0]!.textContent).toBe('30 minutes')
-    expect(screen.getByText(/“Paid, but no place”, and you give them a place or refund them in Stripe/)).toBeTruthy()
+    expect(screen.getByText(/it’s full, the response says “Paid, but no place”/)).toBeTruthy()
     await choose('Time to pay', '3 hours')
     await saved(({ definition }) => expect(definition.payment!.holdMinutes).toBe(180))
   })

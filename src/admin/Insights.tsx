@@ -10,7 +10,7 @@ import { plain, sayAnswer } from '../builder/meta.js'
 import * as ops from '../builder/ops.js'
 import { builderStyles } from '../builder/styles.js'
 import { mark, useT, type Translate } from '../builder/translate.js'
-import { Segments } from '../builder/ui.js'
+import { Segments, Waiting } from '../builder/ui.js'
 import { type Choice, type FormDefinition, type Question, type QuestionTypes } from '../core/index.js'
 import type { Insights } from '../server/insights.js'
 import type { BuilderSettings } from '../server/options.js'
@@ -90,6 +90,7 @@ export function InsightsView({ form, slugs, request }: { form: Id; slugs: Builde
         <span role="status" className="pfb-status">{loading ? t('Loading…') : insights && !problem ? t('Since {date}', { date: wording(t).date(insights.from) }) : ''}</span>
       </div>
       {problem && <p role="alert" className="pfb-note pfb-note--bad"><span>{problem}</span><button type="button" className="pfb-link" onClick={() => setTurn(turn + 1)}>{t('Try again')}</button></p>}
+      {!(insights && versions) && !problem && <div className="pfb-insights">{[0, 1].map((card) => <div key={card} className="pfb-insight"><Waiting rows={3} /></div>)}</div>}
       {insights && versions && !problem && (!newest || nothing ? (
         <div className="pfb-inbox__body"><div className="pfb-empty">
           {!newest ? <><h2>{t('This form isn’t published yet')}</h2><p>{t('Publish it and share it. Then you see here how many people open and send it.')}</p></>
@@ -184,14 +185,23 @@ function Answers({ answers: { total, read, unreadable, questions }, withheld, ve
   const all = useMemo(() => questionsOf(versions, types), [versions, types])
   const found = new Map(questions.map((question) => [question.id, question]))
   if (!total) return <div className="pfb-insights__wide pfb-empty"><h2>{t('No answers in this time')}</h2><p>{t('They show up here as soon as someone sends the form.')}</p></div>
+  /** Nothing to add up, only how many answered. What people wrote is under Responses. */
+  const written = all.flatMap(({ question, removed }) => {
+    const summary = found.get(question.id)
+    if (!summary?.asked || (removed && !summary.answered) || summary.picks || summary.numbers || summary.dates || withheld.questions.includes(question.id)) return []
+    const label = labelOf(question, t)
+    return [{ key: question.id, label: removed ? t('{name} (removed)', { name: label }) : label, count: summary.answered, of: summary.asked, text: <Part count={summary.answered} of={summary.asked} /> }]
+  })
   return (
     <>
       <div className="pfb-insights__wide pfb-insights__head">
         <h2>{t('Answers')}</h2>
         <p className="pfb-hint">{read < total ? t('From the newest {read} of {total} responses.', { read, total }) : t({ one: 'From {count} response.', other: 'From {count} responses.' }, { count: total })}{unreadable > 0 && ` ${t({ one: '{count} response can’t be read with the current key.', other: '{count} responses can’t be read with the current key.' }, { count: unreadable })}`}</p>
       </div>
+      {written.length > 0 && <Card level="h3" title={t('Answered')}><Bars bars={written} /></Card>}
       {all.map(({ question, removed }) => {
         const summary = found.get(question.id)
+        if (written.some(({ key }) => key === question.id)) return null
         // Nobody misses what was taken out of the form long ago.
         if (removed && !summary?.answered) return null
         const label = labelOf(question, t)
@@ -210,8 +220,6 @@ function Answer({ title, question, summary: { asked, answered, picks, numbers, d
   const type = all.get(question.type)
   const { number, date } = wording(t)
   const text = (value: unknown) => sayAnswer(question, value, all, t)
-  // Nothing to add up. What people wrote is under Responses.
-  if (!picks && !numbers && !dates) return <Card level="h3" title={title}><Bars bars={[{ key: 'answered', label: t('Answered'), count: answered, of: asked, text: <Part count={answered} of={asked} /> }]} /></Card>
   return (
     <Card level="h3" title={title} hint={[t('{answered} of {asked} answered.', { answered, asked }), ...(type?.kind === 'choices' ? [t('People could pick several.')] : [])].join(' ')}>
       {picks && answered > 0 && <Choices bars={type?.kind === 'boolean' ? booleanBars(picks, answered, t) : choiceBars(question, picks, answered, versions, t, (value) => text(type?.kind === 'choices' ? [value] : value))} />}

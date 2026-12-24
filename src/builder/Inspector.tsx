@@ -62,7 +62,7 @@ function Choices({ question }: { question: Question }) {
   }
   return (
     <div role="group" aria-label={t('Choices')}>
-      <div className="pfb-label" aria-hidden="true">{t('Choices')}</div>
+      <div className="pfb-label pfb-choices__head" aria-hidden="true"><span>{t('Choices')}</span>{limited && <span>{t('Places')}</span>}</div>
       <div className="pfb-choices" ref={list}>
         {choices.map((choice, index) => {
           const { value, hint } = read(choice.label)
@@ -90,7 +90,7 @@ function Choices({ question }: { question: Question }) {
       </div>
       <button type="button" className="pfb-link" onClick={() => insert(choices.length)}>{t('Add a choice')}</button>
       {!question.restricted && <Check
-        label={t('Choices can be full')} checked={limited} hint={limited ? t('Say how many places each one has. More about this is under Settings.') : undefined}
+        label={t('Choices can be full')} checked={limited} hint={limited ? t('A waiting list is under Settings.') : undefined}
         onChange={(on) => { setWantsPlaces(on); if (!on) set(choices.map((choice) => ops.patch(choice, { places: undefined }))) }}
       />}
     </div>

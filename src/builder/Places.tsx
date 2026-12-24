@@ -30,7 +30,7 @@ export function PlacesSettings() {
             <SelectRow
               label={t('Each response takes')} value={places.countBy ?? ''} onChange={(countBy) => set({ countBy: countBy || undefined })}
               options={[{ value: '', label: t('One place') }, ...counts.map(({ question: { id, label } }) => ({ value: id, label: t('The answer to “{question}”', { question: read(label).value || read(label).hint || t('Untitled') }) }))]}
-              hint={counts.length ? t('The answer has to include the person who sends the form.') : t('To let someone bring others, add a question of the kind Number that asks how many people are coming.')}
+              hint={places.countBy ? t('The answer has to include the person who sends the form.') : counts.length ? undefined : t('To let someone bring others, add a question of the kind Number that asks how many people are coming.')}
             />
             <Check label={t('Offer a waiting list')} checked={places.waitingList === true} onChange={(on) => set({ waitingList: on || undefined })} hint={t('When it’s full, people can still send the form. You decide who gets a place that comes free.')} />
             {places.waitingList && (

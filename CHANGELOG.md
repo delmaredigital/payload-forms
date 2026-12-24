@@ -1,5 +1,15 @@
 # Changelog
 
+## [Unreleased]
+
+### Changed
+
+- The inbox shows who a response is from right after the date, then its status, payment and place. Dates leave out the year when it is this one.
+- The inbox says once that all payments are tests, instead of on every response. Disputed payments are red, like everything else that needs attention.
+- The inbox and the insights appear in one step, with a placeholder in their shape, instead of moving while they load.
+- The insights put questions with written answers together, because there is nothing to add up.
+- Fewer and shorter hints in the builder. The number next to a choice now says that it means places.
+
 ## [0.1.3] - 2026-12-24
 
 ### Added

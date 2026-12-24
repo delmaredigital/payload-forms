@@ -38,15 +38,15 @@ const troubleOf = (response: Paying) => {
 function PaymentWords({ response }: { response: WithPlace }) {
   const t = useT()
   const trouble = troubleOf(response)
-  return <span className={trouble || lacksPlace(response) ? 'pfb-bad' : undefined}>{t(trouble ? TROUBLE[trouble] : lacksPlace(response) ? NO_PLACE : PAYMENTS[response.payment!])}</span>
+  return <span className={trouble || lacksPlace(response) || response.payment === 'disputed' ? 'pfb-bad' : undefined}>{t(trouble ? TROUBLE[trouble] : lacksPlace(response) ? NO_PLACE : PAYMENTS[response.payment!])}</span>
 }
 const money = (amount: number | null | undefined, { paymentCurrency }: Paying, t: Translate) => formatMoney(amount ?? 0, paymentCurrency ?? '', t.locale)
 
 /** In the list: the amount, and how it stands. */
-export function PaymentCell({ response }: { response: WithPlace }) {
+export function PaymentCell({ response, saysTest }: { response: WithPlace; saysTest: boolean }) {
   const t = useT()
   if (!response.payment) return ''
-  return <><PaymentWords response={response} /> · {money(response.paymentAmount, response, t)}{response.paymentTest && <> <span className="pfb-testing">{t('Test')}</span></>}</>
+  return <><PaymentWords response={response} /> · {money(response.paymentAmount, response, t)}{response.paymentTest && saysTest && <> <span className="pfb-testing">{t('Test')}</span></>}</>
 }
 
 /** Where a filter looks. What needs attention has a list of its own. */

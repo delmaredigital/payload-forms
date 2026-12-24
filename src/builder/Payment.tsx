@@ -94,7 +94,7 @@ export function PaymentSettings({ connection, title, followUps }: { connection?:
             <Row
               label={t('Time to pay')}
               hint={limited
-                ? t('Their place is kept for this long. If they haven’t paid by then, it is free for someone else, and the response stays as “Not paid”. If a payment still comes in later, they get a place if one is left. If not, the response says “Paid, but no place”, and you give them a place or refund them in Stripe.')
+                ? t('Their place is kept until then. If they pay later and it’s full, the response says “Paid, but no place”.')
                 : t('They can start again afterwards. A response nobody paid for stays under Responses as “Not paid”.')}
             >
               {(id, describedBy) => (

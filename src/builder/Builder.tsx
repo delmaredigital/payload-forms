@@ -27,7 +27,7 @@ import { Check, Confirm, IconButton, Menu, NumberRow, Row, Segments, Select, isN
 import { useAutosave, useDraft, type Draft } from './useDraft.js'
 
 const FONT_LABELS: Record<string, string> = {
-  inherit: mark('Same as your site'), sans: mark('Sans serif'), humanist: mark('Humanist'), geometric: mark('Geometric'), serif: mark('Serif'), oldStyle: mark('Old style'), slab: mark('Slab'), condensed: mark('Condensed'), rounded: mark('Rounded'), mono: mark('Monospace'),
+  inherit: mark('Your site'), sans: mark('Sans serif'), humanist: mark('Humanist'), geometric: mark('Geometric'), serif: mark('Serif'), oldStyle: mark('Old style'), slab: mark('Slab'), condensed: mark('Condensed'), rounded: mark('Rounded'), mono: mark('Monospace'),
 }
 
 /** Problems with these are solved there. */

@@ -62,9 +62,20 @@ const money = () => within(within(screen.getByRole('complementary', { name: 'Res
 describe('payments in the inbox', () => {
   it('shows how each one stands', async () => {
     const container = await open()
-    const rows = screen.getAllByRole('row').slice(1).map((row) => within(row).getAllByRole('cell').slice(3, 5).map((cell) => cell.textContent))
-    expect(rows).toEqual([['Not paid · €25.00 Test', 'Kept until they pay'], ['Paid · €25.00 Test', 'Has a place'], ['Paid, but no place · €25.00 Test', 'Canceled'], ['Partly refunded · €25.00 Test', 'Has a place'], ['', 'Has a place']])
+    const rows = screen.getAllByRole('row').slice(1).map((row) => within(row).getAllByRole('cell').slice(4, 6).map((cell) => cell.textContent))
+    expect(rows).toEqual([['Not paid · €25.00', 'Kept until they pay'], ['Paid · €25.00', 'Has a place'], ['Paid, but no place · €25.00', 'Canceled'], ['Partly refunded · €25.00', 'Has a place'], ['', 'Has a place']])
     expect((await axe.run(container, { rules: { 'color-contrast': { enabled: false } } })).violations.map(({ id, nodes }) => `${id}: ${nodes[0]?.html}`)).toEqual([])
+  })
+
+  it('says once that all of them are tests, and on each when some aren’t', async () => {
+    await open()
+    expect(screen.getByRole('columnheader', { name: 'Payment (test)' })).toBeTruthy()
+    expect(within(screen.getByRole('table')).queryByText('Test')).toBeNull()
+    cleanup()
+    docs[0] = { ...docs[0], payment: 'paid', paymentTest: false }
+    await open()
+    expect(screen.getByRole('columnheader', { name: 'Payment' })).toBeTruthy()
+    expect(within(screen.getByRole('table')).getAllByText('Test').length).toBeGreaterThan(0)
   })
 
   it('filters by it, also in the CSV file', async () => {
@@ -100,7 +111,7 @@ describe('payments in the inbox', () => {
     // Once the money is back, there is nothing left to do.
     Object.assign(docs[3], { payment: 'refunded', paymentProblem: { kind: 'deleted' } })
     await open('Grace')
-    expect(screen.getAllByRole('row').slice(2, 5).map((row) => within(row).getAllByRole('cell')[3]!.textContent)).toEqual(['Paid twice · €25.00 Test', 'Paid, but deleted · €25.00 Test', 'Refunded · €25.00 Test'])
+    expect(screen.getAllByRole('row').slice(2, 5).map((row) => within(row).getAllByRole('cell')[4]!.textContent)).toEqual(['Paid twice · €25.00', 'Paid, but deleted · €25.00', 'Refunded · €25.00'])
     expect(money().getByText('They paid for this a second time. Refund one of the two payments in Stripe.')).toBeTruthy()
     expect(money().getAllByRole('link').map((link) => link.getAttribute('href'))).toEqual([stripe, other])
     await user.click(screen.getByRole('cell', { name: /Paid, but deleted/ }))
@@ -117,7 +128,7 @@ describe('payments in the inbox', () => {
     docs.push(about({ id: 6, booking: 'confirmed', payment: 'disputed', paymentProblem: { refund: failed }, answers: { name: 'Edith' } }))
     docs.push(about({ id: 7, booking: 'confirmed', payment: 'paid', paymentProblem: { kind: 'twice', refund: { ...failed, past: true }, secondRefund: { ...failed, amount: 7 } }, answers: { name: 'Hedy' } }))
     const container = await open('Grace')
-    expect(screen.getAllByRole('row').slice(2).map((row) => within(row).getAllByRole('cell')[3]!.textContent)).toEqual(['Refund failed · €25.00 Test', 'Refund failed · €25.00 Test', 'Partly refunded · €25.00 Test', '', 'Paid twice · €25.00 Test', 'Paid, but deleted · €25.00 Test', 'Disputed · €25.00 Test', 'Paid twice · €25.00 Test'])
+    expect(screen.getAllByRole('row').slice(2).map((row) => within(row).getAllByRole('cell')[4]!.textContent)).toEqual(['Refund failed · €25.00', 'Refund failed · €25.00', 'Partly refunded · €25.00', '', 'Paid twice · €25.00', 'Paid, but deleted · €25.00', 'Disputed · €25.00', 'Paid twice · €25.00'])
     expect(money().getByText(/^€25\.00 didn’t get through when you gave money back, so you still have it\. Pay it back another way, such as by bank transfer/)).toBeTruthy()
     expect((await axe.run(container, { rules: { 'color-contrast': { enabled: false } } })).violations.map(({ id }) => id)).toEqual([])
     await user.click(screen.getByRole('cell', { name: 'Joan' }))

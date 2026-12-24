@@ -71,7 +71,7 @@ describe('the insights of a form', () => {
   it('adds up each question in the newest words', async () => {
     show()
     expect(await rows('Meal')).toEqual(['Hot soup20 · 25%', 'Stew59 · 74%', 'Fish (removed)1 · 1%'])
-    expect(await rows('Full name')).toEqual(['Answered60 of 80 · 75%'])
+    expect((await rows('Answered'))[0]).toBe('Full name60 of 80 · 75%')
     expect(await rows('How was it?')).toEqual(['10 · 0%', '20 · 0%', '310 · 25%', '40 · 0%', '530 · 75%'])
     expect((await card('How was it?')).getByText('4.25 of 5')).toBeTruthy()
     expect(await rows('Age')).toEqual(['0 to 19911 · 92%', '1,000 to 1,1991 · 8%'])
@@ -79,7 +79,7 @@ describe('the insights of a form', () => {
     expect((await card('Day')).getByText('Feb 1, 2026')).toBeTruthy()
     expect((await card('Illness')).getByText('Restricted. You can’t see what people answered.')).toBeTruthy()
     expect((await card('New one')).getByText('No responses to this question yet.')).toBeTruthy()
-    expect(await card('Old one (removed)')).toBeTruthy()
+    expect((await rows('Answered')).some((text) => text!.startsWith('Old one (removed)'))).toBe(true)
     expect(screen.queryByText(/Gone/)).toBeNull()
     expect(screen.getByText('From the newest 5,000 of 8,210 responses. 1 response can’t be read with the current key.')).toBeTruthy()
   })

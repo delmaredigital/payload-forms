@@ -12,8 +12,8 @@ import { plain, sayAnswer } from '../builder/meta.js'
 import * as ops from '../builder/ops.js'
 import { builderStyles } from '../builder/styles.js'
 import { mark, useT, type Translate } from '../builder/translate.js'
-import { Check, Confirm, IconButton, Segments, Select, SelectRow, TextRow } from '../builder/ui.js'
-import { createQuestionTypes, extensionOf, isOwed, isPaid, isRecord, readStages, sayStage, type Stage, type QuestionTypes, type Answers, type Choice, type FileAnswer, type FollowUp, type FormDefinition, type Question } from '../core/index.js'
+import { Check, Confirm, IconButton, Segments, Select, SelectRow, TextRow, Waiting } from '../builder/ui.js'
+import { createQuestionTypes, extensionOf, isOwed, isPaid, isRecord, placeLimits, readStages, sayStage, type Stage, type QuestionTypes, type Answers, type Choice, type FileAnswer, type FollowUp, type FormDefinition, type Question } from '../core/index.js'
 import { AdminExtensions, PanelBoundary } from '../extend/context.js'
 import { typesOf } from '../react/extensions.js'
 import type { BuilderSettings } from '../server/options.js'
@@ -31,7 +31,11 @@ interface Places { pools: { pool: string; max: number; taken: number }[]; waitin
 const PAGE = 25
 const BOOKINGS: Record<Booking, string> = { confirmed: mark('Has a place'), waiting: mark('Waiting'), canceled: mark('Canceled') }
 const KEPT = mark('Kept until they pay')
-const when = (date: string, { locale }: Translate) => new Date(date).toLocaleString(locale, { dateStyle: 'medium', timeStyle: 'short' })
+/** The year only when it isn't this one. */
+const when = (date: string, { locale }: Translate) => {
+  const at = new Date(date)
+  return at.toLocaleString(locale, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit', ...(at.getFullYear() !== new Date().getFullYear() && { year: 'numeric' }) })
+}
 const answersOf = ({ answers }: Pick<Response_, 'answers'>): Answers => (isRecord(answers) && !('encrypted' in answers && Object.keys(answers).length === 1) ? answers : {})
 export const labelOf = (question: Question, t: Translate) => plain(question.label) || t('Untitled')
 
@@ -121,6 +125,8 @@ export function Inbox({ form, settings: { slugs, actions, encrypted, users, paym
   const [booking, setBooking] = useState('')
   const [payment, setPayment] = useState('')
   const [places, setPlaces] = useState<Places>({ pools: [] })
+  /** What has been answered, also if it went wrong. */
+  const [loaded, setLoaded] = useState({ versions: false, places: false })
   const [search, setSearch] = useState('')
   const [number, setNumber] = useState(1)
   const [open, setOpen] = useState<Id>()
@@ -157,6 +163,7 @@ export function Inbox({ form, settings: { slugs, actions, encrypted, users, paym
   const loadPlaces = useCallback(async () => {
     const result = await request<Places>(`/${slugs.forms}/${form}/places`)
     if (result.ok && Array.isArray(result.data?.pools)) setPlaces(result.data)
+    setLoaded((old) => ({ ...old, places: true }))
   }, [request, slugs.forms, form])
   // Also after something was deleted or given back.
   useEffect(() => { void loadPlaces() }, [loadPlaces, list?.totalDocs])
@@ -166,7 +173,10 @@ export function Inbox({ form, settings: { slugs, actions, encrypted, users, paym
   }, [load, search])
   useEffect(() => {
     const where = new URLSearchParams({ depth: '0', pagination: 'false', sort: '-number', 'where[form][equals]': String(form) })
-    void request<{ docs: Version[] }>(`/${slugs.versions}?${where}`).then((result) => { if (result.ok) setVersions(result.data.docs) })
+    void request<{ docs: Version[] }>(`/${slugs.versions}?${where}`).then((result) => {
+      if (result.ok) setVersions(result.data.docs)
+      setLoaded((old) => ({ ...old, versions: true }))
+    })
   }, [request, slugs.versions, form])
 
   useEffect(() => {
@@ -220,12 +230,19 @@ export function Inbox({ form, settings: { slugs, actions, encrypted, users, paym
   }
   const docs = list?.docs ?? []
   const limited = places.pools.length > 0 || docs.some(({ booking }) => booking)
+  /** Everything at once, so nothing moves while someone is about to click it. */
+  const ready = list !== undefined && loaded.versions && (loaded.places || !versions[0] || placeLimits(versions[0].definition).size === 0)
+  /** Mostly who it is from. What the team does with a response comes after that. */
+  const [first, others] = [columns.slice(0, 2), columns.slice(2)]
+  /** Said once above them instead of on each. */
+  const onlyTests = docs.some(({ payment }) => payment) && docs.every(({ payment, paymentTest }) => !payment || paymentTest)
   const paid = payments === true && (versions.some(({ definition }) => definition.payment) || docs.some(({ payment }) => payment))
   const nameOf = (pool: string) => {
     const [question, choice] = pool.split(':')
     const found = choice === undefined ? undefined : columns.find((column) => column.question.id === question)?.question
     return choice === undefined ? t('Places') : plain((found?.settings?.choices as Choice[] | undefined)?.find(({ id }) => id === choice)?.label) || choice
   }
+  const headOf = ({ question, removed }: (typeof columns)[number]) => <th key={question.id} scope="col" title={labelOf(question, t)}>{labelOf(question, t)}{removed && <span className="pfb-removed"> {t('(removed)')}</span>}</th>
   const filter = (next: () => void) => { next(); setNumber(1); setPicked(new Set()); setOpen(undefined) }
   const canAssign = people.length > 0
   const assigned = docs.some((doc) => doc.assignee !== undefined && doc.assignee !== null)
@@ -240,14 +257,14 @@ export function Inbox({ form, settings: { slugs, actions, encrypted, users, paym
       <div className="pfb-inbox__bar">
         {stages.length ? <div className="pfb-inbox__place"><Select aria-label={t('Stage')} value={status} options={[{ value: '', label: t('All stages') }, ...placesToGo(stages, t), ...(stages.some(({ done }) => done) ? [{ value: 'done', label: t('Everything finished') }] : [])]} onChange={(value) => filter(() => setStatus(value))} /></div>
           : <Segments label={t('Status')} value={status} options={[{ value: '', label: t('All') }, { value: 'new', label: t('New') }, { value: 'done', label: t('Done') }]} onChange={(value) => filter(() => setStatus(value))} />}
-        {canAssign && <div className="pfb-inbox__place"><Select aria-label={t('Assigned to')} value={assignee} options={[{ value: '', label: t('Assigned to anyone') }, { value: 'none', label: t('Assigned to nobody') }, ...team]} onChange={(value) => filter(() => setAssignee(value))} /></div>}
-        {limited && <div className="pfb-inbox__place"><Select aria-label={t('Place')} value={booking} options={[{ value: '', label: t('With or without a place') }, ...Object.entries(BOOKINGS).map(([value, label]) => ({ value, label: t(label) }))]} onChange={(value) => filter(() => setBooking(value))} /></div>}
-        {paid && <div className="pfb-inbox__place"><Select aria-label={t('Payment')} value={payment} options={[{ value: '', label: t('Paid or not') }, { value: 'attention', label: t(ATTENTION) }, ...Object.entries(PAYMENTS).map(([value, label]) => ({ value, label: t(label) })), ...(limited ? [{ value: 'noPlace', label: t(NO_PLACE) }] : [])]} onChange={(value) => filter(() => setPayment(value))} /></div>}
         {!encrypted && <input className="pfb-input" type="search" aria-label={t('Search responses')} placeholder={t('Search responses')} value={search} onChange={(event) => filter(() => setSearch(event.target.value))} />}
-        <span role="status" className="pfb-status">{list ? t({ one: '{count} response', other: '{count} responses' }, { count: list.totalDocs }) : t('Loading…')}</span>
+        {ready && canAssign && (people.length > 1 || assigned || assignee) && <div className="pfb-inbox__place"><Select aria-label={t('Assigned to')} value={assignee} options={[{ value: '', label: t('Assigned to anyone') }, { value: 'none', label: t('Assigned to nobody') }, ...team]} onChange={(value) => filter(() => setAssignee(value))} /></div>}
+        {ready && limited && <div className="pfb-inbox__place"><Select aria-label={t('Place')} value={booking} options={[{ value: '', label: t('All places') }, ...Object.entries(BOOKINGS).map(([value, label]) => ({ value, label: t(label) }))]} onChange={(value) => filter(() => setBooking(value))} /></div>}
+        {ready && paid && <div className="pfb-inbox__place"><Select aria-label={t('Payment')} value={payment} options={[{ value: '', label: t('All payments') }, { value: 'attention', label: t(ATTENTION) }, ...Object.entries(PAYMENTS).map(([value, label]) => ({ value, label: t(label) })), ...(limited ? [{ value: 'noPlace', label: t(NO_PLACE) }] : [])]} onChange={(value) => filter(() => setPayment(value))} /></div>}
+        <span role="status" className="pfb-status">{ready ? t({ one: '{count} response', other: '{count} responses' }, { count: list.totalDocs }) : t('Loading…')}</span>
         <a className="pfb-button" href={request.url(`/${slugs.forms}/${form}/export${status || booking || assignee || payment ? `?${new URLSearchParams({ ...(status && (status.startsWith('stage:') ? { stage: status.slice(6) } : { status })), ...(assignee && { assignee }), ...(booking && { booking }), ...(payment && { payment }) })}` : ''}`)} download>{status === 'new' ? t('Download new as CSV') : status === 'done' ? t('Download done as CSV') : t('Download as CSV')}</a>
       </div>
-      {places.pools.length > 0 && (
+      {ready && places.pools.length > 0 && (
         <ul className="pfb-inbox__places" aria-label={t('Places')}>
           {places.pools.map(({ pool, max, taken }) => <li key={pool} data-full={taken >= max || undefined}><span>{nameOf(pool)}</span> <strong>{t('{taken} of {max}', { taken, max })}</strong>{taken > max ? ` ${t('({count} too many)', { count: taken - max })}` : taken === max ? ` ${t('(full)')}` : ''}</li>)}
           {Boolean(places.waitingList || places.waiting) && <li><span>{t('Waiting')}</span> <strong>{places.waiting}</strong></li>}
@@ -270,30 +287,33 @@ export function Inbox({ form, settings: { slugs, actions, encrypted, users, paym
         </div>
       )}
       <div className={`pfb-inbox__body${current ? ' pfb-inbox__body--open' : ''}`}>
-        {docs.length ? (
+        {!ready ? !problem && <Waiting /> : docs.length ? (
           // Scrolls sideways, so it has to be reachable with the keyboard.
           <div className="pfb-table" tabIndex={0} role="region" aria-label={t('Responses')}>
             <table>
               <thead><tr>
                 <th scope="col"><input type="checkbox" aria-label={t('Select all on this page')} checked={all} onChange={() => setPicked(all ? new Set() : new Set(docs.map(({ id }) => id)))} /></th>
-                <th scope="col">{t('Sent')}</th><th scope="col">{stages.length ? t('Stage') : t('Status')}</th>{assigned && <th scope="col">{t('Assigned to')}</th>}{paid && <th scope="col">{t('Payment')}</th>}{limited && <th scope="col">{t('Place')}</th>}
-                {columns.map(({ question, removed }) => <th key={question.id} scope="col" title={labelOf(question, t)}>{labelOf(question, t)}{removed && <span className="pfb-removed"> {t('(removed)')}</span>}</th>)}
+                <th scope="col">{t('Sent')}</th>{first.map(headOf)}
+                <th scope="col">{stages.length ? t('Stage') : t('Status')}</th>{assigned && <th scope="col">{t('Assigned to')}</th>}{paid && <th scope="col">{onlyTests ? t('Payment (test)') : t('Payment')}</th>}{limited && <th scope="col">{t('Place')}</th>}
+                {others.map(headOf)}
               </tr></thead>
               <tbody>
                 {docs.map((doc) => {
                   const answers = answersOf(doc)
                   const definition = versions.find(({ id }) => id === doc.version)?.definition
                   const asked = new Map(definition ? ops.listQuestions(definition).map(({ question }) => [question.id, question]) : [])
+                  const cell = ({ question }: (typeof columns)[number]) => <td key={question.id}>{doc.withheld?.includes(question.id) ? <span style={{ color: 'var(--mut)' }}>{t('Restricted')}</span> : question.id in answers ? sayAnswer(asked.get(question.id) ?? question, answers[question.id], ops.typesFor(definition ?? versions[0]!.definition, types), t) : ''}</td>
                   return (
                     // A click anywhere opens it. The button inside does the same for the keyboard.
                     <tr key={doc.id} data-new={doc.status === 'new'} aria-current={doc.id === open || undefined} onClick={(event) => { if (!(event.target as HTMLElement).closest('input,button')) setOpen(doc.id) }}>
                       <td><input type="checkbox" aria-label={t('Select the response of {date}', { date: when(doc.createdAt, t) })} checked={picked.has(doc.id)} onChange={() => setPicked((old) => { const next = new Set(old); if (!next.delete(doc.id)) next.add(doc.id); return next })} /></td>
                       <td><button type="button" className="pfb-link" onClick={() => setOpen(doc.id)}>{when(doc.createdAt, t)}</button></td>
+                      {first.map(cell)}
                       <td>{sayPlace(stages, doc, t)}</td>
                       {assigned && <td>{doc.assignee === undefined || doc.assignee === null ? '' : personOf(doc.assignee)}</td>}
-                      {paid && <td className="pfb-paid"><PaymentCell response={doc} /></td>}
+                      {paid && <td className="pfb-paid"><PaymentCell response={doc} saysTest={!onlyTests} /></td>}
                       {limited && <td>{t(sayBooking(doc))}</td>}
-                      {columns.map(({ question }) => <td key={question.id}>{doc.withheld?.includes(question.id) ? <span style={{ color: 'var(--mut)' }}>{t('Restricted')}</span> : question.id in answers ? sayAnswer(asked.get(question.id) ?? question, answers[question.id], ops.typesFor(definition ?? versions[0]!.definition, types), t) : ''}</td>)}
+                      {others.map(cell)}
                     </tr>
                   )
                 })}

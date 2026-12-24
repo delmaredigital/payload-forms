@@ -13,6 +13,9 @@ export function IconButton({ icon, label, onClick, disabled, className = '' }: {
   return <button type="button" className={`pfb-iconbutton ${className}`} aria-label={label} title={label} disabled={disabled} onClick={onClick}><Icon name={icon} /></button>
 }
 
+/** The shape of a list that isn't there yet. */
+export const Waiting = ({ rows = 8 }: { rows?: number }) => <div className="pfb-waiting" aria-hidden="true">{Array.from({ length: rows }, (_, index) => <span key={index} />)}</div>
+
 export function Row({ label, hint, error, children }: { label: string; hint?: ReactNode; error?: string; children: (id: string, describedBy?: string) => ReactNode }) {
   const id = useId()
   return (

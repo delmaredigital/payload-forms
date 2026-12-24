@@ -121,7 +121,7 @@ describe('in German', () => {
     await user.click((await screen.findAllByRole('row'))[1]!.querySelectorAll('td')[2]!)
     expect(await screen.findByText('Was danach geschah')).toBeTruthy()
     expect(await screen.findByText('Die Gegenseite hat mit dem Status 500 geantwortet.')).toBeTruthy()
-    expect(container.textContent).toContain('01.12.2026')
+    expect(container.textContent).toMatch(/1\. Dez/)
     expect(said(container)).not.toMatch(/\b(the|this|response|answer|assigned|done|older)\b/i)
     await user.click(screen.getByRole('checkbox', { name: 'Alle auf dieser Seite auswählen' }))
     await user.click(within(screen.getByRole('group', { name: 'Ausgewählte Einsendungen' })).getByRole('button', { name: 'Löschen' }))
