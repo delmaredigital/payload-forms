@@ -51,9 +51,14 @@ describe('emails', () => {
     await other.submit(id, { answers: { email: 'ada@example.com', diet: 'none' } })
     const [found] = (await other.payload.find({ collection: 'form-deliveries', where: { form: { equals: id } }, overrideAccess: true } as never)).docs as any[]
     expect(found).toMatchObject({ status: 'waiting', attempts: 1, error: expect.stringContaining('Add an email adapter') })
+    // Next.js can load this package more than once, for example for a cron route.
+    vi.resetModules()
+    later(10)
+    const { runFormTasks: another } = await import('../../src/index.js')
+    expect(await another(other.payload)).toMatchObject({ sent: 0 })
     // It goes out once there is one.
     other.payload.sendEmail = mail
-    later(30)
+    later(120)
     expect(await runFormTasks(other.payload)).toMatchObject({ sent: 1 })
     expect(mail).toHaveBeenCalledOnce()
   })

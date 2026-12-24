@@ -1,4 +1,3 @@
-import { paymentWhere } from '../../src/admin/Money.js'
 import { Stripe } from 'stripe'
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 import { getLiveForm, runFormTasks, type FollowUp, type FormDefinition, type FormsPluginOptions, type Payment } from '../../src/index.js'
@@ -1410,11 +1409,30 @@ describe('the team', () => {
     await stripe.refundFails(await stripe.refund(failed.session))
     await stripe.dispute(disputed.session)
     await stripe.refund(refunded.session)
-    const where = new URLSearchParams({ depth: '0', 'where[and][0][form][equals]': String(id) })
-    paymentWhere(where, 'attention')
-    const { body } = await site.request('GET', `/form-responses?${where}`, undefined, editor())
-    expect(body.docs.map((doc: { id: unknown }) => String(doc.id)).sort()).toEqual([failed.response, disputed.response].map(String).sort())
-    expect((await site.text(`/forms/${id}/export?payment=attention`, site.tokens.editor)).body.trim().split('\r\n')).toHaveLength(3)
+    const listed = async (as: ReturnType<typeof editor> | undefined = editor()) => site.request('GET', `/form-responses/attention?limit=20&page=1&sort=-createdAt&where[and][0][form][equals]=${id}`, undefined, as)
+    const expectOnly = async (...found: { response: unknown }[]) => {
+      const { body } = await listed()
+      expect(body).toMatchObject({ totalDocs: found.length, page: 1 })
+      expect(body.docs.map((doc: { id: unknown }) => String(doc.id)).sort()).toEqual(found.map(({ response }) => String(response)).sort())
+      expect((await site.text(`/forms/${id}/export?payment=attention`, site.tokens.editor)).body.trim().split('\r\n')).toHaveLength(found.length + 1)
+    }
+    await expectOnly(failed, disputed)
+    // They give part of it back again, and this time it gets through. What failed before is only history now.
+    const partly = await paid()
+    await stripe.refundFails(await stripe.refund(partly.session, 1000))
+    await expectOnly(failed, disputed, partly)
+    await stripe.refund(partly.session, 1000)
+    const doc = await site.payload.findByID({ collection: 'form-responses', id: partly.response, overrideAccess: true, showHiddenFields: true }) as any
+    expect(doc).toMatchObject({ payment: 'partlyRefunded', paymentProblem: { refund: { past: true } } })
+    await expectOnly(failed, disputed)
+    // Someone who paid, but has no place.
+    const lost = await paid()
+    await site.payload.db.updateOne({ collection: 'form-responses', where: { id: { equals: lost.response } }, data: { booking: 'canceled' } } as never)
+    // And someone who paid twice.
+    const twice = await paid()
+    await site.payload.db.updateOne({ collection: 'form-responses', where: { id: { equals: twice.response } }, data: { paymentProblem: { kind: 'twice', session: 'cs_test_other' } } } as never)
+    await expectOnly(failed, disputed, lost, twice)
+    expect((await listed({ as: undefined } as never)).status).toBe(404)
   })
 
   it.skipIf(!canHaveTransactions)('gets the payment in its actions', async () => {

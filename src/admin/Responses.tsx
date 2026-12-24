@@ -145,7 +145,7 @@ export function Inbox({ form, settings: { slugs, actions, encrypted, users, paym
     // Whoever has waited longest comes first.
     if (booking === 'waiting') where.set('sort', 'createdAt')
     if (search.trim()) where.set('where[and][2][search][like]', search.trim())
-    const result = await request<{ docs: Response_[]; totalDocs: number; totalPages: number }>(`/${slugs.responses}?${where}`)
+    const result = await request<{ docs: Response_[]; totalDocs: number; totalPages: number }>(`/${slugs.responses}${payment === 'attention' ? '/attention' : ''}?${where}`)
     // A slower, older search must not replace a newer one.
     if (turn !== latest.current) return
     if (!result.ok) return setProblem(result.message ? t.message(result.message) : t('The responses couldn’t be loaded. Try again.'))

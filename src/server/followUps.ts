@@ -72,8 +72,12 @@ export async function writeFollowUps({ slugs }: FormsContext, payload: Payload, 
   return planned.map(({ id }) => id)
 }
 
-/** Without an email adapter, Payload only logs that there was an email, and nobody gets it. Unless the site puts its own `sendEmail` there. */
-const logsOnly = new WeakMap<Payload, Payload['sendEmail']>()
+const LOGS_ONLY = Symbol.for('@delmaredigital/payload-forms/logs-only')
+/**
+ * Without an email adapter, Payload only logs that there was an email, and nobody gets it. Unless the site puts its own
+ * `sendEmail` there. On globalThis for the same reason as the contexts in plugin.ts.
+ */
+const logsOnly = ((globalThis as { [LOGS_ONLY]?: WeakMap<Payload, Payload['sendEmail']> })[LOGS_ONLY] ??= new WeakMap())
 export function noteEmails(payload: Payload): void {
   if (payload.email?.name === 'console') logsOnly.set(payload, payload.sendEmail)
 }

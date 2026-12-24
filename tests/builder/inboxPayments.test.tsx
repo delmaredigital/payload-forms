@@ -16,6 +16,7 @@ const stripe = 'https://dashboard.stripe.com/test/payments/pi_1'
 let docs: any[]
 let sent: any[]
 let asked: URLSearchParams[]
+let paths: string[]
 let link: () => Response
 let user = userEvent.setup()
 const about = (more: object) => ({ version: 9, status: 'new', createdAt: '2026-12-01T10:00:00Z', paymentAmount: 25, paymentCurrency: 'EUR', paymentTest: true, ...more })
@@ -31,6 +32,7 @@ beforeEach(() => {
   ]
   sent = []
   asked = []
+  paths = []
   link = () => Response.json({ ok: true, link: 'http://x/form/3?pf-payment=t' })
   vi.stubGlobal('fetch', vi.fn(async (address: string, { method = 'GET', body }: RequestInit = {}) => {
     const url = new URL(address, 'http://x')
@@ -44,7 +46,7 @@ beforeEach(() => {
     }
     if (url.pathname === '/api/form-versions') return Response.json({ docs: [{ id: 9, number: 1, definition }] })
     if (url.pathname === '/api/form-deliveries') return Response.json({ docs: [] })
-    if (url.pathname === '/api/form-responses') asked.push(url.searchParams)
+    if (/^\/api\/form-responses(\/attention)?$/.test(url.pathname)) { asked.push(url.searchParams); paths.push(url.pathname) }
     return Response.json({ docs, totalDocs: docs.length, totalPages: 1 })
   }))
 })
@@ -72,8 +74,8 @@ describe('payments in the inbox', () => {
     await waitFor(() => expect(asked.at(-1)!.get('where[and][5][payment][equals]')).toBe('unpaid'))
     expect(screen.getByRole('link', { name: 'Download as CSV' }).getAttribute('href')).toContain('payment=unpaid')
     await user.selectOptions(filter, 'Needs attention')
-    await waitFor(() => expect(asked.at(-1)!.get('where[and][5][or][0][payment][equals]')).toBe('disputed'))
-    expect(asked.at(-1)!.get('where[and][5][or][1][and][1][or][0][paymentProblem][exists]')).toBe('true')
+    await waitFor(() => expect(paths.at(-1)).toBe('/api/form-responses/attention'))
+    expect([...asked.at(-1)!.keys()].filter((key) => key.startsWith('where'))).toEqual(['where[and][0][form][equals]'])
     expect(screen.getByRole('link', { name: 'Download as CSV' }).getAttribute('href')).toContain('payment=attention')
     await user.selectOptions(filter, 'Paid, but no place')
     await waitFor(() => expect(asked.at(-1)!.get('where[and][5][payment][in]')).toBe('paid,partlyRefunded,disputed'))

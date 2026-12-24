@@ -606,9 +606,16 @@ const PLACE: Record<string, string> = { confirmed: 'Has a place', waiting: 'Wait
 /** Those from before the form could be full have a place too. */
 const bookingFilter = (booking: unknown): Where[] =>
   booking === 'waiting' || booking === 'canceled' ? [{ booking: { equals: booking } }] : booking === 'confirmed' ? [{ or: [{ booking: { exists: false } }, { booking: { equals: 'confirmed' } }] }] : []
+/**
+ * Money that someone has to decide about: everything the inbox shows in red. A failed refund that they made good since
+ * stays in `paymentProblem`, with `past`. Payload reads `exists` inside JSON backwards when it comes as text, so this can't be sent as a query.
+ */
+const ATTENTION: Where = { or: [{ payment: { equals: 'disputed' } }, { and: [{ payment: { in: ['paid', 'partlyRefunded'] } }, { or: [
+  { booking: { equals: 'canceled' } }, { 'paymentProblem.kind': { exists: true } },
+  { and: [{ paymentProblem: { exists: true } }, { 'paymentProblem.refund.past': { exists: false } }] },
+] }] }] }
 const paymentFilter = (payment: unknown): Where[] =>
-  // Money that someone has to decide about.
-  payment === 'attention' ? [{ or: [{ payment: { equals: 'disputed' } }, { and: [{ payment: { in: ['paid', 'partlyRefunded'] } }, { or: [{ paymentProblem: { exists: true } }, { booking: { equals: 'canceled' } }] }] }] }] :
+  payment === 'attention' ? [ATTENTION] :
   payment === 'noPlace' ? [{ payment: { in: ['paid', 'partlyRefunded', 'disputed'] } }, { booking: { equals: 'canceled' } }] : (PAYMENT_STATES as readonly unknown[]).includes(payment) ? [{ payment: { equals: payment } }] : []
 const payCells = ({ payment, paymentAmount, paymentRefunded, paymentCurrency, paymentTest, paidAt, paymentReference }: { payment?: string; paymentAmount?: number; paymentCurrency?: string; paymentRefunded?: number; paymentTest?: boolean; paidAt?: string; paymentReference?: string }) =>
   payment ? [`${PAYMENT_LABELS[payment as keyof typeof PAYMENT_LABELS] ?? payment}${paymentTest ? ' (test)' : ''}`, String(paymentAmount ?? ''), String(paymentRefunded ?? ''), paymentCurrency ?? '', paidAt ?? '', paymentReference ?? ''] : ['', '', '', '', '', '']
@@ -694,7 +701,20 @@ export function createResponseEndpoints(context: FormsContext): Endpoint[] {
       }
     },
   }
-  return [retry, place, ...(options.payments ? [payment] : [])]
+  /** Payload's own list, but only of those whose payment needs attention. */
+  const attention: Endpoint = {
+    path: '/attention', method: 'get',
+    handler: async (req) => {
+      if (!req.user) return reply(req, { ok: false }, 404)
+      const { where, page, limit, sort } = req.query as { where?: unknown; page?: string; limit?: string; sort?: string }
+      const found = await req.payload.find({
+        collection: slugs.responses, where: { and: [...(isRecord(where) ? [where as Where] : []), ATTENTION] },
+        page: Number(page) || 1, limit: Math.min(Number(limit) || 10, BATCH), sort: typeof sort === 'string' ? sort : '-createdAt', depth: 0, req, overrideAccess: false,
+      })
+      return Response.json(found, { headers: headersWithCors({ req, headers: new Headers({ 'Cache-Control': 'no-store' }) }) })
+    },
+  }
+  return [retry, place, ...(options.payments ? [payment, attention] : [])]
 }
 
 /**

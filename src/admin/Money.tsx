@@ -49,18 +49,12 @@ export function PaymentCell({ response }: { response: WithPlace }) {
   return <><PaymentWords response={response} /> · {money(response.paymentAmount, response, t)}{response.paymentTest && <> <span className="pfb-testing">{t('Test')}</span></>}</>
 }
 
-/** Where a filter looks. */
+/** Where a filter looks. What needs attention has a list of its own. */
 export function paymentWhere(where: URLSearchParams, payment: string): void {
-  if (payment === 'attention') {
-    // The same as on the server, for the CSV file.
-    where.set('where[and][5][or][0][payment][equals]', 'disputed')
-    where.set('where[and][5][or][1][and][0][payment][in]', 'paid,partlyRefunded')
-    where.set('where[and][5][or][1][and][1][or][0][paymentProblem][exists]', 'true')
-    where.set('where[and][5][or][1][and][1][or][1][booking][equals]', 'canceled')
-  } else if (payment === 'noPlace') {
+  if (payment === 'noPlace') {
     where.set('where[and][5][payment][in]', 'paid,partlyRefunded,disputed')
     where.set('where[and][6][booking][equals]', 'canceled')
-  } else if (payment) where.set('where[and][5][payment][equals]', payment)
+  } else if (payment && payment !== 'attention') where.set('where[and][5][payment][equals]', payment)
 }
 
 /** What there is to know and to do about it, in words. */
