@@ -479,7 +479,7 @@ describe('the webhook', () => {
   })
 
   describe('a refund that fails', () => {
-    const failures = () => errors.filter((message) => /a refund of/.test(message))
+    const failures = () => errors.filter((message) => /a refund for response/.test(message))
     /** Someone who has paid €25. */
     const paidOne = async (max?: number) => {
       const { id } = await site.createForm({ definition: course({ amount: 25 }, max ? { max } : undefined) })
@@ -507,11 +507,11 @@ describe('the webhook', () => {
       // Twice, at once, and out of order.
       await Promise.all([...stripe.events.slice(-3), failed].map((event) => hook(event)))
       await check()
-      expect(failures()).toEqual([expect.stringMatching(/a refund of €25\.00 for response .+ failed \(expired_or_canceled_card\).+https:\/\/dashboard\.stripe\.com\/test\/payments\/pi_/)])
+      expect(failures()).toEqual([expect.stringMatching(/a refund for response .+ failed \(expired_or_canceled_card\), so €25\.00 hasn’t reached them\. Pay it back another way.+https:\/\/dashboard\.stripe\.com\/test\/payments\/pi_/)])
       const second = await stripe.refund(session)
       await news()
       await hook(failed)
-      expect(await one(id)).toMatchObject({ payment: 'refunded', paymentRefunded: 25, booking: 'confirmed', paymentProblem: { refund: { amount: 25, past: true } } })
+      expect(await one(id)).toMatchObject({ payment: 'refunded', paymentRefunded: 25, booking: 'confirmed', paymentProblem: { refund: { amount: 0, past: true } } })
       expect(failures()).toHaveLength(1)
       // That one fails as well.
       await stripe.refundFails(second)
@@ -530,8 +530,43 @@ describe('the webhook', () => {
       expect(await one(id)).toMatchObject({ payment: 'partlyRefunded', paymentRefunded: 10 })
       expect(await refund()).toMatchObject({ amount: 10 })
       expect((await refund()).past).toBeUndefined()
-      await stripe.refund(session, 1000)
-      expect(await refund()).toMatchObject({ amount: 10, past: true })
+      // Only part of it so far.
+      await stripe.refund(session, 400)
+      expect(await refund()).toMatchObject({ amount: 6 })
+      expect((await refund()).past).toBeUndefined()
+      await stripe.refund(session, 600)
+      expect(await refund()).toMatchObject({ amount: 0, past: true })
+    })
+
+    it.each(['one by one', 'all at once', 'the second before we knew of it'])('counts everything that is still here when two fail, and we hear of them %s', async (way) => {
+      const { id, session, check, refund } = await paidOne()
+      const news = async () => { if (way === 'one by one') await check() }
+      const first = await stripe.refund(session, 1000)
+      if (way !== 'all at once') await check()
+      const second = await stripe.refund(session, 1000)
+      await news()
+      await stripe.refundFails(first)
+      await news()
+      if (way === 'one by one') expect(await refund()).toMatchObject({ amount: 10 })
+      await stripe.refundFails(second)
+      await check()
+      expect(await one(id)).toMatchObject({ payment: 'paid', paymentRefunded: null })
+      expect(await refund()).toMatchObject({ amount: 20 })
+      expect(failures().at(-1)).toContain('€20.00 hasn’t reached them')
+      const known = failures().length
+      await check()
+      expect(failures()).toHaveLength(known)
+      // Another reason, and another card that takes it: only the rest is left.
+      await stripe.refund(session, 500)
+      await check()
+      expect(await refund()).toMatchObject({ amount: 15 })
+    })
+
+    it('never says that more is left than they paid', async () => {
+      online()
+      const { session, refund } = await paidOne()
+      for (let i = 0; i < 2; i++) await stripe.refundFails(await stripe.refund(session, 2000))
+      expect((await refund()).amount).toBeLessThanOrEqual(25)
     })
 
     it('is past when we only hear of it after another one was made', async () => {
@@ -540,7 +575,7 @@ describe('the webhook', () => {
       await stripe.refund(session, 1000)
       await check()
       expect(await one(id)).toMatchObject({ payment: 'partlyRefunded', paymentRefunded: 10 })
-      expect(await refund()).toMatchObject({ amount: 10, past: true })
+      expect(await refund()).toMatchObject({ amount: 0, past: true })
       expect(failures()).toEqual([])
     })
 
@@ -1283,12 +1318,15 @@ describe('the team', () => {
     await stripe.refundFails(await stripe.refund(first))
     await stripe.refundFails(await stripe.refund(second, 500))
     expect(await one(id)).toMatchObject({ payment: 'paid', paymentReference: intent(second), paymentProblem: { kind: 'twice', reference: intent(first), refund: { amount: 5 }, secondRefund: { amount: 25 } } })
-    expect(errors.filter((message) => /a refund of €(25|5)\.00/.test(message))).toHaveLength(2)
+    expect(errors.filter((message) => /a refund for response .+ €(25|5)\.00 hasn’t/.test(message))).toHaveLength(2)
+    const twice = () => errors.filter((message) => /was paid twice/.test(message)).length
+    expect(twice()).toBe(1)
     // They refund the one that is shown, so from now on the other one counts.
     await stripe.refund(second)
     const now = await one(id)
     expect(now).toMatchObject({ payment: 'paid', paymentReference: intent(first), paymentProblem: { refund: { amount: 25 } } })
     expect(now.paymentProblem).not.toHaveProperty('kind')
+    expect(errors.filter((message) => /a refund for response/.test(message))).toHaveLength(2)
     await stripe.refund(first)
     expect((await one(id)).payment).toBe('refunded')
   })
