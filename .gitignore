@@ -9,3 +9,4 @@ dev/.next
 dev/next-env.d.ts
 dev/AGENTS.md
 *.tsbuildinfo
+CLAUDE.md
