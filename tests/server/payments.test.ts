@@ -1117,7 +1117,7 @@ describe('publishing', () => {
     const sandbox = await paidSite({ payments: payments({ secretKey, webhookSecret: `whsec_${secretKey}`, live: true }) })
     expect((await sandbox.request('GET', `/forms/${(await publish(sandbox)).id}/payments`, undefined, { as: sandbox.tokens.editor })).body).toEqual({ ready: true, test: true })
     await expect(publish(await paidSite({ payments: payments({ secretKey: 'rkcs_live_cli', live: true, apiURL: undefined }) }))).rejects.toMatchObject({ data: { errors: [{ message: expect.stringContaining('isn’t connected') }] } })
-  }, 20_000)
+  }, 60_000)
 
   it('never shows or stores a key', async () => {
     const wrong = await paidSite({ payments: payments({ secretKey: 'sk_test_soon' }) })

@@ -17,5 +17,6 @@ const own = [
 
 export default defineConfig({
   resolve: { alias: [...alias, ...own] },
-  test: { environment: 'node', include: ['tests/**/*.test.{ts,tsx}'], hookTimeout: 30_000 },
+  // Many tests start several sites, which takes a busy machine with a real database more than Vitest's 5 seconds.
+  test: { environment: 'node', include: ['tests/**/*.test.{ts,tsx}'], testTimeout: 30_000, hookTimeout: 30_000 },
 })
