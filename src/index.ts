@@ -3,6 +3,7 @@ export { createRecord, webhook, type ActionArgs, type CreateRecordOptions, type 
 export { createMemoryStore, type RateLimitStore } from './server/rateLimit.js'
 export type { DraftArgs, DraftOptions } from './server/drafts.js'
 export { getFormsInPage } from './server/puck.js'
+export { formBlock, type PayloadFormBlockOptions } from './server/block.js'
 export { fromFormBuilder, richTextToText, type ImportedForm } from './server/importForm.js'
 export type { ServerExtension } from './server/extensions.js'
 export type { EmailSender, FormInfo, FormsPluginOptions, LiveForm, SaveArgs, SaveResult, VerifyArgs } from './server/options.js'

@@ -4,22 +4,22 @@ import type { LiveForm } from './options.js'
 import { getLiveForm } from './plugin.js'
 
 /**
- * Loads the forms a Puck page uses, for `<FormsProvider forms={…}>`. Pages then
- * arrive with their forms instead of loading them in the browser. It does not
+ * Loads the forms a page uses, for `<FormsProvider forms={…}>`. Pages then
+ * arrive with their forms instead of loading them in the browser. Takes Puck's
+ * data, and the blocks and rich text of Payload with `formBlock`. It does not
  * run `access.respond`: leave it out for forms not everyone may open. For
  * `where`, see `getLiveForm`: page data can name any form.
  */
-export async function getFormsInPage(payload: Payload, data: unknown, { block = 'Form', req, where }: { /** The name the block has in your config. */ block?: string; req?: PayloadRequest; where?: Where } = {}): Promise<Record<string, LiveForm>> {
+export async function getFormsInPage(payload: Payload, data: unknown, { block, req, where }: { /** The name the block has in your config. Default: `Form` in Puck, `form` in Payload. */ block?: string; req?: PayloadRequest; where?: Where } = {}): Promise<Record<string, LiveForm>> {
   const ids = new Set<string | number>()
   const look = (value: unknown, depth: number): void => {
     // Page data is written by editors and can be anything.
     if (depth > 60 || ids.size >= 20) return
     if (Array.isArray(value)) return value.forEach((item) => look(item, depth + 1))
     if (!isRecord(value)) return
-    if (value.type === block && isRecord(value.props) && isRecord(value.props.form)) {
-      const { id } = value.props.form
-      if (typeof id === 'string' || typeof id === 'number') ids.add(id)
-    }
+    const chosen = value.type === (block ?? 'Form') && isRecord(value.props) ? value.props.form : value.blockType === (block ?? 'form') ? value.form : undefined
+    const id = isRecord(chosen) ? chosen.id : value.blockType === undefined ? undefined : chosen
+    if (typeof id === 'string' || typeof id === 'number') ids.add(id)
     Object.values(value).forEach((item) => look(item, depth + 1))
   }
   look(data, 0)

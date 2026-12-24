@@ -1,5 +1,15 @@
 # Changelog
 
+## [0.1.3] - 2026-12-24
+
+### Added
+
+- `formBlock()` puts a form between the other blocks of a page, in Payload's `blocks` field and in rich text. `getFormsInPage` finds those forms too ([#2](https://github.com/delmaredigital/payload-forms/issues/2)).
+
+### Fixed
+
+- Leaving a page with a form no longer logs “useInsertionEffect must not schedule updates.” in Next.js ([#1](https://github.com/delmaredigital/payload-forms/issues/1)).
+
 ## [0.1.2] - 2026-12-24
 
 ### Added

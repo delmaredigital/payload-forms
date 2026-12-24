@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { cleanup, render, screen, waitFor } from '@testing-library/react'
 import { userEvent } from '@testing-library/user-event'
+import { useInsertionEffect } from 'react'
 import { renderToString } from 'react-dom/server'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { FormLoader, FormsProvider, PayloadForm, type SendBody, type SendResult } from '../../src/react/index.js'
@@ -121,4 +122,27 @@ it('notices a new link on its own', async () => {
   history.replaceState(null, '', '/?course=cake')
   dispatchEvent(new PopStateEvent('popstate'))
   await waitFor(() => expect(screen.queryByRole('textbox', { name: 'Flour' })).toBeNull())
+})
+
+it('waits until React has put a page in place, because Next.js changes the address during that', async () => {
+  const navigation = new EventTarget()
+  vi.stubGlobal('navigation', navigation)
+  const problems = vi.spyOn(console, 'error').mockImplementation(() => undefined)
+  visit('?course=cake')
+  /** What the router of Next.js does. */
+  const Address = ({ to }: { to: string }) => {
+    useInsertionEffect(() => {
+      history.pushState(null, '', to)
+      navigation.dispatchEvent(new Event('currententrychange'))
+    }, [to])
+    return null
+  }
+  const { rerender } = render(<><Address to="/?course=cake" /><PayloadForm form={form} /></>)
+  rerender(<><Address to="/?course=bread" /><PayloadForm form={form} /></>)
+  expect(await screen.findByRole('textbox', { name: 'Flour' })).toBeTruthy()
+  // And when they leave the page with the form.
+  rerender(<Address to="/elsewhere" />)
+  await new Promise((done) => setTimeout(done))
+  expect(problems.mock.calls.map(String)).toEqual([])
+  problems.mockRestore()
 })

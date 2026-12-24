@@ -1,6 +1,6 @@
 // The code samples of the docs site, so the type check notices when they no longer fit.
 import { after } from 'next/server.js'
-import { createRecord, deleteForms, formsPlugin, getLiveForm, webhook, fromFormBuilder, getFormsInPage, runFormTasks, type QuestionType } from '../../src/index.js'
+import { createRecord, deleteForms, formsPlugin, getLiveForm, webhook, fromFormBuilder, formBlock, getFormsInPage, resolveText, runFormTasks, type QuestionType } from '../../src/index.js'
 import { stripePayments } from '../../src/stripe/index.js'
 import { FormBuilder } from '../../src/admin/index.js'
 import type { ExtensionCheck, ServerExtension } from '../../src/index.js'
@@ -8,7 +8,7 @@ import { createAdminExtension, TextRow, type FormPanelProps } from '../../src/ex
 import type { Theme } from '../../src/templates/index.js'
 import { PayloadForm, FormLoader, type FieldProps, type FormToShow } from '../../src/react/index.js'
 import { createFormBlock, FormsProvider } from '../../src/puck/index.js'
-import type { Payload } from 'payload'
+import type { CollectionConfig, Payload } from 'payload'
 declare const payload: Payload, form: FormToShow
 const seatRow: QuestionType<number, { rows: number }> = {
   name: 'seatRow', kind: 'number', settings: { rows: (value) => (Number.isInteger(value) ? undefined : 'must be a whole number') },
@@ -102,4 +102,9 @@ export async function leave(id: number, data: unknown) {
   await getLiveForm(payload, 1, { searchParams: Promise.resolve({ a: '1' }) })
   await getFormsInPage(payload, data, { where })
   await deleteForms(payload, { where })
+}
+export const pages = { slug: 'pages', fields: [{ name: 'layout', type: 'blocks', blocks: [formBlock()] }] } satisfies CollectionConfig
+export async function titleOf(id: string) {
+  const definition = (await getLiveForm(payload, id))?.definition
+  return resolveText(definition?.welcome?.title) || resolveText(definition?.pages[0]?.title)
 }

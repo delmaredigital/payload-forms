@@ -7,7 +7,7 @@ import { en } from 'payload/i18n/en'
 import { es } from 'payload/i18n/es'
 import { fr } from 'payload/i18n/fr'
 import sharp from 'sharp'
-import { formsPlugin, webhook } from '@delmaredigital/payload-forms'
+import { formBlock, formsPlugin, webhook } from '@delmaredigital/payload-forms'
 import { stripePayments } from '@delmaredigital/payload-forms/stripe'
 import { people } from './extensions/people/index.ts'
 
@@ -30,6 +30,10 @@ export default buildConfig({
   collections: [
     { slug: 'users', auth: true, fields: [] },
     { slug: 'media', upload: { staticDir: path.join(dir, '.data/media') }, access: { read: () => true }, fields: [{ name: 'alt', type: 'text' }] },
+    { slug: 'pages', admin: { useAsTitle: 'title' }, access: { read: () => true }, fields: [
+      { name: 'title', type: 'text' },
+      { name: 'layout', type: 'blocks', blocks: [formBlock(), { slug: 'text', fields: [{ name: 'text', type: 'textarea' }] }] },
+    ] },
   ],
   plugins: [formsPlugin({
     formURL: '/form/:id',

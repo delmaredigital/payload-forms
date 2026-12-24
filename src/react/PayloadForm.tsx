@@ -204,9 +204,12 @@ function LiveForm(props: Omit<PayloadFormProps, 'extensions' | 'languages'>) {
   const [, look] = useReducer((count: number) => count + 1, 0)
   useEffect(() => {
     const { navigation } = window as { navigation?: EventTarget }
-    navigation?.addEventListener('currententrychange', look)
-    addEventListener('popstate', look)
-    return () => { navigation?.removeEventListener('currententrychange', look); removeEventListener('popstate', look) }
+    let here = true
+    // Next.js changes the address while React is putting a page in place, and nothing may ask for a render during that.
+    const later = () => queueMicrotask(() => { if (here) look() })
+    navigation?.addEventListener('currententrychange', later)
+    addEventListener('popstate', later)
+    return () => { here = false; navigation?.removeEventListener('currententrychange', later); removeEventListener('popstate', later) }
   }, [])
   const link = typeof location === 'undefined' ? '' : location.search
   /** Newer than `values` while several changes arrive before the next render. */

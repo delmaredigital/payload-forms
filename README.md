@@ -25,7 +25,7 @@ A visual form builder plugin for [Payload CMS](https://payloadcms.com). Editors 
 - **File uploads** that only your team can open
 - **Published versions:** every response stays tied to the form the visitor saw
 - **Several tenants** on one site, each with their own forms and responses
-- **React component and Puck block** to show forms
+- **React component, and a block** for Payload's pages and rich text or for Puck, to show forms
 - **Extensions** that add question types, actions, settings and panels as one package
 
 ## Forms people enjoy filling in
@@ -99,13 +99,24 @@ npx payload migrate
 import config from '@payload-config'
 import { notFound } from 'next/navigation'
 import { getPayload } from 'payload'
-import { getLiveForm } from '@delmaredigital/payload-forms'
+import { cache } from 'react'
+import { getLiveForm, resolveText } from '@delmaredigital/payload-forms'
 import { PayloadForm } from '@delmaredigital/payload-forms/react'
 
 type Props = { params: Promise<{ id: string }>; searchParams: Promise<Record<string, string | string[]>> }
 
-export default async function Page({ params, searchParams }: Props) {
-  const form = await getLiveForm(await getPayload({ config }), (await params).id, { searchParams })
+// One read for the page and its title.
+const load = cache(async ({ params, searchParams }: Props) =>
+  getLiveForm(await getPayload({ config }), (await params).id, { searchParams }))
+
+export async function generateMetadata(props: Props) {
+  const definition = (await load(props))?.definition
+  const title = resolveText(definition?.welcome?.title) || resolveText(definition?.pages[0]?.title)
+  return title ? { title } : {}
+}
+
+export default async function Page(props: Props) {
+  const form = await load(props)
   return form ? <PayloadForm form={form} fullPage /> : notFound()
 }
 ```
