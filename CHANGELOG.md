@@ -41,13 +41,13 @@
 - MongoDB, with and without a replica set. All server tests also run on a MongoDB 8.2 server, on Payload 3 and 4.
   - Payload's adapter leaves out some conditions, such as `{ 'tenant.name': { exists: false } }`. In your rules, the plugin looks these up itself.
 
-### Security
+### Changed
 
-- Payload leaves out a condition it can't read, so a rule such as `{ tenant: { in: user.tenants } }` showed everything to someone whose `tenants` is missing. The same went for an operator that doesn't exist, also inside a condition as a value (`{ contains: { … } }`), and an id that can't be one could match forms without any. On SQL databases it also went for what comes after some operators in one condition, such as `{ not_equals: 'a', equals: 'b' }`. In the rules you give the plugin (`access` and `overrides`), and in the `where` of `getLiveForm`, `getFormsInPage` and `deleteForms`, nothing meets what can't be read now, and every operator counts. The log names what can't be read.
+- Your access rules are read more strictly than Payload reads them. Payload leaves out a condition it can't read, in any collection, so a rule such as `{ tenant: { in: user.tenants } }` showed everything to someone whose `tenants` is missing. The same went for an operator that doesn't exist, also inside a condition as a value (`{ contains: { … } }`), and an id that can't be one could match forms without any. On SQL databases it also went for what comes after some operators in one condition, such as `{ not_equals: 'a', equals: 'b' }`. In the rules you give the plugin (`access` and `overrides`), and in the `where` of `getLiveForm`, `getFormsInPage` and `deleteForms`, nothing meets what can't be read now, and every operator counts. The log names what can't be read.
   - A missing part, such as `{ or: [undefined] }`, counts as not met, and so does what the databases read in different ways: `near`, `null` in a list of relationships, `null` with "more" or "less than", and anything but `equals` for which collection a relationship points to.
   - Rules that another plugin adds after `formsPlugin` still go to Payload as they are, except where they decide who sees what belongs to a form.
 - In the same places, `{ or: [] }` now matches nothing. This differs from Payload on purpose, which reads it as no condition: `{ or: user.teams.map(…) }` showed everything to someone without teams. `{ and: [] }` is still no condition.
-- A rule on forms that says "not" about a field with several values, or asks for forms without a value, showed more responses, files, follow-ups and versions than forms. The forms are asked first now. That also means a rule can allow several thousand forms per person, not tens of thousands: beyond that, the database refuses the list, and nothing is shown.
+- A rule can allow several thousand forms per person, not tens of thousands: beyond that, the database refuses the list, and nothing is shown.
 - What a rule looks at in a localized field now counts in the site's default language. Before, `?locale=` in a request chose the language, and with it what the rule saw.
 
 ### Fixed
