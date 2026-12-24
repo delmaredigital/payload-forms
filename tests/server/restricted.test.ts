@@ -2,7 +2,8 @@ import { mkdtempSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { createLocalReq } from 'payload'
+import * as payloads from 'payload'
+import type { PayloadRequest } from 'payload'
 import { beforeAll, describe, expect, it, vi } from 'vitest'
 import type { FormAction, FormDefinition } from '../../src/index.js'
 import { createSite, type Site } from './fixture.js'
@@ -107,14 +108,16 @@ describe.each([['as they are', undefined], ['encrypted', true]])('restricted ans
     }
   })
 
-  it.skipIf(process.env.PAYLOAD_MAJOR === '4')('stay out of GraphQL', async () => {
+  it('stay out of GraphQL', async () => {
     // It comes with @payloadcms/next.
-    const near = createRequire(createRequire(import.meta.url).resolve('@payloadcms/next/routes'))
+    const near = createRequire(createRequire(process.env.PAYLOAD_MAJOR === '4' ? new URL('../../compat/payload-4/package.json', import.meta.url) : import.meta.url).resolve('@payloadcms/next/routes'))
     const [{ configToSchema }, { graphql }] = await Promise.all([import(near.resolve('@payloadcms/graphql')), import(near.resolve('graphql'))])
     const { schema } = configToSchema(site.config)
     const ask = async (email: string, source: string) => {
       const { docs: [user] } = await site.payload.find({ collection: 'users', where: { email: { equals: email } }, overrideAccess: true } as never) as any
-      const req = await createLocalReq({ user: { ...user, collection: 'users' } }, site.payload)
+      // Payload 4 only has the second, and takes `payload` with the rest. Payload 3 has one by that name for something else.
+      const { createPayloadRequest, createLocalReq = createPayloadRequest } = payloads as unknown as Record<string, (options: object, payload: unknown) => Promise<PayloadRequest>>
+      const req = await createLocalReq!({ user: { ...user, collection: 'users' }, payload: site.payload }, site.payload)
       return JSON.stringify(await graphql({ schema, source, contextValue: { req, headers: {} } }))
     }
     const all = '{ FormResponses { docs { answers } } FormDeliveries { docs { response { answers withheld } } } }'

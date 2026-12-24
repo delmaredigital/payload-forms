@@ -10,6 +10,7 @@ import { safeMessage } from './log.js'
 import { alone, isMongo } from './mongo.js'
 import type { FormsContext } from './options.js'
 import { deliver } from './followUps.js'
+import { withoutAuthors } from './payloads.js'
 import { settleOverdue } from './payments.js'
 import { settleStarted } from './responses.js'
 import { updateIf } from './updateIf.js'
@@ -341,6 +342,7 @@ export const placesCollection = (slug: string): CollectionConfig => ({
   admin: { hidden: true },
   access: { create: nobody, read: nobody, update: nobody, delete: nobody },
   versions: false,
+  ...withoutAuthors,
   lockDocuments: false,
   fields: [
     // The id of the form.

@@ -4,6 +4,9 @@
 
 ### Added
 
+- Payload 4, from 4.0.0-beta.15. The same package works on Payload 3 and 4, and on 3 nothing changes. Before you move a site, read [Upgrade to Payload 4](https://plugins.delmaredigital.com/docs/forms/payload-4).
+  - Published forms stay live, also on a site with several languages. Only if you gave `forms` a localized field of your own does Payload 4 keep the status per language, and then there is one step to do.
+  - A form is still published and unpublished in every language at once.
 - Payments with Stripe: a form can ask for a set price, a calculated one, or an amount people enter, such as a donation. Visitors pay on Stripe's own page, so no card number reaches your site. `payments: stripePayments({ … })`, from `@delmaredigital/payload-forms/stripe`.
   - It needs the package `stripe`, version 23, which is an optional peer dependency. Sites without payments don't need it.
   - With `payments`, responses get new columns, so Postgres and SQLite need a migration. Without, payments add none, but see “Fixed” below for one that every site needs. Set `serverURL` in your Payload config too, and `formURL` to send links to the payment page.
@@ -53,6 +56,7 @@
   - The status of a follow-up in the log (`form-deliveries`) has a default value in the database now. Every site on Postgres or SQLite needs a migration for it.
   - While developing on SQLite, where Payload changes the database by itself, the first start can stop with “index … already exists”. Nothing is lost: start it again.
 - On a MongoDB replica set, saving or deleting a response no longer fails when something else changes it at the same moment. It starts again by itself, with your hooks too. The Local API and GraphQL still give MongoDB's error.
+- Restoring a version of a form that differs from the published one only in its settings, such as how long responses are kept, no longer fails with “The following fields are invalid: Number, Definition”.
 - On a database without transactions, deleting a response no longer reports a failure when the response is gone and only its place could not be given back yet.
 
 ## [0.0.3] - 2026-12-23

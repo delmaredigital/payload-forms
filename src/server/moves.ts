@@ -4,6 +4,7 @@ import { addedFields, byOwner, fieldsIn, formMatches, isAdminUser, locate, mayDe
 import { exactly, NOTHING } from './exactly.js'
 import { latestVersion } from './live.js'
 import type { FormsContext } from './options.js'
+import { ask } from './payloads.js'
 import { isLocalized, plain } from './readable.js'
 
 /** Whether someone would notice where the form belongs: it has responses, or files on their way to one. */
@@ -50,20 +51,20 @@ export const noteRestore: CollectionBeforeOperationHook = ({ args, operation, re
 export const keepInReach = (context: FormsContext): CollectionBeforeChangeHook => async ({ data, operation, originalDoc, overrideAccess, req }) => {
   if (overrideAccess) return data
   const { access, flattenedFields } = req.payload.collections[context.slugs.forms]!.config
-  const manage = await (context.options.access?.manage ?? isAdminUser)({ req })
+  const manage = await ask(context.options.access?.manage ?? isAdminUser, context.slugs.forms, { req })
   if (operation !== 'update') {
     // Whether it is theirs is asked once it exists. See `afterChange`.
-    refuseLocalized(req, [manage, await access.create({ req, data }), await access.update({ req })].flatMap((query) => (isRecord(query) ? fieldsIn(query as Where) : [])), flattenedFields)
+    refuseLocalized(req, [manage, await ask(access.create, context.slugs.forms, { req, data }), await ask(access.update, context.slugs.forms, { req })].flatMap((query) => (isRecord(query) ? fieldsIn(query as Where) : [])), flattenedFields)
     return data
   }
   const id = originalDoc.id as number | string
   // Payload asked before, but a rule can look at the form or at what is sent. A published version that is restored
   // as a draft still says that it is published here.
   const result = req.context.payloadFormsRestoresDraft ? { ...data, _status: 'draft' } : data
-  let allowed = await access.update({ req, id, data: result })
+  let allowed = await ask(access.update, context.slugs.forms, { req, id, data: result })
   // Payload has filled in everything that wasn't sent. A rule that looks at which fields someone changes has to
   // see only those. Of a version that is restored, Payload's own check saw nothing, so there the full one counts.
-  if (!allowed && !req.context.payloadFormsRestores) allowed = await access.update({ req, id, data: changesTo(originalDoc, result) })
+  if (!allowed && !req.context.payloadFormsRestores) allowed = await ask(access.update, context.slugs.forms, { req, id, data: changesTo(originalDoc, result) })
   if (!allowed) throw new APIError('You can’t make this change to the form.', 403, null, true)
   // `access.manage` decides who gets the responses, also when a site lets more people edit its forms.
   const queries = [manage, allowed].filter((query): query is Where => isRecord(query))

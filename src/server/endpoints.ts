@@ -17,6 +17,7 @@ import { newId } from './ids.js'
 import { finishDeletions } from './deletions.js'
 import { alone, startSteps } from './mongo.js'
 import { belongsTo, checkPayment, clearRefused, keepOrphan, noteRefused, pay, PAYMENT_LABELS, paymentStatus, payingLink, readToken, readyFor, RETURN, returnPage, sayNotReady, settleOverdue, settlePayment, startPayment, stopPaying, tokenOf, warningsFor, type PaymentStatus, type Startable } from './payments.js'
+import { ask } from './payloads.js'
 import { openRegister, placesNow, type Booking, type Full } from './places.js'
 import { cancel, complete, digestOf, findStarted, lookAgain, settleStarted, type Completed, type StartedResponse, type Todo } from './responses.js'
 import { createMemoryStore } from './rateLimit.js'
@@ -631,7 +632,7 @@ export function createResponseEndpoints(context: FormsContext): Endpoint[] {
     },
   }
   async function mayUpdate(payload: Payload, req: PayloadRequest, id: string) {
-    const allowed = await payload.collections[slugs.responses]!.config.access.update({ req, id })
+    const allowed = await ask(payload.collections[slugs.responses]!.config.access.update, slugs.responses, { req, id })
     if (!allowed) return false
     const where = { id: { equals: id } }
     const readable = await payload.count({ collection: slugs.responses, where, req, overrideAccess: false })

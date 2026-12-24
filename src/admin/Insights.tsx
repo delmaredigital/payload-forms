@@ -5,6 +5,7 @@ import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'rea
 import { AdminLanguage } from './AdminLanguage.js'
 import { labelOf, questionsOf, useSettings, useTypes, type Version } from './Responses.js'
 import type { Request } from './request.js'
+import { useTitle } from './useTitle.js'
 import { plain, sayAnswer } from '../builder/meta.js'
 import * as ops from '../builder/ops.js'
 import { builderStyles } from '../builder/styles.js'
@@ -40,7 +41,8 @@ const wording = ({ locale }: Translate) => {
 export const FormInsights = () => <AdminLanguage><InsightsTab /></AdminLanguage>
 function InsightsTab() {
   const t = useT()
-  const { id, collectionSlug, title } = useDocumentInfo()
+  const { id, collectionSlug } = useDocumentInfo()
+  const { title } = useTitle()
   const { settings, request } = useSettings(collectionSlug)
   if (id === undefined || !settings) return null
   return (

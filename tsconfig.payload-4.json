@@ -1,0 +1,16 @@
+{
+  // The build and the tests, checked against the copy of Payload 4 in compat/.
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "paths": {
+      "@delmaredigital/payload-forms": ["./src/index.js"], "@delmaredigital/payload-forms/*": ["./src/*/index.js"],
+      "payload": ["./compat/payload-4/node_modules/payload/dist/index.d.ts"],
+      "payload/*": ["./compat/payload-4/node_modules/payload/dist/exports/*.d.ts"],
+      "@payloadcms/ui": ["./compat/payload-4/node_modules/@payloadcms/ui/dist/exports/client/index.d.ts"],
+      "@payloadcms/db-mongodb": ["./compat/payload-4/node_modules/@payloadcms/db-mongodb/dist/index.d.ts"],
+      "@payloadcms/db-postgres": ["./compat/payload-4/node_modules/@payloadcms/db-postgres/dist/index.d.ts"],
+      "@payloadcms/db-sqlite": ["./compat/payload-4/node_modules/@payloadcms/db-sqlite/dist/index.d.ts"],
+      "@payloadcms/plugin-multi-tenant": ["./compat/payload-4/node_modules/@payloadcms/plugin-multi-tenant/dist/index.d.ts"]
+    }
+  }
+}

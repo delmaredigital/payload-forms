@@ -2,6 +2,7 @@ import type { Access, CollectionConfig, CollectionSlug, FlattenedField, PayloadR
 import { isRecord } from '../core/util.js'
 import { exactly } from './exactly.js'
 import type { FormsContext } from './options.js'
+import { ask } from './payloads.js'
 
 /** Sites often have customer logins too, so being signed in is not enough. */
 export const isAdminUser: Access = ({ req }) => Boolean(req.user) && req.user?.collection === req.payload.config.admin.user
@@ -48,7 +49,7 @@ async function rulesOf({ options, slugs }: FormsContext, operation: 'read' | 'up
   const wheres: Where[] = []
   // Without an id: it would be the one of the response, and not of the form.
   for (const rule of [options.access?.manage ?? isAdminUser, req.payload.collections[slugs.forms]!.config.access[operation]]) {
-    const allowed = await rule({ req })
+    const allowed = await ask(rule, slugs.forms, { req })
     if (!allowed) return false
     if (typeof allowed === 'object') wheres.push(allowed)
   }
@@ -75,7 +76,7 @@ export async function mayReadLike(context: FormsContext, req: PayloadRequest, id
 }
 /** Whether someone may delete all responses of this form. It asks the responses, because a site can have its own rule for them. */
 export async function mayDeleteResponses({ slugs }: FormsContext, req: PayloadRequest, id: number | string): Promise<boolean> {
-  const allowed = await req.payload.collections[slugs.responses]!.config.access.delete({ req })
+  const allowed = await ask(req.payload.collections[slugs.responses]!.config.access.delete, slugs.responses, { req })
   if (allowed === true) return true
   const { docs } = await req.payload.find({ collection: slugs.responses, where: { form: { equals: id } }, depth: 0, pagination: false, select: {}, req, overrideAccess: true })
   if (!allowed) return !docs.length
@@ -90,7 +91,7 @@ export async function mayDeleteResponses({ slugs }: FormsContext, req: PayloadRe
 }
 /** Whether a user may see a document of another collection. Its rule is the site's own. */
 export async function maySee(req: PayloadRequest, collection: CollectionSlug, id: number | string): Promise<boolean> {
-  const allowed = await req.payload.collections[collection]!.config.access.read({ req, id })
+  const allowed = await ask(req.payload.collections[collection]!.config.access.read, collection, { req, id })
   if (!allowed) return false
   const { totalDocs } = await req.payload.count({ collection, where: { and: [{ id: { equals: id } }, ...(typeof allowed === 'object' ? [await exactly(req, collection, allowed)] : [])] }, req, overrideAccess: true })
   return totalDocs > 0

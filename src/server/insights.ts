@@ -9,6 +9,7 @@ import { readJson, reply } from './http.js'
 import { findLive, toId, type VersionDoc } from './live.js'
 import { safeMessage } from './log.js'
 import type { FormInfo, FormsContext } from './options.js'
+import { ask } from './payloads.js'
 import { createMemoryStore, type RateLimitStore } from './rateLimit.js'
 import { ACCEPTED } from './responses.js'
 import { restrictedIn, revealing, seesRestrictedOn } from './restricted.js'
@@ -155,10 +156,10 @@ export function createInsightsEndpoints(context: FormsContext, { limit, mayRespo
 
   /** Whether a form without responses may tell something. A site's own rule can't be asked about responses that aren't there, so only a plain yes counts. */
   async function isTold(req: PayloadRequest): Promise<boolean> {
-    const rule = await req.payload.collections[slugs.responses]!.config.access.read({ req })
+    const rule = await ask(req.payload.collections[slugs.responses]!.config.access.read, slugs.responses, { req })
     if (typeof rule !== 'object') return rule
     // The plugin's own rule asks the form, as `mayReadLike` just did. Payload can have wrapped it, so what counts is what it says.
-    const form = await likeForm(context, 'read')({ req })
+    const form = await ask(likeForm(context, 'read'), slugs.responses, { req })
     return Boolean(form) && stableStringify(rule) === stableStringify({ and: [...(typeof form === 'object' ? [form] : []), ACCEPTED] })
   }
 

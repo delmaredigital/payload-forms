@@ -471,7 +471,7 @@ describe('what a rule on forms means for what belongs to them', () => {
   it('nor by keeping one language as a draft', async () => {
     const site = await createSite({
       overrides: { forms: (collection) => ({ ...collection, versions: { ...(collection.versions as object), drafts: { ...((collection.versions as { drafts: object }).drafts), localizeStatus: true } }, access: { ...collection.access, delete: () => false }, fields: [...collection.fields, { name: 'intro', type: 'text', localized: true }] } as CollectionConfig) },
-    }, { plugins: [(config) => ({ ...config, experimental: { ...config.experimental, localizeStatus: true }, localization: { locales: ['en', 'de'], defaultLocale: 'en', fallback: false } })] })
+    }, { plugins: [(config) => ({ ...config, ...{ experimental: { localizeStatus: true } }, localization: { locales: ['en', 'de'], defaultLocale: 'en', fallback: false } })] })
     for (const query of ['', '&locale=de', '&locale=all', '&draft=true']) for (const _status of ['draft', 'published', undefined]) {
       const { id } = await site.createForm({ keepDays: 30 })
       await site.payload.update({ collection: 'forms' as never, id, locale: 'de', data: { _status: 'published' } as never, overrideAccess: true })

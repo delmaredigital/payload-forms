@@ -1,5 +1,6 @@
 import type { CollectionSlug, FlattenedBlock, FlattenedField, Payload } from 'payload'
 import * as shared from 'payload/shared'
+import { oneOf } from '../core/oneOf.js'
 import { isRecord } from '../core/util.js'
 import { isMongo } from './mongo.js'
 
@@ -10,7 +11,7 @@ import { isMongo } from './mongo.js'
 
 const LISTS = ['in', 'not_in', 'all']
 /** Operators that take a condition on what a relationship points to. Payload 4 has more of them. */
-const NESTED = (shared as { hasManyRelationshipOperatorSet?: ReadonlySet<string> }).hasManyRelationshipOperatorSet ?? new Set(['contains'])
+const NESTED = oneOf<ReadonlySet<string>>(shared, 'hasManyRelationshipOperatorSet') ?? new Set(['contains'])
 
 /** Throws when a condition has no operator, or one that isn't there. */
 export function assertOperators(condition: unknown): asserts condition is Record<string, unknown> {
@@ -94,7 +95,7 @@ export function isLocalized({ blocks }: Payload, path: string, fields: readonly 
     const found = inside.filter(({ name }) => name === part)
     if (found.some((field) => 'localized' in field && field.localized)) return true
     // Blocks can each have a field of that name.
-    inside = found.flatMap((field) => (field.type === 'blocks' ? (field.blockReferences ?? field.blocks).flatMap((block) => (typeof block === 'string' ? blocks[block as never] as unknown as FlattenedBlock : block).flattenedFields) : 'flattenedFields' in field ? field.flattenedFields : []))
+    inside = found.flatMap((field) => (field.type === 'blocks' ? ((field as { blockReferences?: typeof field.blocks }).blockReferences ?? field.blocks).flatMap((block) => (typeof block === 'string' ? blocks[block as never] as unknown as FlattenedBlock : block).flattenedFields) : 'flattenedFields' in field ? field.flattenedFields : []))
   }
   return false
 }

@@ -2,6 +2,7 @@ import type { CollectionConfig, Payload, PayloadRequest } from 'payload'
 import { idField } from './ids.js'
 import { alone } from './mongo.js'
 import type { FormsContext, LiveForm } from './options.js'
+import { withoutAuthors } from './payloads.js'
 import { inTurn } from './turns.js'
 import { updateIf } from './updateIf.js'
 
@@ -64,6 +65,7 @@ export const countsCollection = (slug: string): CollectionConfig => ({
   admin: { hidden: true },
   access: { create: nobody, read: nobody, update: nobody, delete: nobody },
   versions: false,
+  ...withoutAuthors,
   lockDocuments: false,
   // The time of the last visit could be matched with a response.
   timestamps: false,
