@@ -1,5 +1,3 @@
-'use client'
-
 import type { CSSProperties } from 'react'
 import { FormLoader, type FormLoaderProps } from '../react/FormLoader.js'
 

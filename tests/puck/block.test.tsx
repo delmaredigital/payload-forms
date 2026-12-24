@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { Render, type Config } from '@puckeditor/core'
 import { cleanup, render, screen } from '@testing-library/react'
+import { readFile } from 'node:fs/promises'
 import { renderToString } from 'react-dom/server'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createFormBlock, FormsProvider } from '../../src/puck/index.js'
@@ -35,6 +36,12 @@ describe('the Puck block', () => {
     expect(fetch).toHaveBeenLastCalledWith('/api/forms/a%2Fb%3Fc/live', expect.anything())
     cleanup()
     for (const broken of [null, undefined, 'x', 4, [], { id: {} }]) { render(<Render config={config} data={page(broken)} />); cleanup() }
+  })
+  it('can be made on the server, where payload-puck reads the config that renders pages', async () => {
+    // A function from a "use client" module can't be called there. What it renders can be one.
+    const source = (file: string) => readFile(`src/${file}`, 'utf8')
+    expect(await source('puck/index.tsx')).not.toContain('use client')
+    expect(await source('react/FormLoader.tsx')).toMatch(/^'use client'/)
   })
   it('keeps only which form it is', async () => {
     const { form } = createFormBlock().fields

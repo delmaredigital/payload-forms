@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.1.1] - 2026-12-23
+
+### Fixed
+
+- `createFormBlock()` works in a config that is read on the server, as payload-puck's `PageRenderer` and `HybridPageRenderer` do. Before, the build stopped with “Attempted to call createFormBlock() from the server but createFormBlock is on the client”.
+
 ## [0.1.0] - 2026-12-23
 
 ### Added
