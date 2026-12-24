@@ -1400,7 +1400,7 @@ describe('the team', () => {
     const paid = async () => {
       const session = sessionIn((await send(id)).body.payment.url)
       await stripe.pay(session)
-      return { session, response: (await site.payload.find({ collection: 'form-responses', where: { form: { equals: id } }, sort: '-createdAt', limit: 1 })).docs[0]!.id }
+      return { session, response: (await site.payload.find({ collection: 'form-responses', where: { form: { equals: id } }, sort: '-createdAt', limit: 1, overrideAccess: true })).docs[0]!.id }
     }
     await send(id)
     await paid()
