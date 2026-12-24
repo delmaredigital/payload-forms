@@ -1,7 +1,7 @@
 {
   "name": "@delmaredigital/payload-forms",
   "version": "0.1.0",
-  "description": "Visual form builder plugin for Payload CMS: rules, themes, templates, follow-up emails and webhooks, and a responses inbox",
+  "description": "Visual form builder plugin for Payload CMS: rules, themes, templates, payments, waiting lists, follow-up emails and webhooks, and a responses inbox",
   "type": "module",
   "license": "MIT",
   "exports": {
