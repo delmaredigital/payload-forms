@@ -5,6 +5,7 @@ import { userEvent } from '@testing-library/user-event'
 import { afterEach, expect, it, vi } from 'vitest'
 import { FormLoader, FormsProvider, PayloadForm, defaultTexts, type VisitorExtension } from '../../src/react/index.js'
 import { de } from '../../src/languages/de.js'
+import { deInformal } from '../../src/languages/de-informal.js'
 import { fr } from '../../src/languages/fr.js'
 
 afterEach(() => { cleanup(); sessionStorage.clear(); vi.unstubAllGlobals() })
@@ -12,7 +13,8 @@ const holes = (text: string) => [...text.matchAll(/\{\w+\}/g)].map(([hole]) => h
 
 const codes = readdirSync('src/languages').map((file) => file.replace('.ts', ''))
 it.each(codes)('%s has every text, with the same values in it', async (code) => {
-  const texts = (await import(`../../src/languages/${code}.ts`))[code] as Record<string, string>
+  // `de-informal` has `deInformal`.
+  const texts = (await import(`../../src/languages/${code}.ts`))[code.replace(/-(\w)/, (_, letter: string) => letter.toUpperCase())] as Record<string, string>
   expect(Object.keys(texts).sort()).toEqual(Object.keys(defaultTexts).sort())
   for (const [key, text] of Object.entries(texts)) {
     expect([key, holes(text)]).toEqual([key, holes(defaultTexts[key]!)])
@@ -21,6 +23,13 @@ it.each(codes)('%s has every text, with the same values in it', async (code) => 
     expect(text).not.toMatch(/["']/)
     if (text.length > 12) expect(text).not.toBe(defaultTexts[key])
   }
+})
+
+it('has an informal German that never turns formal', () => {
+  // “Sie” can also mean “they”. Those sentences are worded without it, so that this needs no exceptions.
+  for (const text of Object.values(deInformal)) expect(text).not.toMatch(/\b(Sie|Ihnen|Ihr(e[mnrs]?)?)\b/)
+  // Whatever addresses someone formally in the other one has to be different here.
+  for (const [key, text] of Object.entries(de)) if (/\b(Sie|Ihnen|Ihr(e[mnrs]?)?)\b/.test(text)) expect(deInformal[key]).not.toBe(text)
 })
 
 const form = { id: 7, version: 1, definition: { pages: [{ id: 'p', questions: [{ id: 'name', type: 'shortText', label: 'Name', required: true }] }] } }
@@ -36,6 +45,12 @@ it('uses the language of the form, and the nearest one there is', async () => {
   // Nothing for this one, so English rather than another foreign language.
   rerender(<FormsProvider languages={languages}><PayloadForm form={form} locale="sv" /></FormsProvider>)
   expect(screen.getByRole('button', { name: 'Send' })).toBeTruthy()
+})
+
+it('takes the informal German under the same language', async () => {
+  render(<FormsProvider languages={{ de: deInformal }}><PayloadForm form={form} locale="de-CH" /></FormsProvider>)
+  await userEvent.click(screen.getByRole('button', { name: 'Senden' }))
+  expect(screen.getByText('Bitte beantworte diese Frage.')).toBeTruthy()
 })
 
 it('lets the site say it differently, and leaves an extension’s words where nobody translated them', () => {

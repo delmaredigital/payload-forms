@@ -5,6 +5,7 @@
 ### Added
 
 - Emails can say whether someone has a place or waits for one: insert “Place or waiting list” into the subject or the message. One email to your team can then cover both.
+- Informal German (“du”) for visitors: `deInformal` from `@delmaredigital/payload-forms/languages/de-informal`.
 
 ### Fixed
 
