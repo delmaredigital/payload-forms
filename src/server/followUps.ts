@@ -3,6 +3,7 @@ import { commitTransaction, initTransaction, killTransaction, type Payload, type
 import { answersIn, extensionOf, hideAnswers, isRecord, misfits, missingTypes, outdated, readAnswers, ruleHolds, writeEmail, type AnsweredQuestion, type Answers, type Evaluation, type FileAnswer, type FollowUp, type FormDefinition } from '../core/index.js'
 import { own } from '../core/util.js'
 import type { FormAction } from './actions.js'
+import { emailWords } from './emailWords.js'
 import { isEncrypted } from './encrypt.js'
 import { newId } from './ids.js'
 import { followUpsOf, latestVersion, type VersionDoc } from './live.js'
@@ -177,7 +178,9 @@ async function run(context: FormsContext, payload: Payload, { id, form: formId, 
   if (gone.length) throw new PlainError(`This site no longer has these question types: ${gone.join(', ')}.`)
   const wrong = misfits(answered, types, context.custom)
   if (wrong.length) throw new PlainError(`The settings of these questions are no longer valid: ${wrong.join(', ')}.`)
-  const questions = readAnswers(version.definition, answers, types, locale).map((question) => (restricted.includes(question.id) ? { ...question, restricted: true as const } : question))
+  // Like the questions and choices around them. Actions get the same words everywhere, because a receiver may compare them.
+  const say = emailWords(payload, locale, emailLocale)
+  const questions = readAnswers(version.definition, answers, types, locale, followUp.type === 'email' ? [say('Yes'), say('No')] : undefined).map((question) => (restricted.includes(question.id) ? { ...question, restricted: true as const } : question))
   // Kept for the caller, which must not write any of it into an error message.
   const remember = (value: unknown): void => { if (typeof value === 'string') typed.push(value); else if (typeof value === 'object' && value) Object.values(value).forEach(remember) }
   questions.forEach(({ answer, text }) => { remember(answer); remember(text) })

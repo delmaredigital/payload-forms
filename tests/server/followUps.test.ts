@@ -1,7 +1,7 @@
 import { createServer, type Server } from 'node:http'
 import { createHmac } from 'node:crypto'
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
-import { createRecord, runFormTasks, webhook, type FollowUp, type FormAction } from '../../src/index.js'
+import { createRecord, runFormTasks, webhook, type FollowUp, type FormAction, type FormDefinition } from '../../src/index.js'
 import { newId } from '../../src/server/ids.js'
 import { createSite, definition, key, transactions, type Site } from './fixture.js'
 
@@ -97,6 +97,31 @@ describe('emails', () => {
     const id = await send([email({ when })], { email: 'ada@example.com', diet: 'none' })
     expect(mail).not.toHaveBeenCalled()
     expect(await deliveries(id)).toEqual([])
+  })
+})
+
+describe('yes and no in emails', () => {
+  const asked: FormDefinition = { pages: [{ id: 'p1', questions: [
+    { id: 'email', type: 'email', label: 'Email', required: true },
+    { id: 'news', type: 'checkbox', label: { en: 'News?', de: 'Neuigkeiten?' } }, { id: 'lunch', type: 'checkbox', label: { en: 'Lunch?', de: 'Mittagessen?' } },
+  ] }] }
+  const answers = { email: 'ada@example.com', news: true, lunch: false }
+  const sendIn = async (locale: string | undefined, followUps: FollowUp[]) => {
+    const { id } = await site.createForm({ definition: asked, followUps })
+    expect(await site.submit(id, { answers, ...(locale && { locale }) })).toMatchObject({ status: 200, body: { ok: true } })
+  }
+
+  it.each([['de', 'Neuigkeiten?\nJa\n\nMittagessen?\nNein'], ['de_AT', 'Neuigkeiten?\nJa\n\nMittagessen?\nNein'], ['en-GB', 'News?\nYes\n\nLunch?\nNo'], ['sv', 'News?\nYes\n\nLunch?\nNo'], [undefined, 'News?\nYes\n\nLunch?\nNo']])('are in the language of the answers around them: %s', async (locale, list) => {
+    await sendIn(locale, [email(), email({ id: 'visitor', to: { question: 'email' } })])
+    // Also in the one for the team.
+    expect(mail).toHaveBeenCalledTimes(2)
+    for (const [{ text }] of mail.mock.calls) expect(text).toContain(list)
+  })
+
+  it('stay as they are for actions and webhooks, which may compare them', async () => {
+    await sendIn('de', [action('crm'), action('custom', { inputs: { diet: 'news' } } as never)])
+    expect(JSON.parse(seenByHook[0]!.body).data.response.questions.slice(1)).toMatchObject([{ question: 'Neuigkeiten?', answer: true, text: 'Yes' }, { answer: false, text: 'No' }])
+    expect(run.mock.calls[0]![0]).toMatchObject({ inputs: { diet: true }, sources: { diet: { text: 'Yes' } } })
   })
 })
 

@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.1.5] - Unreleased
+
+### Fixed
+
+- Emails say “Yes” and “No” in the language of the answers around them. Actions and webhooks get them as before.
+
 ## [0.1.4] - 2026-12-24
 
 ### Changed
