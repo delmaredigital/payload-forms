@@ -2,6 +2,10 @@
 
 ## [0.1.5] - Unreleased
 
+### Added
+
+- Emails can say whether someone has a place or waits for one: insert “Place or waiting list” into the subject or the message. One email to your team can then cover both.
+
 ### Fixed
 
 - Emails say “Yes” and “No” in the language of the answers around them. Actions and webhooks get them as before.

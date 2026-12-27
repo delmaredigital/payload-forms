@@ -1,5 +1,5 @@
 import { useLayoutEffect, useRef } from 'react'
-import { fitsInput, isEmail, mentionsPayment, PAYMENT_AMOUNT, PAYMENT_LINK, type ActionFollowUp, type ActionInfo, type ActionInput, type EmailFollowUp, type FollowUp, type LocalizedText, type Question } from '../core/index.js'
+import { fitsInput, isEmail, mentionsPayment, mentionsPlace, PAYMENT_AMOUNT, PAYMENT_LINK, PLACE, placeLimits, type ActionFollowUp, type ActionInfo, type ActionInput, type EmailFollowUp, type FollowUp, type LocalizedText, type Question } from '../core/index.js'
 import { useEditor } from './editor.js'
 import { nameOf } from './meta.js'
 import * as ops from './ops.js'
@@ -8,8 +8,8 @@ import { createT, useT } from './translate.js'
 import { IconButton, Row, Select, SelectRow, TextRow } from './ui.js'
 
 /** Answers are stored by id. People see the question instead: `{{Your name}}`. */
-export function answerNames(questions: readonly Question[], name: (question: Question) => string, t = createT(), paid = false) {
-  const byId = new Map([['answers', t('All answers')], ...(paid ? [[PAYMENT_AMOUNT, t('Amount to pay')], [PAYMENT_LINK, t('Link to pay')]] as const : [])])
+export function answerNames(questions: readonly Question[], name: (question: Question) => string, t = createT(), { paid = false, limited = false } = {}) {
+  const byId = new Map([['answers', t('All answers')], ...(paid ? [[PAYMENT_AMOUNT, t('Amount to pay')], [PAYMENT_LINK, t('Link to pay')]] as const : []), ...(limited ? [[PLACE, t('Place or waiting list')]] as const : [])])
   const taken = new Set(byId.values())
   for (const question of questions) {
     const base = name(question).replace(/[{}\n]/g, ' ').trim() || t('Untitled')
@@ -59,8 +59,9 @@ export function FollowUps({ followUps, actions, me, title, onChange }: {
   const emails = asked.filter(({ type }) => type === 'email')
   const waitingList = definition.places?.waitingList === true
   const name = (question: Question) => nameOf(question, words)
-  // Also when the payment is gone, so that people see what to take out.
-  const names = answerNames(asked, name, t, Boolean(definition.payment) || followUps.some((followUp) => followUp.type === 'email' && mentionsPayment(followUp)))
+  // Also when the payment or the limits are gone, so that people see what to take out.
+  const mentioned = (what: (email: EmailFollowUp) => boolean) => followUps.some((followUp) => followUp.type === 'email' && what(followUp))
+  const names = answerNames(asked, name, t, { paid: Boolean(definition.payment) || mentioned(mentionsPayment), limited: placeLimits(definition).size > 0 || mentioned(mentionsPlace) })
   const options = (questions: readonly Question[]) => questions.map((question) => ({ value: question.id, label: name(question) }))
   const add = (followUp: Omit<EmailFollowUp, 'id'> | Omit<ActionFollowUp, 'id'>) => onChange([...followUps, { ...followUp, id: ops.newId('f') } as FollowUp])
   const set = (index: number, changes: object, key: string) => onChange(followUps.map((followUp, at) => (at === index ? ops.patch(followUp, changes) : followUp)), `${followUps[index]!.id}:${key}`)

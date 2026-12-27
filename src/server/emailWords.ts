@@ -10,12 +10,12 @@ import { localesFor } from '../core/util.js'
  */
 
 const WORDS = {
-  de: { Yes: 'Ja', No: 'Nein' },
-  es: { Yes: 'Sí', No: 'No' },
-  fr: { Yes: 'Oui', No: 'Non' },
-  it: { Yes: 'Sì', No: 'No' },
-  nl: { Yes: 'Ja', No: 'Nee' },
-  pt: { Yes: 'Sim', No: 'Não' },
+  de: { Yes: 'Ja', No: 'Nein', 'Place confirmed': 'Platz bestätigt', 'On the waiting list': 'Auf der Warteliste', 'Place canceled': 'Platz storniert', 'Place reserved until paid': 'Platz bis zur Zahlung reserviert' },
+  es: { Yes: 'Sí', No: 'No', 'Place confirmed': 'Plaza confirmada', 'On the waiting list': 'En la lista de espera', 'Place canceled': 'Plaza cancelada', 'Place reserved until paid': 'Plaza reservada hasta el pago' },
+  fr: { Yes: 'Oui', No: 'Non', 'Place confirmed': 'Place confirmée', 'On the waiting list': 'Sur la liste d’attente', 'Place canceled': 'Place annulée', 'Place reserved until paid': 'Place réservée jusqu’au paiement' },
+  it: { Yes: 'Sì', No: 'No', 'Place confirmed': 'Posto confermato', 'On the waiting list': 'In lista d’attesa', 'Place canceled': 'Posto annullato', 'Place reserved until paid': 'Posto riservato fino al pagamento' },
+  nl: { Yes: 'Ja', No: 'Nee', 'Place confirmed': 'Plaats bevestigd', 'On the waiting list': 'Op de wachtlijst', 'Place canceled': 'Plaats geannuleerd', 'Place reserved until paid': 'Plaats gereserveerd tot de betaling' },
+  pt: { Yes: 'Sim', No: 'Não', 'Place confirmed': 'Lugar confirmado', 'On the waiting list': 'Na lista de espera', 'Place canceled': 'Lugar cancelado', 'Place reserved until paid': 'Lugar reservado até o pagamento' },
 } satisfies Record<string, Record<string, string>>
 export type EmailWord = keyof (typeof WORDS)['de']
 

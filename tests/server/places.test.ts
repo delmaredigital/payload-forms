@@ -455,3 +455,66 @@ describe('when things go wrong halfway', () => {
     expect(await responses(id)).toHaveLength(1)
   })
 })
+
+describe('emails that say whether someone has a place', () => {
+  const team = (more: object = {}): FollowUp => ({ id: 'team', type: 'email', to: { addresses: ['team@example.com'] }, subject: '{{_place}}', message: '{{email}}: {{_place}}', for: 'everyone', ...more }) as FollowUp
+  const visitor = team({ id: 'visitor', to: { question: 'email' } })
+  const subjects = () => mail.mock.calls.map(([{ subject }]) => subject)
+  const decide = (id: unknown, booking: string, more: object = {}) => site.request('POST', `/form-responses/${id}/place`, { booking, ...more }, { as: site.tokens.editor })
+
+  it('tell the team in one email for everyone, also when only a choice can be full', async () => {
+    for (const definition of [course({ max: 1, waitingList: true }), course({ waitingList: true }, 1)]) {
+      mail.mockClear()
+      const { id } = await site.createForm({ definition, followUps: [team()] })
+      await send(id, { day: 'mon' })
+      await send(id, { day: 'mon' })
+      expect(subjects()).toEqual(['Place confirmed', 'On the waiting list'])
+      expect(mail.mock.lastCall![0].text).toMatch(/^person\d+@example\.com: On the waiting list$/)
+    }
+  })
+
+  it('say how it stands when they go out, not when they were planned', async () => {
+    const { id } = await site.createForm({ definition: course({ max: 1, waitingList: true }), followUps: [team()] })
+    mail.mockRejectedValueOnce(new Error('down')).mockRejectedValueOnce(new Error('down'))
+    await send(id)
+    await send(id)
+    const [first, second] = await responses(id)
+    expect((await decide(first.id, 'canceled')).status).toBe(200)
+    expect((await decide(second.id, 'confirmed')).status).toBe(200)
+    mail.mockClear()
+    later(3)
+    expect(await runFormTasks(site.payload)).toMatchObject({ sent: 2 })
+    expect(subjects().sort()).toEqual(['Place canceled', 'Place confirmed'])
+  })
+
+  it('can’t be published without a limit, and say nothing to someone who came after the limits were gone', async () => {
+    await expect(site.createForm({ definition: course(), followUps: [team()] })).rejects.toMatchObject({ data: { errors: [{ message: expect.stringContaining('no longer limits its places') }] } })
+    const { id } = await site.createForm({ definition: course({ max: 5 }), followUps: [team({ subject: 'New {{_place}}' })] })
+    await site.payload.update({ collection: 'forms', id, data: { definition: course(), followUps: [], _status: 'published' }, overrideAccess: true } as never)
+    // Opened before that, so it has the emails of the first version.
+    expect((await send(id)).body).toEqual({ ok: true })
+    expect(subjects()).toEqual(['New'])
+  })
+
+  it('use the language of the email, and the site’s own words', async () => {
+    const languages = await createSite({}, { plugins: [(config) => ({ ...config, localization: { locales: ['de', 'fr'], defaultLocale: 'de' } as never, i18n: { ...config.i18n, translations: { ...config.i18n?.translations, de: { payloadForms: { 'Place confirmed': 'Platz fix' } }, sv: { payloadForms: { 'Place confirmed': 'Plats bekräftad' } } } } as never })] })
+    languages.payload.sendEmail = mail as never
+    const { id } = await languages.createForm({ definition: course({ max: 4, waitingList: true }), followUps: [team(), visitor] })
+    const got = async (locale: string) => {
+      mail.mockClear()
+      await send(id, {}, { locale }, languages)
+      return Object.fromEntries(mail.mock.calls.map(([{ to, subject }]) => [Array.isArray(to) ? 'team' : 'visitor', subject]))
+    }
+    expect(await got('fr_CH')).toEqual({ team: 'Platz fix', visitor: 'Place confirmée' })
+    expect(await got('de_AT')).toEqual({ team: 'Platz fix', visitor: 'Platz fix' })
+    expect(await got('sv')).toEqual({ team: 'Platz fix', visitor: 'Plats bekräftad' })
+    expect(await got('da')).toEqual({ team: 'Platz fix', visitor: 'Place confirmed' })
+    expect(await got('de-CH')).toEqual({ team: 'Auf der Warteliste', visitor: 'Auf der Warteliste' })
+  })
+
+  it('use the visitor’s language for the team on a site without languages of its own', async () => {
+    const { id } = await site.createForm({ definition: course({ max: 1 }), followUps: [team()] })
+    await send(id, {}, { locale: 'de' })
+    expect(subjects()).toEqual(['Platz bestätigt'])
+  })
+})

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { validateFollowUps, type ActionInfo, type FormDefinition, type Question, type Rule } from '../../src/core/index.js'
+import { answersIn, mentionsPlace, validateFollowUps, writeEmail, type ActionInfo, type EmailFollowUp, type FormDefinition, type Question, type Rule } from '../../src/core/index.js'
 
 const actions: ActionInfo[] = [{ name: 'crm', label: 'Send to the CRM', inputs: [
   { name: 'email', label: 'Email', required: true, types: ['email'] }, { name: 'day', label: 'Day', types: ['date'] },
@@ -56,5 +56,31 @@ describe('what an action needs', () => {
   })
   it('refuses another kind of question', () => {
     expect(issues(form(email()), { email: 'email', day: 'topic' })).toEqual([expect.stringContaining('another kind of question')])
+  })
+})
+
+describe('whether someone has a place', () => {
+  const mail = (more: Partial<EmailFollowUp> = {}): EmailFollowUp => ({ id: 'f', type: 'email', to: { addresses: ['team@example.com'] }, subject: 'New: {{_place}}', message: 'Status: **{{ _place }}**', ...more })
+  const [first, ...others] = form(email()).pages
+  const choice = (places?: { max: number }): FormDefinition => ({ pages: [{ ...first!, questions: [...first!.questions, { id: 'c', type: 'radio', label: 'Course', settings: { choices: [{ id: 'a', label: 'A', ...(places && { places }) }, { id: 'b', label: 'B' }] } }] }, ...others] })
+  const problems = (definition: FormDefinition, followUp = mail()) => validateFollowUps([followUp], definition).map(({ message }) => message)
+
+  it('goes into the subject and the message, and is no answer', () => {
+    const { subject, text, html } = writeEmail(mail(), [], { place: 'Sur la liste d’attente' })
+    expect([subject, text]).toEqual(['New: Sur la liste d’attente', 'Status: Sur la liste d’attente'])
+    expect(html).toContain('<strong>Sur la liste d’attente</strong>')
+    expect(answersIn(mail())).toEqual(new Set())
+    expect(writeEmail(mail(), []).subject).toBe('New:')
+  })
+  it('can only be published when something can be full', () => {
+    const problem = ['Follow-up 1: the text says whether someone has a place, but this form no longer limits its places.']
+    expect(problems(choice())).toEqual(problem)
+    expect(problems(choice(), mail({ message: 'Hello' }))).toEqual(problem)
+    expect(problems(choice({ max: 3 }))).toEqual([])
+    expect(problems({ ...choice(), places: { max: 3 } })).toEqual([])
+  })
+  it('is found in any language of the text', () => {
+    expect(mentionsPlace(mail({ subject: 'New', message: { en: 'Hello', de: '{{_place}}' } }))).toBe(true)
+    expect(mentionsPlace(mail({ subject: 'New', message: '{{answers}} {{place}}' }))).toBe(false)
   })
 })

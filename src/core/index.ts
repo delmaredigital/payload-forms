@@ -17,6 +17,6 @@ export { answersFrom, canLink, givenIn, isLinkName, linkedQuestions, linkWith, w
 export { checkStages, MAX_STAGES, readStages, sayStage, type Stage } from './stages.js'
 export { getSteps, type Step } from './steps.js'
 export {
-  answersIn, answerText, checksOf, linksToPayment, mentionsPayment, PAYMENT_AMOUNT, PAYMENT_LINK, fitsInput, FOLLOW_UPS_AFTER, FOLLOW_UPS_FOR, hideAnswers, isEmail, placeholdersIn, readAnswers, ruleHolds, validateFollowUps, writeEmail,
+  answersIn, answerText, checksOf, linksToPayment, mentionsPayment, mentionsPlace, PAYMENT_AMOUNT, PAYMENT_LINK, PLACE, fitsInput, FOLLOW_UPS_AFTER, FOLLOW_UPS_FOR, hideAnswers, isEmail, placeholdersIn, readAnswers, ruleHolds, validateFollowUps, writeEmail,
   type ActionFollowUp, type ActionInfo, type ActionInput, type AnsweredQuestion, type EmailFollowUp, type FollowUp, type FollowUpAfter, type FollowUpFor, type FollowUpIssue,
 } from './followUps.js'

@@ -50,6 +50,26 @@ describe('follow-ups in the builder', () => {
     expect(validateFollowUps(last(), definition)).toEqual([])
   })
 
+  it('offers whether someone has a place once something can be full', async () => {
+    const option = (into: string) => within(screen.getByRole('combobox', { name: `Insert an answer into the ${into}` })).queryByRole('option', { name: 'Place or waiting list' })
+    const email = (message: string): FollowUp[] => [{ id: 'f', type: 'email', to: { addresses: ['a@example.com'] }, subject: 'New', message }]
+    await open({ followUps: email('Hello') })
+    expect(option('subject')).toBeNull()
+    cleanup()
+    // Also when the limits are gone, so that people see what to take out.
+    await open({ followUps: email('{{_place}}') })
+    expect(option('subject')).toBeTruthy()
+    cleanup()
+    const limited = structuredClone(definition)
+    limited.pages[0]!.questions[2]!.settings = { choices: [{ id: 'a', label: 'Soup', places: { max: 2 } }, { id: 'b', label: 'Salad' }] }
+    const { last } = await open({ definition: limited, followUps: email('Hello') })
+    await user.selectOptions(screen.getByRole('combobox', { name: 'Insert an answer into the subject' }), 'Place or waiting list')
+    await user.selectOptions(screen.getByRole('combobox', { name: 'Insert an answer into the message' }), 'Place or waiting list')
+    expect((screen.getByRole('textbox', { name: 'Subject' }) as HTMLInputElement).value).toBe('New {{Place or waiting list}}')
+    await waitFor(() => expect(last()).toMatchObject([{ subject: 'New {{_place}}', message: expect.stringContaining('{{_place}}') }]), { timeout: 3000 })
+    expect(validateFollowUps(last(), limited)).toEqual([])
+  })
+
   it('connects an action’s inputs to questions with the same name', async () => {
     const { last } = await open()
     await user.click(button('Add to people'))

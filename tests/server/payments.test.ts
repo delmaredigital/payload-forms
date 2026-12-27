@@ -770,6 +770,19 @@ describe('places', () => {
     expect((await ask(id, body.payment.token)).payment).toEqual({ state: 'paid', amount: 25, currency: 'EUR', test: true })
   })
 
+  it('are called reserved in an email that goes out before the payment', async () => {
+    const { id } = await site.createForm({ definition: course({ amount: 25 }, { max: 1, waitingList: true }), followUps: [
+      email('now', { after: 'sending', for: 'everyone', subject: 'now: {{_place}}' }), email('paid', { subject: 'paid: {{_place}}' }),
+    ] })
+    online()
+    const { url } = (await send(id)).body.payment
+    expect(subjects()).toEqual(['now: Place reserved until paid'])
+    await stripe.pay(sessionIn(url))
+    expect(subjects()).toEqual(['now: Place reserved until paid', 'paid: Place confirmed'])
+    await send(id)
+    expect(subjects().at(-1)).toBe('now: On the waiting list')
+  })
+
   it('from a waiting list are paid once the team has given one', async () => {
     const link = email('pay', { after: 'sending', message: 'Pay {{_amount}} here: [Pay now]({{_payment}}) or {{_payment}}' })
     const { id } = await site.createForm({ definition: course({ amount: 25 }, { max: 1, waitingList: true }), followUps: [link, email('thanks'), email('wait', { for: 'waiting' })] })

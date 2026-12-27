@@ -1,9 +1,9 @@
 import { randomInt } from 'node:crypto'
 import { commitTransaction, initTransaction, killTransaction, type Payload, type PayloadRequest } from 'payload'
-import { answersIn, extensionOf, hideAnswers, isRecord, misfits, missingTypes, outdated, readAnswers, ruleHolds, writeEmail, type AnsweredQuestion, type Answers, type Evaluation, type FileAnswer, type FollowUp, type FormDefinition } from '../core/index.js'
+import { answersIn, extensionOf, hideAnswers, isOwed, isRecord, misfits, missingTypes, outdated, readAnswers, ruleHolds, writeEmail, type AnsweredQuestion, type Answers, type Evaluation, type FileAnswer, type FollowUp, type FormDefinition } from '../core/index.js'
 import { own } from '../core/util.js'
 import type { FormAction } from './actions.js'
-import { emailWords } from './emailWords.js'
+import { emailWords, type EmailWord } from './emailWords.js'
 import { isEncrypted } from './encrypt.js'
 import { newId } from './ids.js'
 import { followUpsOf, latestVersion, type VersionDoc } from './live.js'
@@ -11,6 +11,7 @@ import { PlainError, withoutAnswers } from './log.js'
 import { alone, canStartOver } from './mongo.js'
 import type { FormInfo, FormsContext } from './options.js'
 import { paymentInWords, sayPayment, type PaymentDoc } from './payments.js'
+import type { Booking } from './places.js'
 import { restrictedIn } from './restricted.js'
 import { updateIf } from './updateIf.js'
 import { keepSettings, readSettings } from './versions.js'
@@ -148,11 +149,18 @@ export async function deliver(context: FormsContext, payload: Payload, id: Id, {
   }
 }
 
+/** How it stands now, not when the email was planned: it can go out much later. Nothing for a form that couldn't be full. */
+function placeInWords({ booking, payment, paymentHold }: Pick<PaymentDoc, 'payment' | 'paymentHold'> & { booking?: Booking | null }, say: (word: EmailWord) => string): string | undefined {
+  if (!booking) return
+  if (booking === 'confirmed') return say(paymentHold === 'held' && isOwed(payment) ? 'Place reserved until paid' : 'Place confirmed')
+  return say(booking === 'waiting' ? 'On the waiting list' : 'Place canceled')
+}
+
 async function run(context: FormsContext, payload: Payload, { id, form: formId, response: responseId, followUp, settings }: DeliveryDoc, { attempt, typed, action, req }: { attempt: number; typed: string[]; action: FormAction | undefined; req: PayloadRequest }) {
   const { slugs, types, options } = context
   // In the transaction, if there is one: another connection may not be free.
   const full = { depth: 0, overrideAccess: true, req } as const
-  const response = (await payload.findByID({ collection: slugs.responses, id: responseId, ...full, ...(options.payments && { showHiddenFields: true }) })) as unknown as PaymentDoc & { createdAt: string; answers: Answers; restricted?: string[] | null }
+  const response = (await payload.findByID({ collection: slugs.responses, id: responseId, ...full, ...(options.payments && { showHiddenFields: true }) })) as unknown as PaymentDoc & { createdAt: string; booking?: Booking | null; answers: Answers; restricted?: string[] | null }
   // One after the other: MongoDB doesn't support more at once in a transaction.
   const version = await payload.findByID({ collection: slugs.versions, id: response.version, ...full }) as unknown as { definition: FormDefinition }
   const form = await payload.findByID({ collection: slugs.forms, id: formId, draft: false, ...full }) as unknown as { id: Id; title: string }
@@ -190,7 +198,7 @@ async function run(context: FormsContext, payload: Payload, { id, form: formId, 
     const to = 'question' in followUp.to ? own(answers, followUp.to.question) : followUp.to.addresses
     if (typeof to !== 'string' && !Array.isArray(to)) throw new PlainError('There is no address to send this to.')
     const replyTo = followUp.replyTo && !restricted.includes(followUp.replyTo) && own(answers, followUp.replyTo)
-    const content = writeEmail(followUp, hideAnswers(version.definition, questions, restricted, locale), { locale: emailLocale, toVisitor, payment: paymentInWords(context, payload, response, emailLocale) })
+    const content = writeEmail(followUp, hideAnswers(version.definition, questions, restricted, locale), { locale: emailLocale, toVisitor, payment: paymentInWords(context, payload, response, emailLocale), place: placeInWords(response, emailWords(payload, emailLocale, locale)) })
     const { from: sender } = options.followUps ?? {}
     const from = typeof sender === 'function' ? await sender({ payload, form: info }) : sender
     if (logsOnly.get(payload) === payload.sendEmail) throw new PlainError('This site can’t send emails yet. Add an email adapter to the Payload config.')

@@ -733,6 +733,7 @@ export const de: Dictionary = {
     'Nobody on the waiting list pays before you give them a place. Add an email to the visitor below, sent as soon as they send the form, and insert “{name}”, so that they can pay then.': 'Wer auf der Warteliste steht, bezahlt erst, wenn Sie einen Platz vergeben. Fügen Sie unten eine E-Mail an den Besucher hinzu, die sofort nach dem Senden verschickt wird, und fügen Sie „{name}“ ein, damit dann bezahlt werden kann.',
     'Amount to pay': 'Zu zahlender Betrag',
     'Link to pay': 'Link zum Bezahlen',
+    'Place or waiting list': 'Platz oder Warteliste',
     'How soon': 'Wie bald',
     'Once they have paid': 'Sobald bezahlt wurde',
     'As soon as they send the form': 'Sofort nach dem Senden des Formulars',
@@ -888,6 +889,7 @@ export const de: Dictionary = {
     '{part} has a description that contains characters that cannot be stored.': '{part} hat eine Beschreibung mit Zeichen, die nicht gespeichert werden können.',
     // Payment
     'the text mentions the payment, but this form no longer has one.': 'Im Text kommt die Zahlung vor, aber dieses Formular hat keine mehr.',
+    'the text says whether someone has a place, but this form no longer limits its places.': 'Im Text steht, ob jemand einen Platz hat, aber dieses Formular begrenzt seine Plätze nicht mehr.',
     'Follow-up {number} says when it happens in a way this site doesn’t know.': 'Bei Folgeaktion {number} ist angegeben, wann sie stattfindet, aber diese Website kennt die Angabe nicht.',
     'The payment is not valid.': 'Die Angaben zur Zahlung sind ungültig.',
     'Choose a currency that people can pay in.': 'Wählen Sie eine Währung, in der bezahlt werden kann.',

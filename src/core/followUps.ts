@@ -1,4 +1,5 @@
 import { conditionHolds, OPERATORS, type Evaluation } from './evaluate.js'
+import { placeLimits } from './places.js'
 import { checkText, defaultQuestionTypes, formatAnswer, LIMITS } from './questionTypes.js'
 import type { Answers, Condition, FormDefinition, LocalizedText, Question, QuestionTypes, Rule } from './types.js'
 import { isId, isRecord, own, resolveText, stableStringify } from './util.js'
@@ -82,9 +83,11 @@ export function checksOf(followUps: unknown, actions: readonly ActionInfo[], app
 }
 export interface FollowUpIssue { id?: string; message: string }
 
-/** Stand for the address of the payment and for its amount. No question can have such an id. */
+/** Stand for the address of the payment, for its amount, and for whether someone has a place. No question can have such an id. */
 export const PAYMENT_LINK = '_payment'
 export const PAYMENT_AMOUNT = '_amount'
+export const PLACE = '_place'
+const NO_QUESTION: readonly string[] = ['answers', PAYMENT_LINK, PAYMENT_AMOUNT, PLACE]
 const PLACEHOLDER = /\{\{\s*([A-Za-z0-9_-]+)\s*\}\}/g
 export const isEmail = (value: unknown): value is string => {
   const parsed = defaultQuestionTypes.get('email')!.parse(value, {})
@@ -93,9 +96,12 @@ export const isEmail = (value: unknown): value is string => {
 const textsOf = (text: unknown): string[] => (typeof text === 'string' ? [text] : isRecord(text) ? Object.values(text).filter((value) => typeof value === 'string') : [])
 const allPlaceholders = (text: unknown): string[] => textsOf(text).flatMap((value) => [...value.matchAll(PLACEHOLDER)].map((match) => match[1]!))
 /** The question ids a text puts answers in for. */
-export const placeholdersIn = (text: unknown): string[] => allPlaceholders(text).filter((id) => id !== 'answers' && id !== PAYMENT_LINK && id !== PAYMENT_AMOUNT)
+export const placeholdersIn = (text: unknown): string[] => allPlaceholders(text).filter((id) => !NO_QUESTION.includes(id))
+const mentions = ({ subject, message }: Pick<EmailFollowUp, 'subject' | 'message'>, ...ids: string[]): boolean => [subject, message].some((text) => allPlaceholders(text).some((id) => ids.includes(id)))
 /** Whether an email says something about the payment. */
-export const mentionsPayment = ({ subject, message }: Pick<EmailFollowUp, 'subject' | 'message'>): boolean => [subject, message].some((text) => allPlaceholders(text).some((id) => id === PAYMENT_LINK || id === PAYMENT_AMOUNT))
+export const mentionsPayment = (email: Pick<EmailFollowUp, 'subject' | 'message'>): boolean => mentions(email, PAYMENT_LINK, PAYMENT_AMOUNT)
+/** Whether an email says if someone has a place. */
+export const mentionsPlace = (email: Pick<EmailFollowUp, 'subject' | 'message'>): boolean => mentions(email, PLACE)
 
 /** Whether an email has the address where someone pays. */
 export const linksToPayment = (followUps: unknown): boolean => Array.isArray(followUps) && followUps.some((followUp) => isRecord(followUp) && allPlaceholders(followUp.message).includes(PAYMENT_LINK))
@@ -154,6 +160,7 @@ export function validateFollowUps(input: unknown, definition: FormDefinition, ty
       else if (replyTo !== undefined && asked(replyTo)?.restricted) add('replies can’t go to an answer that only some people may see.')
       if ([...placeholdersIn(subject), ...placeholdersIn(message)].some((id) => !asked(id))) add('the text uses an answer to a question that is no longer in the form.')
       if (!definition.payment && mentionsPayment({ subject, message } as EmailFollowUp)) add('the text mentions the payment, but this form no longer has one.')
+      if (mentionsPlace({ subject, message } as EmailFollowUp) && !placeLimits(definition).size) add('the text says whether someone has a place, but this form no longer limits its places.')
     } else if (followUp.type === 'action') {
       const action = actions.find(({ name }) => name === followUp.action)
       if (!action) return void add('this site no longer offers this action.')
@@ -243,8 +250,9 @@ export interface EmailContent { subject: string; text: string; html: string }
  * that person a stranger's link. Restricted answers are never written out.
  *
  * `payment` has the amount as people read it, and the address where they pay or see how it stands.
+ * `place` says whether they have a place, for forms that can be full.
  */
-export function writeEmail(followUp: EmailFollowUp, answered: readonly AnsweredQuestion[], { locale, toVisitor, payment }: { locale?: string; toVisitor?: boolean; payment?: { amount: string; link?: string } } = {}): EmailContent {
+export function writeEmail(followUp: EmailFollowUp, answered: readonly AnsweredQuestion[], { locale, toVisitor, payment, place }: { locale?: string; toVisitor?: boolean; payment?: { amount: string; link?: string }; place?: string } = {}): EmailContent {
   const recipient = 'question' in followUp.to ? followUp.to.question : undefined
   const safe = ({ id, type, text, restricted }: AnsweredQuestion) => {
     // Emails get forwarded, and nobody can take them back.
@@ -256,6 +264,7 @@ export function writeEmail(followUp: EmailFollowUp, answered: readonly AnsweredQ
   }
   const byId = new Map(answered.map((item) => [item.id, safe(item)]))
   if (payment) byId.set(PAYMENT_AMOUNT, payment.amount)
+  if (place) byId.set(PLACE, place)
   const fill = (text: string, all: string, wrap: (value: string) => string) => text.replace(PLACEHOLDER, (_, id: string) => (id === 'answers' ? all : wrap(byId.get(id) ?? '')))
   // Our own address, so it may become a link. What would end the link or read as formatting is written the other way.
   const address = payment?.link?.replace(/[()*[\]]/g, (char) => `%${char.charCodeAt(0).toString(16).toUpperCase()}`)
