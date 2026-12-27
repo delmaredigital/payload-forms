@@ -78,6 +78,7 @@ export function createFormBlock({ label = 'Form', editorTexts, ...options }: For
             const response = await fetch(`${serverURL}${path}?${where}`, { credentials: 'include' })
             if (!response.ok) throw new Error(String(response.status))
             const { docs } = (await response.json()) as { docs: { id: string | number; title?: string }[] }
+            if (!Array.isArray(docs)) throw new Error('No list of forms.')
             list = 'loaded'
             return docs
           } catch {

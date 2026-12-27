@@ -109,6 +109,13 @@ describe('the Puck block', () => {
       vi.mocked(fetch).mockImplementation(async () => { throw new TypeError('Failed to fetch') })
       await user.click(search)
       expect(await screen.findByText(editorTexts.loadFailed)).toBeTruthy()
+      // Something else answered, such as a proxy.
+      for (const odd of [{ errors: [] }, { docs: {} }]) {
+        vi.mocked(fetch).mockImplementation(async () => Response.json(odd))
+        await user.click(search)
+        await waitFor(() => expect(loading()).toBeNull())
+        expect(screen.getByText(editorTexts.loadFailed)).toBeTruthy()
+      }
       vi.mocked(fetch).mockImplementation(async () => Response.json({ docs: [] }))
       await user.click(search)
       expect(await screen.findByText(editorTexts.none)).toBeTruthy()
