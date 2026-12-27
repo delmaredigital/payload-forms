@@ -3,7 +3,7 @@
 import { useEffect, useState } from 'react'
 
 /** The name of the chosen form, in the editor. Pages don't keep it, so it is looked up. */
-export function FormName({ id, url }: { id: string | number; url: string }) {
+export function FormName({ id, url, unknown }: { id: string | number; url: string; /** Shown until the name is there, and when it can't be read. */ unknown: string }) {
   const [name, setName] = useState('')
   useEffect(() => {
     let here = true
@@ -14,5 +14,5 @@ export function FormName({ id, url }: { id: string | number; url: string }) {
       .catch(() => undefined)
     return () => { here = false }
   }, [id, url])
-  return name || 'Form'
+  return name || unknown
 }

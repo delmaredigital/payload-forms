@@ -8,6 +8,9 @@ import { createAdminExtension, TextRow, type FormPanelProps } from '../../src/ex
 import type { Theme } from '../../src/templates/index.js'
 import { PayloadForm, FormBlock, FormLoader, type FieldProps, type FormToShow } from '../../src/react/index.js'
 import { createFormBlock, FormsProvider } from '../../src/puck/index.js'
+import { de } from '../../src/languages/de.js'
+import { deInformal } from '../../src/languages/de-informal.js'
+import { fr } from '../../src/languages/fr.js'
 import type { CollectionConfig, Payload } from 'payload'
 declare const payload: Payload, form: FormToShow
 const seatRow: QuestionType<number, { rows: number }> = {
@@ -57,6 +60,24 @@ export async function c(data: unknown) {
   return <FormsProvider forms={await getFormsInPage(payload, data, { block: 'ContactForm' })}>{notes}</FormsProvider>
 }
 export const config = { components: { Form: createFormBlock() } }
+export const germanConfig = {
+  components: {
+    Form: createFormBlock({
+      locale: 'de',
+      languages: { de },
+      label: 'Formular',
+      editorTexts: {
+        form: 'Formular',
+        choose: 'Formular auswählen',
+        untitled: 'Formular ohne Namen',
+        loadFailed: 'Die Formulare konnten nicht geladen werden.',
+        empty: 'Bitte in den Einstellungen dieses Blocks ein Formular auswählen.',
+        unavailable: 'Dieses Formular ist nicht veröffentlicht oder nimmt gerade keine Antworten an. Besucher sehen hier einen kurzen Hinweis.',
+      },
+    }),
+  },
+}
+export const configFor = (locale: string) => ({ components: { Form: createFormBlock({ locale, languages: { de: deInformal, fr } }) } })
 
 interface Settings { list?: string }
 declare const addToList: (list: string, email: unknown, options: { idempotencyKey: string | number }) => Promise<void>

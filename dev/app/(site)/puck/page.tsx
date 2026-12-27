@@ -1,11 +1,11 @@
 'use client'
 
-import { Render, type Data } from '@puckeditor/core'
+import { Render, type Config, type Data } from '@puckeditor/core'
 import { useEffect, useState } from 'react'
-import { config } from './config'
+import { configFor } from './config'
 
 export default function Page() {
-  const [data, setData] = useState<Data>()
-  useEffect(() => setData(JSON.parse(sessionStorage.getItem('page') ?? '{"root":{},"content":[]}')), [])
-  return data ? <Render config={config} data={data} /> : null
+  const [page, setPage] = useState<{ config: Config; data: Data }>()
+  useEffect(() => setPage({ config: configFor(new URLSearchParams(location.search).get('lang')), data: JSON.parse(sessionStorage.getItem('page') ?? '{"root":{},"content":[]}') }), [])
+  return page ? <Render {...page} /> : null
 }

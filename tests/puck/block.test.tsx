@@ -5,6 +5,7 @@ import { readFile } from 'node:fs/promises'
 import { renderToString } from 'react-dom/server'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createFormBlock, FormsProvider } from '../../src/puck/index.js'
+import { de } from '../../src/languages/de.js'
 import type { FormDefinition } from '../../src/core/index.js'
 
 // Puck looks for this as soon as it is loaded.
@@ -62,5 +63,39 @@ describe('the Puck block', () => {
     render(<>{form.getItemSummary({ id: 8 })}</>)
     await waitFor(() => expect(vi.mocked(fetch).mock.lastCall![0]).toBe('/api/forms/8?depth=0'))
     expect(screen.getByText('Form')).toBeTruthy()
+  })
+
+  describe('in another language', () => {
+    const editorTexts = { form: 'Formular', choose: 'Formular auswählen', untitled: 'Formular ohne Namen', loadFailed: 'Die Formulare konnten nicht geladen werden.', empty: 'Wählen Sie ein Formular aus.', unavailable: 'Dieses Formular ist nicht veröffentlicht.' }
+    const editing = (block: ReturnType<typeof createFormBlock>, form: unknown) => render(<>{block.render({ form: form as never, puck: { isEditing: true } })}</>)
+
+    it('shows the form in it without a provider, as in the editor', async () => {
+      // `languages` alone doesn't say which of them.
+      editing(createFormBlock({ locale: 'de', languages: { de } }), { id: 7 })
+      expect(await screen.findByText('Senden')).toBeTruthy()
+      cleanup()
+      render(<Render config={{ components: { Form: createFormBlock({ locale: 'de', languages: { de } }) } }} data={page({ id: 8 })} />)
+      expect(await screen.findByText('Dieses Formular ist geschlossen')).toBeTruthy()
+    })
+    it('says everything to editors in the site’s words', async () => {
+      const block = createFormBlock({ label: 'Anmeldung', editorTexts })
+      const { form } = block.fields
+      expect([block.label, form.label, form.placeholder, form.getItemSummary(null)]).toEqual(['Anmeldung', 'Formular', 'Formular auswählen', 'Formular'])
+      expect([form.mapRow({ title: 'Sommerfest' }), form.mapRow({})]).toEqual([{ Formular: 'Sommerfest' }, { Formular: 'Formular ohne Namen' }])
+      editing(block, null)
+      expect(screen.getByText(editorTexts.empty)).toBeTruthy()
+      cleanup()
+      editing(block, { id: 8 })
+      expect(await screen.findByText(editorTexts.unavailable)).toBeTruthy()
+      cleanup()
+      vi.mocked(fetch).mockResolvedValue(Response.json({ errors: [] }, { status: 403 }))
+      await expect(form.fetchList()).rejects.toThrow(editorTexts.loadFailed)
+      render(<>{form.getItemSummary({ id: 8 })}</>)
+      expect(screen.getByText('Formular')).toBeTruthy()
+    })
+    it('stays English where the site says nothing', () => {
+      const { form } = createFormBlock({ editorTexts: { form: 'Formular' } }).fields
+      expect([form.label, form.placeholder]).toEqual(['Formular', 'Choose a form'])
+    })
   })
 })

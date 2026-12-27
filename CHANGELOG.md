@@ -6,6 +6,7 @@
 
 - Emails can say whether someone has a place or waits for one: insert “Place or waiting list” into the subject or the message. One email to your team can then cover both.
 - Informal German (“du”) for visitors: `deInformal` from `@delmaredigital/payload-forms/languages/de-informal`.
+- `createFormBlock` takes `editorTexts`, for what the Puck block says to editors in another language. For the form itself in the editor, pass `locale` and `languages`: the docs now say so.
 
 ### Fixed
 
