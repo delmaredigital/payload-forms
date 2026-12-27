@@ -1,8 +1,9 @@
 // @vitest-environment jsdom
-import { Render, type Config } from '@puckeditor/core'
+import { Puck, Render, type Config } from '@puckeditor/core'
 import { cleanup, render, screen, waitFor } from '@testing-library/react'
 import { readFile } from 'node:fs/promises'
 import { renderToString } from 'react-dom/server'
+import { userEvent } from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createFormBlock, FormsProvider } from '../../src/puck/index.js'
 import { de } from '../../src/languages/de.js'
@@ -66,7 +67,7 @@ describe('the Puck block', () => {
   })
 
   describe('in another language', () => {
-    const editorTexts = { form: 'Formular', choose: 'Formular auswählen', untitled: 'Formular ohne Namen', loadFailed: 'Die Formulare konnten nicht geladen werden.', empty: 'Wählen Sie ein Formular aus.', unavailable: 'Dieses Formular ist nicht veröffentlicht.' }
+    const editorTexts = { form: 'Formular', choose: 'Formular auswählen', untitled: 'Formular ohne Namen', none: 'Nichts gefunden.', loadFailed: 'Laden fehlgeschlagen.', empty: 'Wählen Sie ein Formular aus.', unavailable: 'Dieses Formular ist nicht veröffentlicht.' }
     const editing = (block: ReturnType<typeof createFormBlock>, form: unknown) => render(<>{block.render({ form: form as never, puck: { isEditing: true } })}</>)
 
     it('shows the form in it without a provider, as in the editor', async () => {
@@ -89,9 +90,32 @@ describe('the Puck block', () => {
       expect(await screen.findByText(editorTexts.unavailable)).toBeTruthy()
       cleanup()
       vi.mocked(fetch).mockResolvedValue(Response.json({ errors: [] }, { status: 403 }))
-      await expect(form.fetchList()).rejects.toThrow(editorTexts.loadFailed)
       render(<>{form.getItemSummary({ id: 8 })}</>)
       expect(screen.getByText('Formular')).toBeTruthy()
+    })
+    it('says in Puck’s own list that it can’t be loaded, and tries again', async () => {
+      const user = userEvent.setup()
+      const refused = () => Response.json({ errors: [] }, { status: 403 })
+      vi.mocked(fetch).mockImplementation(async () => refused())
+      const { container } = render(
+        <Puck config={{ components: { Form: createFormBlock({ editorTexts }) } }} data={page(null) as never} ui={{ itemSelector: { index: 0, zone: 'root:default-zone' } }} iframe={{ enabled: false }}><Puck.Fields /></Puck>,
+      )
+      await user.click(await screen.findByRole('button', { name: editorTexts.choose }))
+      expect(await screen.findByText(editorTexts.loadFailed)).toBeTruthy()
+      const loading = () => document.querySelector('[class*="ExternalInputModal--isLoading"]')
+      expect([loading(), document.querySelectorAll('tbody tr').length, container.textContent!.includes(editorTexts.none)]).toEqual([null, 0, false])
+      const search = screen.getByRole('button', { name: 'Search' })
+      // Without a connection.
+      vi.mocked(fetch).mockImplementation(async () => { throw new TypeError('Failed to fetch') })
+      await user.click(search)
+      expect(await screen.findByText(editorTexts.loadFailed)).toBeTruthy()
+      vi.mocked(fetch).mockImplementation(async () => Response.json({ docs: [] }))
+      await user.click(search)
+      expect(await screen.findByText(editorTexts.none)).toBeTruthy()
+      vi.mocked(fetch).mockImplementation(async () => Response.json({ docs: [{ id: 7, title: 'Sommerfest' }] }))
+      await user.click(search)
+      expect(await screen.findByText('Sommerfest')).toBeTruthy()
+      expect(screen.queryByText(editorTexts.loadFailed) ?? screen.queryByText(editorTexts.none)).toBeNull()
     })
     it('stays English where the site says nothing', () => {
       const { form } = createFormBlock({ editorTexts: { form: 'Formular' } }).fields

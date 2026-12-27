@@ -783,6 +783,16 @@ describe('places', () => {
     expect(subjects().at(-1)).toBe('now: On the waiting list')
   })
 
+  it('that the team gave are called the same until they are paid, as in the inbox', async () => {
+    const { id } = await site.createForm({ definition: course({ amount: 25 }, { max: 1, waitingList: true }), followUps: [email('pay', { after: 'sending', subject: 'pay: {{_place}}' })] })
+    online()
+    await stripe.pay(sessionIn((await send(id)).body.payment.url))
+    await send(id)
+    const [, waiting] = await all(id)
+    await site.request('POST', `/form-responses/${waiting.id}/place`, { booking: 'confirmed', over: true }, { as: site.tokens.editor })
+    expect(subjects().at(-1)).toBe('pay: Place reserved until paid')
+  })
+
   it('from a waiting list are paid once the team has given one', async () => {
     const link = email('pay', { after: 'sending', message: 'Pay {{_amount}} here: [Pay now]({{_payment}}) or {{_payment}}' })
     const { id } = await site.createForm({ definition: course({ amount: 25 }, { max: 1, waitingList: true }), followUps: [link, email('thanks'), email('wait', { for: 'waiting' })] })

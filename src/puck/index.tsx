@@ -12,7 +12,9 @@ export interface FormBlockEditorTexts {
   choose: string
   /** A form without a name, in that list. */
   untitled: string
-  /** The error when the list can't be loaded. */
+  /** In that list, when no published form fits. */
+  none: string
+  /** In that list, when it can't be loaded. Its search button tries again. */
   loadFailed: string
   /** On the page, as long as no form is chosen. */
   empty: string
@@ -23,7 +25,8 @@ const english: FormBlockEditorTexts = {
   form: 'Form',
   choose: 'Choose a form',
   untitled: 'Untitled form',
-  loadFailed: 'The forms couldn’t be loaded.',
+  none: 'No published forms found.',
+  loadFailed: 'The forms couldn’t be loaded. Search again to retry.',
   empty: 'Choose a form in the settings of this block.',
   unavailable: 'This form isn’t published, or it takes no responses right now. Visitors see a short message here.',
 }
@@ -56,6 +59,8 @@ const note: CSSProperties = { padding: 32, border: '1px dashed currentColor', bo
 export function createFormBlock({ label = 'Form', editorTexts, ...options }: FormBlockOptions = {}) {
   const texts = { ...english, ...editorTexts }
   const { serverURL = '', path = '/api/forms' } = options
+  /** How the last search went. Puck shows only one list at a time, and has no way of its own to say that it failed. */
+  let list: 'loading' | 'loaded' | 'failed' = 'loading'
   return {
     label,
     defaultProps: { form: null } as FormBlockProps,
@@ -68,10 +73,22 @@ export function createFormBlock({ label = 'Form', editorTexts, ...options }: For
         fetchList: async ({ query }: { query?: string } = {}) => {
           const where = new URLSearchParams({ depth: '0', limit: '50', sort: 'title', 'where[and][0][_status][equals]': 'published' })
           if (query?.trim()) where.set('where[and][1][title][like]', query.trim())
-          const response = await fetch(`${serverURL}${path}?${where}`, { credentials: 'include' })
-          if (!response.ok) throw new Error(texts.loadFailed)
-          return ((await response.json()) as { docs: { id: string | number; title?: string }[] }).docs
+          list = 'loading'
+          try {
+            const response = await fetch(`${serverURL}${path}?${where}`, { credentials: 'include' })
+            if (!response.ok) throw new Error(String(response.status))
+            const { docs } = (await response.json()) as { docs: { id: string | number; title?: string }[] }
+            list = 'loaded'
+            return docs
+          } catch {
+            // Puck would go on loading forever.
+            list = 'failed'
+            return []
+          }
         },
+        // It would keep the empty list of a search that failed, and not find a form that was published since.
+        cache: { enabled: false },
+        renderFooter: ({ items }: { items: unknown[] }) => <span role="status">{list === 'failed' ? texts.loadFailed : list === 'loaded' && !items.length ? texts.none : ''}</span>,
         mapRow: ({ title }: { title?: string }) => ({ [texts.form]: title || texts.untitled }),
         // Only which form it is. Everyone can read what a published page keeps, and the name of a form is only for the team.
         mapProp: ({ id }: { id: string | number }) => ({ id }),

@@ -66,7 +66,7 @@ describe('whether someone has a place', () => {
   const problems = (definition: FormDefinition, followUp = mail()) => validateFollowUps([followUp], definition).map(({ message }) => message)
 
   it('goes into the subject and the message, and is no answer', () => {
-    const { subject, text, html } = writeEmail(mail(), [], { place: 'Sur la liste d’attente' })
+    const { subject, text, html } = writeEmail(mail(), [], { place: () => 'Sur la liste d’attente' })
     expect([subject, text]).toEqual(['New: Sur la liste d’attente', 'Status: Sur la liste d’attente'])
     expect(html).toContain('<strong>Sur la liste d’attente</strong>')
     expect(answersIn(mail())).toEqual(new Set())

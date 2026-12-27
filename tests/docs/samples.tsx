@@ -1,4 +1,6 @@
 // The code samples of the docs site, so the type check notices when they no longer fit.
+import { useMemo, type ReactNode } from 'react'
+import { useLocale } from '@payloadcms/ui'
 import { after } from 'next/server.js'
 import { createRecord, deleteForms, formsPlugin, getLiveForm, webhook, fromFormBuilder, formBlock, getFormsInPage, resolveText, runFormTasks, type QuestionType } from '../../src/index.js'
 import { stripePayments } from '../../src/stripe/index.js'
@@ -70,7 +72,8 @@ export const germanConfig = {
         form: 'Formular',
         choose: 'Formular auswählen',
         untitled: 'Formular ohne Namen',
-        loadFailed: 'Die Formulare konnten nicht geladen werden.',
+        none: 'Keine veröffentlichten Formulare gefunden.',
+        loadFailed: 'Die Formulare konnten nicht geladen werden. Bitte noch einmal suchen.',
         empty: 'Bitte in den Einstellungen dieses Blocks ein Formular auswählen.',
         unavailable: 'Dieses Formular ist nicht veröffentlicht oder nimmt gerade keine Antworten an. Besucher sehen hier einen kurzen Hinweis.',
       },
@@ -78,6 +81,13 @@ export const germanConfig = {
   },
 }
 export const configFor = (locale: string) => ({ components: { Form: createFormBlock({ locale, languages: { de: deInformal, fr } }) } })
+/** Of payload-puck, which isn't installed here. */
+declare const PuckConfigProvider: (props: { config: object; children: ReactNode }) => ReactNode
+export function PuckProvider({ children }: { children: ReactNode }) {
+  const code = useLocale()?.code
+  const config = useMemo(() => configFor(code ?? 'de'), [code])
+  return <PuckConfigProvider config={config}>{children}</PuckConfigProvider>
+}
 
 interface Settings { list?: string }
 declare const addToList: (list: string, email: unknown, options: { idempotencyKey: string | number }) => Promise<void>

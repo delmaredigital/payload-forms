@@ -1,6 +1,6 @@
 # Changelog
 
-## [0.1.5] - Unreleased
+## [0.1.5] - 2026-12-27
 
 ### Added
 
@@ -10,7 +10,9 @@
 
 ### Fixed
 
-- Emails say “Yes” and “No” in the language of the answers around them. Actions and webhooks get them as before.
+- Emails say “Yes” and “No” in the language of the question. Actions and webhooks get them as before.
+- An email about a response without a language shows its questions and answers in your site's default language, instead of any language they have.
+- The list of forms in the Puck block says when it can't be loaded, instead of loading forever, and searching again retries.
 
 ## [0.1.4] - 2026-12-24
 

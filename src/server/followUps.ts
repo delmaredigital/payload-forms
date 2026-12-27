@@ -150,9 +150,10 @@ export async function deliver(context: FormsContext, payload: Payload, id: Id, {
 }
 
 /** How it stands now, not when the email was planned: it can go out much later. Nothing for a form that couldn't be full. */
-function placeInWords({ booking, payment, paymentHold }: Pick<PaymentDoc, 'payment' | 'paymentHold'> & { booking?: Booking | null }, say: (word: EmailWord) => string): string | undefined {
+function placeInWords({ booking, payment }: Pick<PaymentDoc, 'payment'> & { booking?: Booking | null }, say: (word: EmailWord) => string): string | undefined {
   if (!booking) return
-  if (booking === 'confirmed') return say(paymentHold === 'held' && isOwed(payment) ? 'Place reserved until paid' : 'Place confirmed')
+  // The inbox says the same.
+  if (booking === 'confirmed') return say(isOwed(payment) ? 'Place reserved until paid' : 'Place confirmed')
   return say(booking === 'waiting' ? 'On the waiting list' : 'Place canceled')
 }
 
@@ -186,9 +187,11 @@ async function run(context: FormsContext, payload: Payload, { id, form: formId, 
   if (gone.length) throw new PlainError(`This site no longer has these question types: ${gone.join(', ')}.`)
   const wrong = misfits(answered, types, context.custom)
   if (wrong.length) throw new PlainError(`The settings of these questions are no longer valid: ${wrong.join(', ')}.`)
-  // Like the questions and choices around them. Actions get the same words everywhere, because a receiver may compare them.
-  const say = emailWords(payload, locale, emailLocale)
-  const questions = readAnswers(version.definition, answers, types, locale, followUp.type === 'email' ? [say('Yes'), say('No')] : undefined).map((question) => (restricted.includes(question.id) ? { ...question, restricted: true as const } : question))
+  // Without the visitor's language, an email uses the site's. Actions get what they always got.
+  const answersLocale = followUp.type === 'email' ? locale ?? emailLocale : locale
+  // In the language of their question. Actions get the same words everywhere, because a receiver may compare them.
+  const yesNo = (language?: string) => { const say = emailWords(payload, language); return [say('Yes'), say('No')] as const }
+  const questions = readAnswers(version.definition, answers, types, answersLocale, followUp.type === 'email' ? yesNo : undefined).map((question) => (restricted.includes(question.id) ? { ...question, restricted: true as const } : question))
   // Kept for the caller, which must not write any of it into an error message.
   const remember = (value: unknown): void => { if (typeof value === 'string') typed.push(value); else if (typeof value === 'object' && value) Object.values(value).forEach(remember) }
   questions.forEach(({ answer, text }) => { remember(answer); remember(text) })
@@ -198,7 +201,7 @@ async function run(context: FormsContext, payload: Payload, { id, form: formId, 
     const to = 'question' in followUp.to ? own(answers, followUp.to.question) : followUp.to.addresses
     if (typeof to !== 'string' && !Array.isArray(to)) throw new PlainError('There is no address to send this to.')
     const replyTo = followUp.replyTo && !restricted.includes(followUp.replyTo) && own(answers, followUp.replyTo)
-    const content = writeEmail(followUp, hideAnswers(version.definition, questions, restricted, locale), { locale: emailLocale, toVisitor, payment: paymentInWords(context, payload, response, emailLocale), place: placeInWords(response, emailWords(payload, emailLocale, locale)) })
+    const content = writeEmail(followUp, hideAnswers(version.definition, questions, restricted, answersLocale), { locale: emailLocale, toVisitor, payment: paymentInWords(context, payload, response, emailLocale), place: (language) => placeInWords(response, emailWords(payload, language, locale)) })
     const { from: sender } = options.followUps ?? {}
     const from = typeof sender === 'function' ? await sender({ payload, form: info }) : sender
     if (logsOnly.get(payload) === payload.sendEmail) throw new PlainError('This site can’t send emails yet. Add an email adapter to the Payload config.')

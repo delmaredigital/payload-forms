@@ -512,6 +512,25 @@ describe('emails that say whether someone has a place', () => {
     expect(await got('de-CH')).toEqual({ team: 'Auf der Warteliste', visitor: 'Auf der Warteliste' })
   })
 
+  it('are in the language of the text around them, when the form isn’t in the visitor’s', async () => {
+    const languages = await createSite({}, { plugins: [(config) => ({ ...config, localization: { locales: ['de', 'fr'], defaultLocale: 'de' } as never })] })
+    languages.payload.sendEmail = mail as never
+    const definition = course({ max: 8 })
+    definition.pages[0]!.questions.push({ id: 'lunch', type: 'checkbox', label: { de: 'Mittagessen?' } }, { id: 'bus', type: 'checkbox', label: { en: 'Bus?', de: 'Bus nötig?' } })
+    const { id } = await languages.createForm({ definition, followUps: [team({ to: { question: 'email' }, subject: { de: 'Anmeldung {{_place}}' }, message: { de: 'Danke! {{_place}}\n\n{{answers}}', fr: 'Merci ! {{_place}}\n\n{{answers}}' } })] })
+    const got = async (locale?: string) => { await send(id, { lunch: true, bus: false }, locale ? { locale } : {}, languages); return mail.mock.lastCall![0] }
+    const french = await got('fr')
+    expect(french.subject).toBe('Anmeldung Platz bestätigt')
+    expect(french.text).toContain('Merci ! Place confirmée')
+    expect(french.text).toContain('Mittagessen?\nJa')
+    // Without a language, the site's own counts for the questions too.
+    const none = await got()
+    expect(none.subject).toBe('Anmeldung Platz bestätigt')
+    expect(none.text).toContain('Danke! Platz bestätigt')
+    expect(none.text).toContain('Mittagessen?\nJa\n\nBus nötig?\nNein')
+    expect((await got('en')).text).toContain('Mittagessen?\nJa\n\nBus?\nNo')
+  })
+
   it('use the visitor’s language for the team on a site without languages of its own', async () => {
     const { id } = await site.createForm({ definition: course({ max: 1 }), followUps: [team()] })
     await send(id, {}, { locale: 'de' })

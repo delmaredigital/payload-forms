@@ -26,7 +26,7 @@ function forLocale<T>(all: Readonly<Record<string, T>>, locale: string): T | und
   return key === undefined ? undefined : all[key]
 }
 
-/** Says a word in the first of these languages that is known. `de-AT` and `de_AT` also find `de`. What has no translation is in English. */
+/** Says a word in the first of these languages that is given, or else in the site's fallback for its admin panel. `de-AT` and `de_AT` also find `de`. A language without the word gets it in English, not in the next of them. */
 export function emailWords({ config: { i18n } }: Payload, ...wanted: (string | undefined)[]): (word: EmailWord) => string {
   const locale = wanted.find(Boolean) ?? i18n?.fallbackLanguage
   const translations = (i18n?.translations ?? {}) as Readonly<Record<string, { payloadForms?: Readonly<Record<string, unknown>> } | undefined>>

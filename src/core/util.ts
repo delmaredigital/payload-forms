@@ -30,12 +30,14 @@ export const localesFor = (locale: string | undefined): string[] => {
 /** The text for a locale, then its base language, then the fallback, then any text there is. */
 export function resolveText(text: LocalizedText | undefined, locale?: string, fallback?: string): string {
   if (text === undefined || typeof text === 'string') return text ?? ''
-  for (const code of [locale, ...localesFor(locale), fallback]) {
-    const match = code && own(text, code)
-    if (match) return match
-  }
-  return Object.values(text).find(Boolean) ?? ''
+  const found = languageIn(text, locale, fallback)
+  return found === undefined ? '' : text[found]!
 }
+const languageIn = (text: Record<string, string>, locale?: string, fallback?: string): string | undefined =>
+  [locale, ...localesFor(locale), fallback].find((code) => code && own(text, code)) ?? Object.keys(text).find((code) => text[code])
+/** The language `resolveText` really gives, for words that go with the text. A text without languages is taken to be in the one asked for. */
+export const languageOf = (text: LocalizedText | undefined, locale?: string): string | undefined =>
+  (text === undefined || typeof text === 'string' ? locale : languageIn(text, locale) ?? locale)
 
 /** JSON with sorted keys: databases may return the keys of stored JSON in another order. */
 export const stableStringify = (value: unknown): string => JSON.stringify(value, (_, inner) =>

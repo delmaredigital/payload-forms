@@ -2,7 +2,7 @@ import { conditionHolds, OPERATORS, type Evaluation } from './evaluate.js'
 import { placeLimits } from './places.js'
 import { checkText, defaultQuestionTypes, formatAnswer, LIMITS } from './questionTypes.js'
 import type { Answers, Condition, FormDefinition, LocalizedText, Question, QuestionTypes, Rule } from './types.js'
-import { isId, isRecord, own, resolveText, stableStringify } from './util.js'
+import { isId, isRecord, own, languageOf, resolveText, stableStringify } from './util.js'
 import { valueFits } from './validate.js'
 
 /*
@@ -216,12 +216,12 @@ export const hideAnswers = (definition: FormDefinition, answered: readonly Answe
     return answered.find(({ id }) => id === question.id) ?? []
   })
 
-/** The answers in the order of the form, with the wording the visitor saw. */
-export function readAnswers(definition: FormDefinition, answers: Answers, types: QuestionTypes = defaultQuestionTypes, locale?: string, yesNo: readonly [string, string] = ['Yes', 'No']): AnsweredQuestion[] {
+/** The answers in the order of the form, with the wording the visitor saw. `yesNo` can depend on the language of the question, which isn't always the one asked for. */
+export function readAnswers(definition: FormDefinition, answers: Answers, types: QuestionTypes = defaultQuestionTypes, locale?: string, yesNo: readonly [string, string] | ((locale?: string) => readonly [string, string]) = ['Yes', 'No']): AnsweredQuestion[] {
   return definition.pages.flatMap((page) => page.questions).flatMap((question) => {
     const answer = own(answers, question.id)
     if (answer === undefined) return []
-    return [{ id: question.id, type: question.type, question: resolveText(question.label, locale), answer, text: answerText(question, answer, types, locale, yesNo), ...(question.restricted && { restricted: true as const }) }]
+    return [{ id: question.id, type: question.type, question: resolveText(question.label, locale), answer, text: answerText(question, answer, types, locale, typeof yesNo === 'function' ? yesNo(languageOf(question.label, locale)) : yesNo), ...(question.restricted && { restricted: true as const }) }]
   })
 }
 export const answerText = (question: Question, answer: unknown, types: QuestionTypes, locale?: string, [yes, no]: readonly [string, string] = ['Yes', 'No']): string =>
@@ -250,9 +250,9 @@ export interface EmailContent { subject: string; text: string; html: string }
  * that person a stranger's link. Restricted answers are never written out.
  *
  * `payment` has the amount as people read it, and the address where they pay or see how it stands.
- * `place` says whether they have a place, for forms that can be full.
+ * `place` says whether they have a place, for forms that can be full. It gets the language of the text around it, because the email may not be written in the visitor's.
  */
-export function writeEmail(followUp: EmailFollowUp, answered: readonly AnsweredQuestion[], { locale, toVisitor, payment, place }: { locale?: string; toVisitor?: boolean; payment?: { amount: string; link?: string }; place?: string } = {}): EmailContent {
+export function writeEmail(followUp: EmailFollowUp, answered: readonly AnsweredQuestion[], { locale, toVisitor, payment, place }: { locale?: string; toVisitor?: boolean; payment?: { amount: string; link?: string }; place?: (locale?: string) => string | undefined } = {}): EmailContent {
   const recipient = 'question' in followUp.to ? followUp.to.question : undefined
   const safe = ({ id, type, text, restricted }: AnsweredQuestion) => {
     // Emails get forwarded, and nobody can take them back.
@@ -264,8 +264,8 @@ export function writeEmail(followUp: EmailFollowUp, answered: readonly AnsweredQ
   }
   const byId = new Map(answered.map((item) => [item.id, safe(item)]))
   if (payment) byId.set(PAYMENT_AMOUNT, payment.amount)
-  if (place) byId.set(PLACE, place)
-  const fill = (text: string, all: string, wrap: (value: string) => string) => text.replace(PLACEHOLDER, (_, id: string) => (id === 'answers' ? all : wrap(byId.get(id) ?? '')))
+  const [placeInSubject, placeInMessage] = [followUp.subject, followUp.message].map((text) => place?.(languageOf(text, locale)))
+  const fill = (text: string, all: string, wrap: (value: string) => string, placed = placeInMessage) => text.replace(PLACEHOLDER, (_, id: string) => (id === 'answers' ? all : wrap((id === PLACE ? placed : byId.get(id)) ?? '')))
   // Our own address, so it may become a link. What would end the link or read as formatting is written the other way.
   const address = payment?.link?.replace(/[()*[\]]/g, (char) => `%${char.charCodeAt(0).toString(16).toUpperCase()}`)
   const withLink = (linked: boolean) => resolveText(followUp.message, locale)
@@ -282,7 +282,7 @@ export function writeEmail(followUp: EmailFollowUp, answered: readonly AnsweredQ
     .replace(/\*\*([^*\n]+)\*\*/g, '<strong>$1</strong>').replace(/\*([^*\n]+)\*/g, '<em>$1</em>').replace(/\n/g, '<br>'))
   const html = paragraphs.map((paragraph) => `<p style="margin:0 0 16px">${fill(paragraph, table, (value) => escapeHtml(value).replace(/\n/g, '<br>'))}</p>`).join('').replaceAll('<p style="margin:0 0 16px"></p>', '')
   return {
-    subject: asLine(fill(resolveText(followUp.subject, locale), '', asLine)).slice(0, 200),
+    subject: asLine(fill(resolveText(followUp.subject, locale), '', asLine, placeInSubject ?? '')).slice(0, 200),
     text: fill(withLink(false).replace(LINK, '$1 ($2)').replace(/\*\*([^*\n]+)\*\*/g, '$1').replace(/\*([^*\n]+)\*/g, '$1'), list, (value) => value),
     html: `<!doctype html><html><body style="margin:0;padding:24px;font:16px/1.5 -apple-system,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;color:#1a1a1a"><div style="max-width:600px;margin:0 auto">${html}</div></body></html>`,
   }

@@ -7,7 +7,7 @@ import { createFormBlock } from '@delmaredigital/payload-forms/puck'
 const german = createFormBlock({
   locale: 'de', languages: { de }, label: 'Formular',
   editorTexts: {
-    form: 'Formular', choose: 'Formular auswählen', untitled: 'Formular ohne Namen', loadFailed: 'Die Formulare konnten nicht geladen werden.',
+    form: 'Formular', choose: 'Formular auswählen', untitled: 'Formular ohne Namen', none: 'Keine veröffentlichten Formulare gefunden.', loadFailed: 'Die Formulare konnten nicht geladen werden. Bitte noch einmal suchen.',
     empty: 'Bitte in den Einstellungen dieses Blocks ein Formular auswählen.', unavailable: 'Dieses Formular ist nicht veröffentlicht oder nimmt gerade keine Antworten an. Besucher sehen hier einen kurzen Hinweis.',
   },
 })
