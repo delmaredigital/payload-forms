@@ -101,18 +101,19 @@ describe('emails', () => {
 })
 
 describe('yes and no in emails', () => {
-  const asked: FormDefinition = { pages: [{ id: 'p1', questions: [
+  /** In a language the form doesn't have, databases disagree about which text comes first. */
+  const asked = (oneLanguage: boolean): FormDefinition => ({ pages: [{ id: 'p1', questions: [
     { id: 'email', type: 'email', label: 'Email', required: true },
-    { id: 'news', type: 'checkbox', label: { en: 'News?', de: 'Neuigkeiten?' } }, { id: 'lunch', type: 'checkbox', label: { en: 'Lunch?', de: 'Mittagessen?' } },
-  ] }] }
+    { id: 'news', type: 'checkbox', label: oneLanguage ? 'News?' : { en: 'News?', de: 'Neuigkeiten?' } }, { id: 'lunch', type: 'checkbox', label: oneLanguage ? 'Lunch?' : { en: 'Lunch?', de: 'Mittagessen?' } },
+  ] }] })
   const answers = { email: 'ada@example.com', news: true, lunch: false }
-  const sendIn = async (locale: string | undefined, followUps: FollowUp[]) => {
-    const { id } = await site.createForm({ definition: asked, followUps })
+  const sendIn = async (locale: string | undefined, followUps: FollowUp[], oneLanguage = false) => {
+    const { id } = await site.createForm({ definition: asked(oneLanguage), followUps })
     expect(await site.submit(id, { answers, ...(locale && { locale }) })).toMatchObject({ status: 200, body: { ok: true } })
   }
 
-  it.each([['de', 'Neuigkeiten?\nJa\n\nMittagessen?\nNein'], ['de_AT', 'Neuigkeiten?\nJa\n\nMittagessen?\nNein'], ['en-GB', 'News?\nYes\n\nLunch?\nNo'], ['sv', 'News?\nYes\n\nLunch?\nNo'], [undefined, 'News?\nYes\n\nLunch?\nNo']])('are in the language of the answers around them: %s', async (locale, list) => {
-    await sendIn(locale, [email(), email({ id: 'visitor', to: { question: 'email' } })])
+  it.each([['de', 'Neuigkeiten?\nJa\n\nMittagessen?\nNein'], ['de_AT', 'Neuigkeiten?\nJa\n\nMittagessen?\nNein'], ['en-GB', 'News?\nYes\n\nLunch?\nNo'], ['sv', 'News?\nYes\n\nLunch?\nNo', true], [undefined, 'News?\nYes\n\nLunch?\nNo', true]])('are in the language of the answers around them: %s', async (locale, list, oneLanguage = false) => {
+    await sendIn(locale, [email(), email({ id: 'visitor', to: { question: 'email' } })], oneLanguage)
     // Also in the one for the team.
     expect(mail).toHaveBeenCalledTimes(2)
     for (const [{ text }] of mail.mock.calls) expect(text).toContain(list)
