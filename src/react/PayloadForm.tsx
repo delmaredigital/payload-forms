@@ -2,7 +2,7 @@
 
 import { lazy, Suspense, useCallback, useContext, useEffect, useMemo, useReducer, useRef, useState, type ComponentType, type CSSProperties, type FormEvent } from 'react'
 import {
-  answersFrom, checkAnswers, computedIn, createQuestionTypes, evaluateForm, fileEnding, FORM_POOL, formatMoney, getSteps, givenIn, missingTypes, movedIn, paymentDue, placesFor, resolveText, seeLabel, shownIn, withoutHidden,
+  answersFrom, checkAnswers, computedIn, createQuestionTypes, evaluateForm, fileEnding, FORM_POOL, formatMoney, getSteps, givenIn, missingTypes, movedIn, paymentDue, placesFor, resolveText, sourcedQuestions, seeLabel, shownIn, withoutHidden,
   type AnswerCheck, type AnswerError, type Answers, type Evaluation, type FormDefinition, type Given, type LocalizedText, type QuestionType, type Shown,
 } from '../core/index.js'
 import { goneFromLink } from '../core/prefill.js'
@@ -255,7 +255,13 @@ function LiveForm(props: Omit<PayloadFormProps, 'extensions' | 'languages'>) {
 
   const seen = useMemo(() => evaluateForm(definition, values, types, checkAnswers(live.checks, answerChecks)), [definition, values, types, live.checks, answerChecks])
   const shown = useMemo(() => ({ ...values, ...computedIn(definition, seen.answers, types) }), [definition, values, seen, types])
-  const steps = useMemo(() => getSteps(definition, seen), [definition, seen])
+  /** Questions they could pick something in, or did. Those stay when nothing is on offer anymore, to say so and because the pages behind them would move up. */
+  const offeredOnce = useRef(new Set<string>())
+  const keep = (form: FormDefinition): ReadonlySet<string> => {
+    for (const { id, settings } of sourcedQuestions(form)) if ((settings as { choices?: unknown[] }).choices?.length || newest.current[id] !== undefined) offeredOnce.current.add(id)
+    return offeredOnce.current
+  }
+  const steps = useMemo(() => getSteps(definition, seen, keep(definition)), [definition, seen])
   const index = typeof place === 'number' ? Math.min(place, Math.max(steps.length - 1, 0)) : 0
   const step = steps[index]
   const isLast = index >= steps.length - 1
@@ -404,7 +410,7 @@ function LiveForm(props: Omit<PayloadFormProps, 'extensions' | 'languages'>) {
     const next = await load.current()
     if (!next) return 'gone'
     const evaluation = evaluateForm(next.definition, newest.current, types, checkAnswers(next.checks, answerChecks))
-    const [form, moved] = [getSteps(next.definition, evaluation), movedFor(next.definition)]
+    const [form, moved] = [getSteps(next.definition, evaluation, keep(next.definition)), movedFor(next.definition)]
     // What happened says more than that an answer can't be used.
     return showErrors({ ...evaluation.errors, ...moved }, form) && form.some(({ questions }) => questions.some(({ id }) => moved[id])) ? 'told' : 'changed'
   }
@@ -493,14 +499,14 @@ function LiveForm(props: Omit<PayloadFormProps, 'extensions' | 'languages'>) {
       setSending(false)
       if (next && next.version !== live.version) {
         const evaluation = evaluateForm(next.definition, newest.current, types, checkAnswers(next.checks, answerChecks))
-        showErrors(evaluation.errors, getSteps(next.definition, evaluation))
+        showErrors(evaluation.errors, getSteps(next.definition, evaluation, keep(next.definition)))
         return setNotice(texts(SEND_ERRORS.formChanged!))
       }
       if (next) {
         now = evaluateForm(definition, values, types, checkAnswers(next.checks, answerChecks))
         found = errorsIn(now)
         // An answer that counts now can bring up more questions, here or on a later page. They have to be seen first.
-        const after = getSteps(definition, now)
+        const after = getSteps(definition, now, keep(definition))
         const ids = (one?: typeof step) => one?.questions.map(({ id }) => id).join()
         if (!Object.keys(found).length && ids(after[index]) !== ids(step)) return setErrors({})
         last = index >= after.length - 1
