@@ -416,6 +416,60 @@ describe('a form that starts to share', () => {
     }
   })
 
+  it.each(['a second copy', 'the next try after a crash'])('decides only once, also for %s that comes before the first look is over', async (who) => {
+    vi.spyOn(site.payload.logger, 'error').mockImplementation(() => {})
+    for (const next of [signUp({ places: { max: 1 } }), typed(1)]) {
+      const id = await form(typed())
+      const body = { version: 1, key: key(), answers: { email: 'late@example.com' } }
+      const { db } = site.payload
+      const [create, update] = [db.create, db.updateOne]
+      let [other, again]: any[] = []
+      let [stopped, reopened] = [false, false]
+      vi.spyOn(db, 'create').mockImplementation((async (args: any) => {
+        if (other || args.collection !== 'form-responses') return create.call(db, args)
+        other = {}
+        await publish(id, next)
+        other = await send(id)
+        const stored = await create.call(db, args)
+        // Someone opens the form, which counts it.
+        await getLiveForm(site.payload, id)
+        return stored
+      }) as never)
+      vi.spyOn(db, 'updateOne').mockImplementation((async (args: any) => {
+        if (stopped) throw new Error('stopped')
+        const result = await update.call(db, args)
+        if (reopened || args.collection !== 'form-responses' || args.data.state !== 'open') return result
+        reopened = true
+        if (who === 'a second copy') again = (await site.submit(id, body)).body
+        else { stopped = true; throw new Error('stopped') }
+        return result
+      }) as never)
+      const late = (await site.submit(id, body)).body
+      vi.restoreAllMocks()
+      vi.spyOn(site.payload.logger, 'error').mockImplementation(() => {})
+      again ??= (await site.submit(id, body)).body
+      expect(reopened).toBe(true)
+      expect(other).toMatchObject({ booking: 'confirmed' })
+      expect([late.ok, again], JSON.stringify([late, again])).toEqual([false, expect.objectContaining({ ok: false, error: 'full' })])
+      expect(await confirmed([id])).toBe(1)
+      expect(await responses(id)).toHaveLength(1)
+    }
+  })
+
+  it('puts someone on the waiting list whom a server left before the second look', async () => {
+    const id = await form(typed())
+    const version = ((await site.payload.find({ collection: 'form-versions', where: { form: { equals: id } }, ...full } as never)).docs[0] as any).id
+    await publish(id, signUp({ places: { max: 1, waitingList: true } }))
+    expect(await send(id)).toMatchObject({ booking: 'confirmed' })
+    const [now, left] = [new Date().toISOString(), newId()]
+    await site.payload.db.create({ collection: 'form-responses', data: { id: left, form: id, version, status: 'new', key: key(), answers: { email: 'a@example.com' }, state: 'free', todo: { files: [], followUps: [] }, createdAt: now, updatedAt: now } } as never)
+    later(11)
+    // Several servers look after it at once.
+    await Promise.all([runFormTasks(site.payload), runFormTasks(site.payload), runFormTasks(site.payload)])
+    expect((await responses(id)).map(({ booking, state }) => [booking, state ?? null]).sort()).toEqual([['confirmed', null], ['waiting', null]])
+    expect(Object.entries((await ledger()).waiting).filter(([, entry]: any) => entry.form === String(id)).map(([key]) => key)).toEqual([left])
+  })
+
   it.each(['free', 'accepted'])('lets one of two in when it gets its first limit right before someone is %s', async (state) => {
     const followUps: FollowUp[] = [{ id: 'f', type: 'email', to: { addresses: ['team@example.com'] }, subject: 'New', message: 'Hello', for: 'everyone' }]
     const sendEmail = vi.spyOn(site.payload, 'sendEmail').mockResolvedValue(undefined)

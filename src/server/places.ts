@@ -46,6 +46,8 @@ interface Entry {
   at: number
   /** The attempt that gave this place, when someone from the team did. Only that attempt may take it back. */
   turn?: string
+  /** Only counted, while its response was `free`: nobody has asked yet whether there is a place. See `StartedResponse`. */
+  free?: true
   /** Its entry on the waiting list, for when that attempt comes to nothing. */
   waited?: Waiting
 }
@@ -291,12 +293,13 @@ async function countStored(context: FormsContext, payload: Payload, form: Id, la
     const { amount, pools } = wantedBy(context, form, latest, shared, response, true)
     const entry = taken[id]
     if (!entry || stableStringify(entry.pools) !== stableStringify(pools)) news = true
-    taken[id] = entry ? { ...entry, pools } : { form: String(form), amount, pools, at: Date.parse(createdAt) }
+    const { free: _, ...known } = entry ?? { form: String(form), amount, at: Date.parse(createdAt) }
+    taken[id] = { ...known, pools, ...(response.state === 'free' && (!entry || entry.free) && { free: true }) }
   }
   return news ? { ...before, forms: { ...before.forms, [form]: { version: String(latest.id), counted: now } }, taken } : undefined
 }
-interface Answered { answers: unknown; restricted?: string[] | null; takes?: Takes | null }
-const ANSWERED = { answers: true, restricted: true, takes: true }
+interface Answered { state?: string | null; answers: unknown; restricted?: string[] | null; takes?: Takes | null }
+const ANSWERED = { state: true, answers: true, restricted: true, takes: true }
 /** Without what only some people may see: how full a choice is would tell everyone about it. */
 const readable = ({ answers, restricted }: Answered): Answers =>
   (isRecord(answers) && !isEncrypted(answers) ? Object.fromEntries(Object.entries(answers).filter(([id]) => !restricted?.includes(id))) : {}) as Answers
@@ -416,8 +419,16 @@ export async function takePlaces(context: FormsContext, payload: Payload, { form
   const response = await payload.findByID({ collection: context.slugs.responses, id, ...full, req, select: ANSWERED as never }) as unknown as Answered
   let tidied = false
   return decideOnce<Outcome>(context, payload, () => read(context, payload, form, req), req, async (register) => {
-    const { shared, ledger: before } = register
-    if (before.taken[id]) return { result: { booking: 'confirmed' } }
+    const { shared, ledger: stored } = register
+    let before = stored
+    const there = stored.taken[id]
+    if (there) {
+      // It was only counted, and has to ask now. Unless another request has accepted it since.
+      const open = there.free && (await payload.findByID({ collection: context.slugs.responses, id, disableErrors: true, ...full, req, select: { state: true } as never }) as unknown as Answered | null)?.state === 'open'
+      if (!open) return { result: { booking: 'confirmed' } }
+      const { [id]: _, ...others } = stored.taken
+      before = { ...stored, taken: others }
+    }
     if (before.waiting[id]) return { result: { booking: 'waiting' } }
     const latest = await newest()
     if (!latest || (!shared && !limited(latest))) return { result: { booking: null, free: true } }
@@ -428,7 +439,7 @@ export async function takePlaces(context: FormsContext, payload: Payload, { form
     const { limits, now: documents } = await limitsFor(context, payload, form, latest, shared, ledger.limits, wanted.pools, req)
     if (Object.keys(documents).length) ledger = { ...ledger, limits: { ...ledger.limits, ...documents } }
     const never = wanted.pools.filter((pool) => tooSmall(wanted.amount, limits.get(pool)))
-    if (never.length) return { result: { ...sayFull(wanted, never, leftIn(limits, {})), never: true } }
+    if (never.length) return { ...(before !== stored && { ledger }), result: { ...sayFull(wanted, never, leftIn(limits, {})), never: true } }
     const list = latest.definition.places?.waitingList === true
     let left = await leftNow(context, payload, form, latest, shared, limits, totalsOf(ledger), req)
     if (short(wanted, left).length && !tidied) {
@@ -447,7 +458,7 @@ export async function takePlaces(context: FormsContext, payload: Payload, { form
     }
     const { forms, taken, waiting } = ledger
     // What documents have now isn't worth a write of its own.
-    return { ...((forms !== before.forms || taken !== before.taken || waiting !== before.waiting) && { ledger }), result: sayFull(wanted, missing, left) }
+    return { ...((forms !== stored.forms || taken !== stored.taken || waiting !== stored.waiting) && { ledger }), result: sayFull(wanted, missing, left) }
   })
 }
 

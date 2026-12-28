@@ -13,7 +13,7 @@ import { updateIf } from './updateIf.js'
 
 type Id = number | string
 /** Stored with a response, so that someone else can go on when the server stops halfway. */
-export interface Todo { files: Id[]; restricted?: Id[]; followUps: PlannedFollowUp[]; /** What still has to wait once this is done, for a place that someone gives. */ later?: PlannedFollowUp[]; /** Whether that place is only held for a payment. */ hold?: 'held' | null; /** When someone started to give it a place, in milliseconds. */ at?: number }
+export interface Todo { files: Id[]; restricted?: Id[]; followUps: PlannedFollowUp[]; /** What still has to wait once this is done, for a place that someone gives. */ later?: PlannedFollowUp[]; /** Whether that place is only held for a payment. */ hold?: 'held' | null; /** When someone started to give it a place, or to ask for one again, in milliseconds. */ at?: number }
 /**
  * Without transactions, a response is stored in steps. It is `open` while its
  * files are attached. Then one write decides: either it is `accepted`, and from
@@ -117,10 +117,8 @@ export async function complete(context: FormsContext, payload: Payload, started:
       if (req) return { ready: [], unfinished: true }
       // It is stored for everyone to see. Whoever limits the form after this look counts it, and whoever did before had no way to know of it.
       if (await isLimited(context, payload, form)) {
-        if (!(await next({ state: 'open' }))) continue
-        await openRegister(context, payload, form)
-        // Someone may have counted it already, without asking whether there was a place.
-        await givePlacesBack(context, payload, { form, id })
+        // The time, so that nobody takes it for one that was left behind.
+        if (await next({ state: 'open', todo: { ...todo, at: Date.now() } })) await openRegister(context, payload, form)
         continue
       }
     } else {
@@ -142,7 +140,11 @@ export async function complete(context: FormsContext, payload: Payload, started:
     await next({ state: 'accepted', turn: newId(), booking, todo: { ...todo, followUps: followUps.now }, later: followUps.later.length ? followUps.later : null, ...(now.payment && (booking === 'waiting' ? { paymentCheckAt: null } : { paymentHold: 'held' })) })
   }
   const { state, todo, turn, booking } = now
-  if (state === 'cancelled') return { refused: 'canceled' }
+  if (state === 'cancelled') {
+    // It may have got one between the two.
+    if (started.state === 'open' || started.state === 'free') await givePlacesBack(context, payload, { form, id }, req)
+    return { refused: 'canceled' }
+  }
   // What the team is deciding about it has nothing to do with whoever sent it.
   if (!state || state === 'granting') return { ready: [], booking }
   try {
@@ -221,7 +223,7 @@ export async function settleStarted(context: FormsContext, payload: Payload): Pr
       else if (doc.state === 'granting') await settleGrant(context, payload, doc)
       // It counts already, so it stays if it can.
       else if (doc.state === 'free') { if ('refused' in await complete(context, payload, doc, { wait: 0 })) await cancel(context, payload, doc.id) }
-      else await cancel(context, payload, doc.id)
+      else if (doc.state === 'cancelled' || (doc.todo?.at ?? 0) < Date.now() - 10 * 60_000) await cancel(context, payload, doc.id)
     } catch (error) {
       payload.logger.error({ msg: `[payload-forms] could not settle response ${doc.id}: ${safeMessage(error)}` })
     }
