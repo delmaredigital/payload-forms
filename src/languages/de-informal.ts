@@ -94,7 +94,7 @@ export const deInformal: Record<string, string> = {
   payNoPlaceTitle: 'Du hast bezahlt, aber keinen Platz',
   payNoPlaceMessage: 'Deine Antworten und deine {amount} sind bei uns angekommen. Wir melden uns deswegen bei dir.',
   payClosedTitle: 'Das kann nicht mehr bezahlt werden',
-  payClosedMessage: 'Das Formular wurde geschlossen oder dein Platz storniert. Du hast nichts bezahlt.',
+  payClosedMessage: 'Das ist nicht mehr verfügbar, oder dein Platz wurde storniert. Du hast nichts bezahlt.',
   payRefundedTitle: 'Deine Zahlung wurde erstattet',
   payRefundedMessage: 'Es kann ein paar Tage dauern, bis das Geld wieder da ist.',
   payPretendTitle: 'Hier würden Besucher {amount} bezahlen',

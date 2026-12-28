@@ -94,7 +94,7 @@ export const nl: Record<string, string> = {
   payNoPlaceTitle: 'U hebt betaald, maar u hebt geen plaats',
   payNoPlaceMessage: 'We hebben uw antwoorden en uw {amount} ontvangen. We nemen hierover contact met u op.',
   payClosedTitle: 'U kunt hier niet meer voor betalen',
-  payClosedMessage: 'Het formulier is gesloten of uw plaats is geannuleerd. U hebt niets betaald.',
+  payClosedMessage: 'Dit is niet meer beschikbaar, of uw plaats is geannuleerd. U hebt niets betaald.',
   payRefundedTitle: 'Uw betaling is terugbetaald',
   payRefundedMessage: 'Het kan een paar dagen duren voordat het geld terug is.',
   payPretendTitle: 'Hier zou iemand {amount} betalen',

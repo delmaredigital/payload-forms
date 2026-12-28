@@ -26,7 +26,7 @@ export const paymentTexts: Record<string, string> = {
   payNoPlaceTitle: 'You’ve paid, but you don’t have a place',
   payNoPlaceMessage: 'We’ve got your answers and your {amount}. We’ll contact you about it.',
   payClosedTitle: 'You can’t pay for this anymore',
-  payClosedMessage: 'The form was closed, or your place was canceled. You haven’t paid anything.',
+  payClosedMessage: 'This is no longer available, or your place was canceled. You haven’t paid anything.',
   payRefundedTitle: 'Your payment was refunded',
   payRefundedMessage: 'It can take a few days until the money is back.',
   payPretendTitle: 'Here they would pay {amount}',

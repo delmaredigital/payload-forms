@@ -13,7 +13,7 @@ import * as ops from '../builder/ops.js'
 import { builderStyles } from '../builder/styles.js'
 import { mark, useT, type Translate } from '../builder/translate.js'
 import { Check, Confirm, IconButton, Segments, Select, SelectRow, TextRow, Waiting } from '../builder/ui.js'
-import { createQuestionTypes, extensionOf, isOwed, isPaid, isRecord, placeLimits, readStages, sayStage, withChosen, type Stage, type QuestionTypes, type Answers, type Choice, type FileAnswer, type FollowUp, type FormDefinition, type Question } from '../core/index.js'
+import { createQuestionTypes, extensionOf, isOwed, isPaid, isRecord, placeLimits, readStages, sayStage, sourcedQuestions, withChosen, type Stage, type QuestionTypes, type Answers, type Choice, type FileAnswer, type FollowUp, type FormDefinition, type LocalizedText, type Question } from '../core/index.js'
 import { AdminExtensions, PanelBoundary } from '../extend/context.js'
 import { typesOf } from '../react/extensions.js'
 import type { BuilderSettings } from '../server/options.js'
@@ -26,7 +26,7 @@ interface Delivery { id: Id; followUp: FollowUp; status: 'waiting' | 'sending' |
 /** Someone who can be given a response. */
 interface Person { id: Id; name: string }
 type Booking = 'confirmed' | 'waiting' | 'canceled'
-interface Places { pools: { pool: string; max: number; taken: number }[]; waiting?: number; waitingList?: boolean }
+interface Places { pools: { pool: string; /** Of a choice that comes from a collection. */ label?: LocalizedText; max: number; taken: number; /** What is free is for those who wait. */ kept?: boolean }[]; waiting?: number; waitingList?: boolean }
 
 const PAGE = 25
 const BOOKINGS: Record<Booking, string> = { confirmed: mark('Has a place'), waiting: mark('Waiting'), canceled: mark('Canceled') }
@@ -232,9 +232,11 @@ export function Inbox({ form, settings: { slugs, actions, encrypted, users, paym
     await load()
   }
   /** Gives someone a place, or cancels it. Resolves to what went wrong, if anything. */
-  const book = async (id: Id, booking: 'confirmed' | 'canceled', over: boolean): Promise<'full' | 'failed' | undefined> => {
+  const book = async (id: Id, booking: 'confirmed' | 'canceled', over: boolean): Promise<Refused | undefined> => {
     const result = await request<{ booking: Booking }>(`/${slugs.responses}/${id}/place`, 'POST', { booking, over })
     if (!result.ok && result.status === 409 && result.message === 'It’s full.') return 'full'
+    // Said where they pressed the button: trying again wouldn't help.
+    if (!result.ok && result.status === 403 && result.message) return { denied: t.message(result.message) }
     if (!result.ok) { setProblem(result.message ? t.message(result.message) : t('That didn’t work. Try again.')); return 'failed' }
     setProblem('')
     setList((list) => list && { ...list, docs: list.docs.map((doc) => (doc.id === id ? { ...doc, booking: result.data.booking } : doc)) })
@@ -244,7 +246,7 @@ export function Inbox({ form, settings: { slugs, actions, encrypted, users, paym
   const docs = list?.docs ?? []
   const limited = places.pools.length > 0 || docs.some(({ booking }) => booking)
   /** Everything at once, so nothing moves while someone is about to click it. */
-  const ready = list !== undefined && (waited || (loaded.versions && loaded.stages && loaded.people && (loaded.places || !versions[0] || placeLimits(versions[0].definition).size === 0)))
+  const ready = list !== undefined && (waited || (loaded.versions && loaded.stages && loaded.people && (loaded.places || !versions[0] || (placeLimits(versions[0].definition).size === 0 && !sourcedQuestions(versions[0].definition).length))))
   /** Mostly who it is from. What the team does with a response comes after that. */
   const [first, others] = [columns.slice(0, 2), columns.slice(2)]
   /** Said once above them instead of on each. */
@@ -279,7 +281,7 @@ export function Inbox({ form, settings: { slugs, actions, encrypted, users, paym
       </div>
       {ready && places.pools.length > 0 && (
         <ul className="pfb-inbox__places" aria-label={t('Places')}>
-          {places.pools.map(({ pool, max, taken }) => <li key={pool} data-full={taken >= max || undefined}><span>{nameOf(pool)}</span> <strong>{t('{taken} of {max}', { taken, max })}</strong>{taken > max ? ` ${t('({count} too many)', { count: taken - max })}` : taken === max ? ` ${t('(full)')}` : ''}</li>)}
+          {places.pools.map(({ pool, label, max, taken, kept }) => <li key={pool} data-full={taken >= max || undefined}><span>{label === undefined ? nameOf(pool) : plain(label, t.locale) || nameOf(pool)}</span> <strong>{t('{taken} of {max}', { taken, max })}</strong>{taken > max ? ` ${t('({count} too many)', { count: taken - max })}` : taken === max ? ` ${t('(full)')}` : kept ? ` ${t('(kept for people who wait)')}` : ''}</li>)}
           {Boolean(places.waitingList || places.waiting) && <li><span>{t('Waiting')}</span> <strong>{places.waiting}</strong></li>}
         </ul>
       )}
@@ -360,6 +362,9 @@ export function Inbox({ form, settings: { slugs, actions, encrypted, users, paym
   )
 }
 
+/** Why someone got no place. */
+type Refused = 'full' | 'failed' | { denied: string }
+
 /** While they still have to pay, the place is only kept for them. */
 const sayBooking = ({ booking, payment }: Pick<Response_, 'booking' | 'payment'>) => ((booking ?? 'confirmed') === 'confirmed' && isOwed(payment) ? KEPT : BOOKINGS[booking ?? 'confirmed'])
 
@@ -367,7 +372,7 @@ function Detail({ form, response, definition, request, slugs, actions, adminPage
   form: Id; response: Response_; definition: FormDefinition | undefined; request: Request; slugs: BuilderSettings['slugs']; actions: BuilderSettings['actions']; adminPage: (path: string) => string
   stages: readonly Stage[]; team: readonly { value: string; label: string }[]; /** In words, empty for nobody. */ assignedTo: string; onAssign: (person: string) => void
   /** Only for forms that can be full. */
-  onBook?: (booking: 'confirmed' | 'canceled', over: boolean) => Promise<'full' | 'failed' | undefined>
+  onBook?: (booking: 'confirmed' | 'canceled', over: boolean) => Promise<Refused | undefined>
   onReload: () => Promise<void>
   onChange: (changes: Partial<Response_>) => Promise<boolean>; onDelete: () => void; onClose: () => void; onPrevious?: () => void; onNext?: () => void
 }) {
@@ -377,6 +382,7 @@ function Detail({ form, response, definition, request, slugs, actions, adminPage
   const [deliveries, setDeliveries] = useState<Delivery[]>([])
   const [trying, setTrying] = useState<Id>()
   const [asking, setAsking] = useState<'cancel' | 'over'>()
+  const [denied, setDenied] = useState('')
   const [busy, setBusy] = useState(false)
   const booking = response.booking ?? 'confirmed'
   const place = placeOf(response, stages)
@@ -399,6 +405,7 @@ function Detail({ form, response, definition, request, slugs, actions, adminPage
     setBusy(true)
     const problem = await onBook!(wanted, over)
     setBusy(false)
+    setDenied(typeof problem === 'object' ? problem.denied : '')
     if (problem === 'full') setAsking('over')
     // Getting a place can send emails.
     else if (!problem) await load()
@@ -434,6 +441,7 @@ function Detail({ form, response, definition, request, slugs, actions, adminPage
           <span>{t(sayBooking(response))}</span>
           {booking === 'confirmed' ? <button type="button" className="pfb-link" disabled={busy} onClick={() => setAsking('cancel')}>{t('Cancel the place')}</button> : <button type="button" className="pfb-link" disabled={busy} onClick={() => void book('confirmed')}>{t('Give a place')}</button>}
           {booking === 'waiting' && <button type="button" className="pfb-link" disabled={busy} onClick={() => setAsking('cancel')}>{t('Take off the list')}</button>}
+          {denied && <p role="alert" className="pfb-problem">{denied}</p>}
         </div>
       )}
       <PaymentDetails response={response} request={request} path={`/${slugs.responses}/${response.id}/payment`} onChanged={async () => { await Promise.all([onReload(), load()]) }} />

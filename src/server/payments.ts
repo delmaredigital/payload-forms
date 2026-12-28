@@ -7,12 +7,13 @@ import type { ResponsePayment } from './actions.js'
 import { changeBooking } from './bookings.js'
 import { isEncrypted } from './encrypt.js'
 import { deliver } from './followUps.js'
+import type { Offers } from './sources.js'
 import { latestVersion, toId } from './live.js'
 import { claim, DELETED, hasNote, leaveNote, release } from './locks.js'
 import { safeMessage } from './log.js'
 import type { FormInfo, FormsContext } from './options.js'
 import type { AccountProblem, FailedRefund, KeyCheck, PaymentAccount, PaymentLook, PaymentPage } from './paymentProvider.js'
-import { pause, type Booking } from './places.js'
+import { isLimited, pause, type Booking, type Takes } from './places.js'
 import { complete, dueNow, settleGrant, type StartedResponse } from './responses.js'
 import { newId } from './ids.js'
 import { alone, inTransaction, isMongo, sayConflict } from './mongo.js'
@@ -51,7 +52,7 @@ export interface Attempt {
 /** `held` while a place is only kept for the payment, `ended` once that came to nothing. Empty when the place is theirs, or the team decided about it. */
 type Hold = 'held' | 'ended'
 export interface PaymentDoc extends StartedResponse {
-  version: Id; answers: unknown; locale?: string | null
+  version: Id; answers: unknown; locale?: string | null; takes?: Takes | null
   payment?: PaymentState | null; paymentAmount?: number | null; paymentCurrency?: string | null; paymentRefunded?: number | null; paymentTest?: boolean | null
   paymentReference?: string | null; paymentLink?: string | null; paidAt?: string | null
   paymentProblem?: PaymentTrouble | null; deletedAt?: string | null
@@ -236,7 +237,7 @@ export async function returnPage(context: FormsContext, req: PayloadRequest, pag
 /* Storing */
 
 /** Documents can get a limit at any time. */
-const canBeFull = (definition: FormDefinition) => placeLimits(definition).size > 0 || sourcedQuestions(definition).length > 0
+export const canBeFull = (definition: FormDefinition) => placeLimits(definition).size > 0 || sourcedQuestions(definition).length > 0
 /** How long a payment page stays open, in minutes. Without limited places, nobody waits for it. */
 const minutesOf = (definition: FormDefinition) => definition.payment?.holdMinutes ?? (canBeFull(definition) ? HOLD.min : HOLD.max)
 /** Stripe counts from when it gets the request, and allows neither less nor more. */
@@ -270,7 +271,6 @@ const nobody = (payload: Payload) => ({ payload, context: {}, headers: new Heade
 /** Only as long as the payment is still as it was read. */
 const book = (context: FormsContext, payload: Payload, { id, paymentRevision }: PaymentDoc, wanted: 'confirmed' | 'canceled', hold: { from: Hold; to: Hold | null }) =>
   inTurn(payload, () => changeBooking(context, payload, id, wanted, { req: nobody(payload), hold: { ...hold, revision: paymentRevision ?? 0 } }))
-const isLimited = async (context: FormsContext, payload: Payload, form: Id) => { const latest = await latestVersion(context, payload, form); return Boolean(latest && canBeFull(latest.definition)) }
 
 async function connectionOf({ options }: FormsContext, payload: Payload, { paymentAccount }: PaymentDoc): Promise<PaymentAccount | undefined> {
   const found = await options.payments?.open(paymentAccount ?? '', payload)
@@ -377,7 +377,7 @@ async function follow(context: FormsContext, payload: Payload, doc: PaymentDoc):
     // Asking for a place has changed the response as well.
     const now = await read(context, payload, id)
     if (now?.paymentHold === 'ended' && isPaid(now.payment) && await change(context, payload, now, { paymentHold: null }))
-      payload.logger.warn({ msg: `[payload-forms] response ${id} is paid, but its place went to someone else before that. Give it a place, or refund the payment.` })
+      payload.logger.warn({ msg: `[payload-forms] response ${id} is paid, but has no place: it went to someone else before that, or others already wait for it. Give it a place, or refund the payment.` })
     return []
   }
   if (!isPaid(payment)) return
@@ -563,9 +563,15 @@ export interface Startable {
   mayStart: boolean
   /** The form is open, but the site can't take payments, or this visitor may not answer it, right now. They get no new page either, but what they were promised stays. */
   paused?: boolean
+  /** What the form offers now. Nobody starts to pay for a course that is no longer offered. */
+  offers?: Offers
+}
+const isOffered = ({ takes }: PaymentDoc, offers: Offers | undefined): boolean => {
+  const open = new Set([...offers?.picks.values() ?? []].flatMap(({ pools }) => pools))
+  return Object.values(takes?.picks ?? {}).flat().every((pool) => open.has(pool))
 }
 /** Gives the address where someone pays for their response. Asked twice, also at the same moment, it is the same one. */
-export async function pay(context: FormsContext, payload: Payload, id: Id, { mayStart, paused }: Startable): Promise<PaymentStatus | undefined> {
+export async function pay(context: FormsContext, payload: Payload, id: Id, { mayStart: isOpen, paused, offers }: Startable): Promise<PaymentStatus | undefined> {
   const end = Date.now() + PATIENCE * 2
   let again = false
   for (let tries = 0; tries === 0 || Date.now() < end; tries++) {
@@ -577,6 +583,7 @@ export async function pay(context: FormsContext, payload: Payload, id: Id, { may
     if (doc.deletedAt) return { ...status, closed: true }
     if (status.closed || (status.state !== 'unpaid' && status.state !== 'failed')) return status
     const attempt = doc.paymentAttempt
+    const mayStart = isOpen && isOffered(doc, offers)
     // If the deletion goes through, there is nothing left to pay for in a moment.
     if (Date.now() - (attempt.leaving ?? 0) < LEAVING) { await pause(tries); continue }
     // They hear that they can try again later, like when the service can't be reached.
@@ -691,12 +698,12 @@ export const sayPayment = (doc: PaymentDoc): { payment?: ResponsePayment } => (d
 /* Looking after them */
 
 /** Asks about payments that should have ended by now, for when the service couldn't tell us. */
-export async function settleOverdue(context: FormsContext, payload: Payload, { form, limit = 20 }: { form?: Id; limit?: number } = {}): Promise<Id[]> {
+export async function settleOverdue(context: FormsContext, payload: Payload, { forms, limit = 20 }: { forms?: Id[]; limit?: number } = {}): Promise<Id[]> {
   const { slugs, options } = context
   if (!options.payments) return []
   const { docs } = await payload.find({
     collection: slugs.responses, depth: 0, limit, pagination: false, sort: 'paymentCheckAt', overrideAccess: true, select: {}, trash: true,
-    where: { and: [{ paymentCheckAt: { less_than_equal: inTime(Date.now()) } }, ...(form === undefined ? [] : [{ form: { equals: form } }])] },
+    where: { and: [{ paymentCheckAt: { less_than_equal: inTime(Date.now()) } }, ...(forms ? [{ form: { in: forms } }] : [])] },
   })
   const ready: Id[] = []
   for (const { id } of docs as { id: Id }[]) {

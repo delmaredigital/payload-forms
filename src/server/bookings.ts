@@ -7,7 +7,7 @@ import { complete, dueNow, lookAgain, settleGrant, type StartedResponse } from '
 import { updateIf } from './updateIf.js'
 
 type Id = number | string
-export type BookingResult = { ok: true; booking: Booking; /** Follow-ups that are ready now. */ ready: Id[] } | { ok: false; error: 'full' | 'overNotAllowed' } | { ok: false; error: 'changed' }
+export type BookingResult = { ok: true; booking: Booking; /** Follow-ups that are ready now. */ ready: Id[] } | { ok: false; error: 'full'; /** The documents that are full, such as courses. */ documents: string[] } | { ok: false; error: 'overNotAllowed' } | { ok: false; error: 'changed' }
 
 /**
  * What the team decides about the place of a response: give one to someone who
@@ -21,6 +21,7 @@ export type BookingResult = { ok: true; booking: Booking; /** Follow-ups that ar
  * `hold` is for places that are only kept until someone has paid. Then nothing
  * changes if anything about the payment did since it was decided: `revision` is
  * the one that was looked at. Without it, the place no longer depends on that.
+ * Whoever comes back to such a place gets it only if nobody waits for it.
  * Either way the revision goes up, so that whoever is about to change the
  * payment has to look again.
  */
@@ -68,10 +69,10 @@ export async function changeBooking(context: FormsContext, payload: Payload, id:
     const { now: followUps, later } = dueNow(now.later ?? [], { booking: 'confirmed', payment: now.payment })
     const grant: StartedResponse = { ...now, state: 'granting', turn, todo: { files: [], followUps, later, hold: hold?.to === 'held' ? 'held' : null, at: Date.now() } }
     if (!(await write({ state: grant.state, turn, todo: grant.todo }))) return changed
-    const granted = await grantPlaces(context, payload, { form, id, turn, over }, inside)
+    const granted = await grantPlaces(context, payload, { form, id, turn, over, behind: hold !== undefined }, inside)
     const ready = await settleGrant(context, payload, grant, { decided: granted.ok, req: inside })
     if (ready) return { ok: true, booking: 'confirmed', ready }
-    return granted.ok ? changed : { ok: false, error: granted.denied ? 'overNotAllowed' : 'full' }
+    return granted.ok ? changed : granted.denied ? { ok: false, error: 'overNotAllowed' } : { ok: false, error: 'full', documents: granted.exceeded ?? [] }
   }
   try {
     const result = await change()

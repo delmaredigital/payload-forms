@@ -5,7 +5,7 @@ import { FORM_POOL, LIMITS, placeLimits, placesFor, type Answers } from '../core
 import { isRecord, stableStringify } from '../core/util.js'
 import { decrypt, encrypt, isEncrypted } from './encrypt.js'
 import { idField } from './ids.js'
-import { latestVersion, type VersionDoc } from './live.js'
+import { latestVersion, toId, type VersionDoc } from './live.js'
 import { safeMessage } from './log.js'
 import { alone, isMongo } from './mongo.js'
 import type { FormsContext } from './options.js'
@@ -500,13 +500,15 @@ export async function givePlacesBack(context: FormsContext, payload: Payload, { 
 
 /**
  * Gives a place to someone who waits or whose place was canceled. `over` also
- * when it is full, or says who may do that to these documents: their places are for every form. A place that is still there from before now belongs to this
- * `turn`, so whoever was about to take it back leaves it.
+ * when it is full, or says who may do that to these documents: their places are
+ * for every form. With `behind`, nobody from the team decided this, and others
+ * who wait come first. A place that is still there from before now belongs to
+ * this `turn`, so whoever was about to take it back leaves it.
  *
  * It doesn't matter whether a document still takes new people: a course whose
  * sign-up is over can still have a place for the next one who waits.
  */
-export async function grantPlaces(context: FormsContext, payload: Payload, { form, id, turn, over = false }: { form: Id; id: Id; turn: string; over?: Over }, req?: PayloadRequest): Promise<Granted> {
+export async function grantPlaces(context: FormsContext, payload: Payload, { form, id, turn, over = false, behind = false }: { form: Id; id: Id; turn: string; over?: Over; behind?: boolean }, req?: PayloadRequest): Promise<Granted> {
   const response = await payload.findByID({ collection: context.slugs.responses, id, ...full, req, select: ANSWERED as never }) as unknown as Answered
   return decideOnce<Granted>(context, payload, () => read(context, payload, form, req), req, async (register) => {
     const { shared, ledger: before } = register
@@ -518,10 +520,11 @@ export async function grantPlaces(context: FormsContext, payload: Payload, { for
     const wanted = had ?? { ...wantedBy(context, form, latest, shared, response), ...(waited && { amount: waited.amount }) }
     const { limits, now: documents } = await limitsFor(context, payload, form, latest, shared, ledger.limits, wanted.pools, req)
     ledger = { ...ledger, limits: { ...ledger.limits, ...documents } }
-    // The team decides who is next, so others who wait don't count.
-    const missing = had ? [] : short(wanted, leftIn(limits, totalsOf(ledger).taken))
-    if (missing.length && !over) return { result: { ok: false } }
+    const totals = totalsOf({ ...ledger, waiting })
+    // The team decides who is next, so others who wait don't count then.
+    const missing = had ? [] : short(wanted, behind ? await leftNow(context, payload, form, latest, shared, limits, totals, req) : leftIn(limits, totals.taken))
     const exceeded = [...new Set(missing.filter((pool) => pool.startsWith(DOC_POOL)).map(documentOf))]
+    if (missing.length && !over) return { result: { ok: false, exceeded } }
     if (exceeded.length && typeof over === 'function' && !(await over(exceeded))) return { result: { ok: false, denied: true } }
     return { ledger: { ...ledger, waiting, taken: { ...ledger.taken, [id]: { form: String(form), amount: wanted.amount, pools: wanted.pools, at: Date.now(), turn, ...((waited ?? had?.waited) && { waited: waited ?? had?.waited }) } } }, result: { ok: true } }
   })
@@ -529,10 +532,17 @@ export async function grantPlaces(context: FormsContext, payload: Payload, { for
 
 /** Whether the team may give more places than there are. */
 export type Over = boolean | ((documents: string[]) => Promise<boolean>)
-type Granted = { ok: boolean; /** There is no place, and this person may not go over the limit. */ denied?: true }
+type Granted = { ok: boolean; /** There is no place, and this person may not go over the limit. */ denied?: true; /** The documents that are full. */ exceeded?: string[] }
 
 /** By names that visitors know: `form`, and `question:choice` for a choice. */
 export interface PlacesNow { limits: Map<string, number>; taken: Map<string, number>; left: Map<string, number>; waiting: number; /** Full, or others wait for it. */ full: string[] }
+
+/** The forms whose responses take places from this one: itself, and those that share its register. */
+async function formsIn(context: FormsContext, payload: Payload, form: Id, home: string | undefined): Promise<Id[]> {
+  const stored = home === undefined ? undefined : await row(context, payload, home, undefined, { totals: true })
+  const { forms = {} } = (stored?.totals ? unseal(context, payload, stored.totals) : {}) as Partial<Totals>
+  return [form, ...Object.keys(forms).flatMap((other) => (other === String(form) ? [] : toId(context, payload, other) ?? []))]
+}
 
 const lastTidied = new Map<string, number>()
 /** Once a minute, for work that every visitor could start. */
@@ -548,10 +558,11 @@ export async function placesNow(context: FormsContext, payload: Payload, form: I
   const offers = offersIn(latest.definition)
   if (!own.size && !offers) return
   await openRegister(context, payload, form)
+  const home = await homeOf(context, payload, form)
   const about = `${payload.config.serverURL}:${context.slugs.places}:${form}`
-  if (context.options.payments && isTime(`${about}:paid`)) {
+  if (context.options.payments && isTime(`${payload.config.serverURL}:${context.slugs.places}:${home ?? form}:paid`)) {
     // A place that nobody paid for is free again, also when the payment service couldn't say so. Whoever opens the form doesn't wait long for it.
-    const work = settleOverdue(context, payload, { form, limit: 5 }).then(async (ready) => {
+    const work = settleOverdue(context, payload, { forms: await formsIn(context, payload, form, home), limit: 5 }).then(async (ready) => {
       const { background } = context.options.followUps ?? {}
       // One of them can turn out to be paid. What was waiting for that goes out now.
       const send = async () => { for (const id of ready) await deliver(context, payload, id) }
@@ -559,7 +570,6 @@ export async function placesNow(context: FormsContext, payload: Payload, form: I
     }).catch((error: unknown) => { payload.logger.error({ msg: `[payload-forms] could not look after the payments of form ${form}: ${safeMessage(error)}` }) })
     await Promise.race([work, new Promise((done) => setTimeout(done, 3000).unref())])
   }
-  const home = await homeOf(context, payload, form)
   const shared = home !== undefined
   const limits = ownLimits(shared, form, latest)
   for (const [pool, max] of offers?.limits ?? []) limits.set(pool, max)

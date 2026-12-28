@@ -10,9 +10,12 @@ const { createRequest } = await import('../../src/admin/request.js')
 
 const slugs = { forms: 'forms', versions: 'form-versions', responses: 'form-responses', deliveries: 'form-deliveries', files: 'form-files', locks: 'form-locks', places: 'form-places', counts: 'form-counts' }
 const definition = { places: { max: 1, waitingList: true }, pages: [{ id: 'p', questions: [{ id: 'name', type: 'shortText', label: 'Name' }, { id: 'day', type: 'radio', label: 'Day', settings: { choices: [{ id: 'mon', label: 'Monday', places: { max: 5 } }] } }] }] }
+const NOT_ALLOWED = 'It’s full. Other forms can offer these places too, so only someone who may edit what this person signed up for can give more of them.'
 let bookings: Record<number, string>
 let sent: any[]
 let asked: URLSearchParams[]
+let denied: boolean
+let pools: object[]
 let user = userEvent.setup()
 beforeEach(() => {
   user = userEvent.setup()
@@ -21,14 +24,17 @@ beforeEach(() => {
   bookings = { 1: 'confirmed', 2: 'waiting' }
   sent = []
   asked = []
+  denied = false
+  pools = []
   vi.stubGlobal('fetch', vi.fn(async (address: string, { method = 'GET', body }: RequestInit = {}) => {
     const url = new URL(address, 'http://x')
     const id = Number(url.pathname.split('/')[3])
     const count = (wanted: string) => Object.values(bookings).filter((booking) => booking === wanted).length
-    if (url.pathname.endsWith('/places')) return Response.json({ waiting: count('waiting'), waitingList: true, pools: [{ pool: 'form', max: 1, taken: count('confirmed') }, { pool: 'day:mon', max: 5, taken: 1 }] })
+    if (url.pathname.endsWith('/places')) return Response.json({ waiting: count('waiting'), waitingList: true, pools: [{ pool: 'form', max: 1, taken: count('confirmed') }, { pool: 'day:mon', max: 5, taken: 1 }, ...pools] })
     if (url.pathname.endsWith('/place') && method === 'POST') {
       const wanted = JSON.parse(body as string)
       sent.push([id, wanted])
+      if (denied) return Response.json({ ok: false, error: 'overNotAllowed', errors: [{ message: NOT_ALLOWED }] }, { status: 403 })
       if (wanted.booking === 'confirmed' && !wanted.over && count('confirmed') >= 1) return Response.json({ ok: false, error: 'full', errors: [{ message: 'It’s full.' }] }, { status: 409 })
       bookings[id] = wanted.booking
       return Response.json({ ok: true, booking: wanted.booking })
@@ -61,6 +67,26 @@ describe('places in the inbox', () => {
     expect(await detail().findByText('Has a place')).toBeTruthy()
     expect(sent).toEqual([[2, { booking: 'confirmed', over: false }], [2, { booking: 'confirmed', over: true }]])
     await vi.waitFor(() => expect(places()).toContain('2 of 1 (1 too many)'))
+  })
+
+  it('says next to the button why someone may not go over the limit, instead of asking', async () => {
+    denied = true
+    await open('Grace')
+    await user.click(detail().getByRole('button', { name: 'Give a place' }))
+    expect((await detail().findByRole('alert')).textContent).toBe(NOT_ALLOWED)
+    expect(screen.queryByRole('dialog')).toBeNull()
+    expect(sent).toEqual([[2, { booking: 'confirmed', over: false }]])
+    // It goes away with the next thing that works.
+    denied = false
+    await user.click(detail().getByRole('button', { name: 'Take off the list' }))
+    await user.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Take off the list' }))
+    await vi.waitFor(() => expect(detail().queryByRole('alert')).toBeNull())
+  })
+
+  it('names courses that aren’t in the form itself, and says when free places are for those who wait', async () => {
+    pools = [{ pool: 'course:7', label: { en: 'Pottery', de: 'Töpfern' }, max: 5, taken: 4, kept: true }]
+    await open('Ada')
+    expect(places()).toContain('Pottery 4 of 5 (kept for people who wait)')
   })
 
   it('cancels a place only after asking', async () => {

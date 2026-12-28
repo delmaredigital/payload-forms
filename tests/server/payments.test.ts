@@ -734,6 +734,20 @@ describe('places', () => {
     expect(confirmed).toHaveLength(3)
   }, 20_000)
 
+  it('go to who waits before someone who comes back to pay', async () => {
+    const { id } = await site.createForm({ definition: course({ amount: 25 }, { max: 1, waitingList: true }) })
+    online()
+    const { payment } = (await send(id)).body
+    expect((await send(id)).body.booking).toBe('waiting')
+    await stripe.expire(sessionIn(payment.url))
+    expect((await ask(id, payment.token, { pay: true })).payment).toMatchObject({ state: 'unpaid', place: 'full' })
+    // The team decides who is next, and may still choose the first one.
+    const [first, second] = await all(id)
+    await site.request('POST', `/form-responses/${second.id}/place`, { booking: 'canceled' }, { as: site.tokens.editor })
+    expect((await ask(id, payment.token, { pay: true })).payment.url).toBeTruthy()
+    expect((await all(id)).find((one) => one.id === first.id)).toMatchObject({ booking: 'confirmed', paymentHold: 'held' })
+  })
+
   it('are taken back for someone who paid at the last moment, if there still is one', async () => {
     const { id } = await site.createForm({ definition: course({ amount: 25 }, { max: 1 }), followUps: [email('thanks')] })
     const { body } = await send(id)
@@ -760,7 +774,7 @@ describe('places', () => {
     mail.mockClear()
     await stripe.pay(session)
     expect((await all(id))[0]).toMatchObject({ payment: 'paid', booking: 'canceled' })
-    expect(errors.join()).toContain('its place went to someone else')
+    expect(errors.join()).toContain('it went to someone else before that')
     expect((await ask(id, body.payment.token)).payment).toMatchObject({ state: 'paid', place: 'missing' })
     expect(subjects()).toEqual(['team'])
     // The team finds one more chair.

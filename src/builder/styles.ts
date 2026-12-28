@@ -201,7 +201,7 @@ textarea.pfb-input{resize:vertical;field-sizing:content;max-height:320px}
 .pfb-testing{flex:none;align-self:center;padding:1px 8px;border:1px solid currentColor;border-radius:99px;color:var(--blue);font-size:12px;font-weight:500;white-space:nowrap}
 .pfb-table td.pfb-paid{max-width:none}
 .pfb-money{display:grid;gap:6px;padding:14px 16px;border:1px solid var(--line);border-radius:8px}.pfb-money__top{display:flex;flex-wrap:wrap;align-items:baseline;gap:4px 12px}.pfb-money__top strong{color:var(--strong);font-size:16px}.pfb-money__links{display:flex;flex-wrap:wrap;align-items:baseline;gap:4px 18px}.pfb-money p{color:var(--mut)}.pfb-money p.pfb-problem{color:var(--err)}.pfb-money p:empty{display:none}.pfb-bad{color:var(--err)}
-.pfb-booking{display:flex;flex-wrap:wrap;gap:6px 18px;align-items:baseline}.pfb-booking span{font-weight:600;color:var(--strong)}
+.pfb-booking{display:flex;flex-wrap:wrap;gap:6px 18px;align-items:baseline}.pfb-booking span{font-weight:600;color:var(--strong)}.pfb-booking .pfb-problem{flex-basis:100%;margin-top:0!important}
 .pfb-inbox__bulk{display:flex;flex-wrap:wrap;gap:8px 18px}.pfb-note:has(.pfb-inbox__bulk)>:first-child{flex:none}
 .pfb-inbox__body{display:grid;grid-template-columns:minmax(0,1fr);border-top:1px solid var(--line)}
 .pfb-inbox__body--open{grid-template-columns:minmax(0,1fr) 400px}

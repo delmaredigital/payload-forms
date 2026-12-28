@@ -576,6 +576,7 @@ export const fr: Dictionary = {
     '{taken} of {max}': '{taken} sur {max}',
     '({count} too many)': '({count} en trop)',
     '(full)': '(complet)',
+    '(kept for people who wait)': '(gardées pour les personnes en attente)',
     'Selected responses': 'Envois sélectionnés',
     '{count} selected': { one: '{count} sélectionné', other: '{count} sélectionnés' },
     'Move to a stage': 'Déplacer vers une étape',

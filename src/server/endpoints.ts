@@ -1,5 +1,5 @@
 import { commitTransaction, headersWithCors, initTransaction, killTransaction, type Endpoint, type Payload, type PayloadRequest, type Where } from 'payload'
-import { checkAnswers, checkFile, checksOf, evaluateForm, extensionData, fileType, FORM_POOL, getSteps, misfits, missingTypes, outdated, placeLimits, placesFor, poolOf, readAnswers, readStages, openBehindPrice, paymentDue, PAYMENT_STATES, priceBasis, ruleHolds, sayStage, validateDefinition, validateFollowUps, sourcedQuestions, withChosen, type AnswerError, type Evaluation, type FileSettings, type FormDefinition } from '../core/index.js'
+import { checkAnswers, checkFile, checksOf, evaluateForm, extensionData, fileType, FORM_POOL, getSteps, misfits, missingTypes, outdated, placeLimits, placesFor, poolOf, readAnswers, readStages, openBehindPrice, paymentDue, PAYMENT_STATES, priceBasis, ruleHolds, sayStage, validateDefinition, validateFollowUps, sourcedQuestions, withChosen, type AnswerError, type Choice, type Evaluation, type FileSettings, type FormDefinition } from '../core/index.js'
 import { isRecord, own } from '../core/util.js'
 import { findFor, findLive, followUpsOf, forVisitors, latestVersion, toId, toIdOf, type FormLookup, type VersionDoc, withChoices } from './live.js'
 import type { FormsContext, SaveArgs, VerifyArgs } from './options.js'
@@ -16,10 +16,10 @@ import { safeMessage } from './log.js'
 import { newId } from './ids.js'
 import { finishDeletions } from './deletions.js'
 import { alone, startSteps } from './mongo.js'
-import { belongsTo, checkPayment, clearRefused, keepOrphan, noteRefused, pay, PAYMENT_LABELS, paymentStatus, payingLink, readToken, readyFor, RETURN, returnPage, sayNotReady, settleOverdue, settlePayment, startPayment, stopPaying, tokenOf, warningsFor, type PaymentStatus, type Startable } from './payments.js'
+import { belongsTo, canBeFull, checkPayment, clearRefused, keepOrphan, noteRefused, pay, PAYMENT_LABELS, paymentStatus, payingLink, readToken, readyFor, RETURN, returnPage, sayNotReady, settleOverdue, settlePayment, startPayment, stopPaying, tokenOf, warningsFor, type PaymentStatus, type Startable } from './payments.js'
 import { ask } from './payloads.js'
 import { goneIn, pickedIn } from './chosen.js'
-import { mayChange } from './sources.js'
+import { mayChange, offersIn } from './sources.js'
 import { openRegister, placesNow, type Booking, type Full, type Takes } from './places.js'
 import { cancel, complete, digestOf, findStarted, lookAgain, settleStarted, type Completed, type StartedResponse, type Todo } from './responses.js'
 import { createMemoryStore } from './rateLimit.js'
@@ -163,7 +163,7 @@ export function createEndpoints(context: FormsContext): Endpoint[] {
           return done.refused === 'full' ? refuseFull(req, latest.definition, done) : refuse(req, 'unavailable')
         }
         if (done.ready.length) await followUp(payload, live, done.ready)
-        return accept(req, done.booking, started.payment ? await toPay(payload, started, { mayStart: !live.closed, paused: live.paused }) : undefined)
+        return accept(req, done.booking, started.payment ? await toPay(payload, started, { mayStart: !live.closed, paused: live.paused, offers: offersIn(latest.definition) }) : undefined)
       } catch (error) {
         payload.logger.error({ msg: `[payload-forms] could not complete response ${started.id}: ${safeMessage(error)}` })
         return refuse(req, 'unavailable')
@@ -297,7 +297,7 @@ export function createEndpoints(context: FormsContext): Endpoint[] {
     const { done, day } = result
     // The visitor doesn't wait long for a number.
     await Promise.race([countSent(payload, live, version, body.counted === true ? seen : undefined, day), new Promise((resolve) => setTimeout(resolve, 1000).unref())])
-    const [toMake] = await Promise.all([payment ? toPay(payload, created, { mayStart: true }) : undefined, followUp(payload, live, done.ready)])
+    const [toMake] = await Promise.all([payment ? toPay(payload, created, { mayStart: true, offers: offersIn(offered.definition) }) : undefined, followUp(payload, live, done.ready)])
     return accept(req, done.booking, toMake)
   }
 
@@ -484,7 +484,7 @@ export function createEndpoints(context: FormsContext): Endpoint[] {
       const payment = req.query?.payment
       const person = assignee === 'none' ? undefined : toIdOf(context.users, payload, assignee)
       if (assignee && assignee !== 'none' && person === undefined) return refuse(req, 'badRequest')
-      const limited = versions.some(({ definition }) => placeLimits(definition).size > 0)
+      const limited = versions.some(({ definition }) => canBeFull(definition))
       const paying = options.payments && versions.some(({ definition }) => definition.payment)
       const where: Where = { and: [{ form: { equals: id } }, ...bookingFilter(booking), ...(options.payments ? paymentFilter(payment) : []), ...(status === 'new' || status === 'open' || status === 'done' ? [{ status: { equals: status } }] : []), ...(typeof stage === 'string' && stage ? [{ stage: { equals: stage } }] : []), ...(assignee ? [{ assignee: person === undefined ? { exists: false } : { equals: person } }] : [])] }
       interface Row { id: number | string; version: number | string; answers: unknown; chosen?: unknown; withheld?: string[]; createdAt: string; booking?: string; status?: string; stage?: string; note?: string; locale?: string; payment?: string; paymentAmount?: number; paymentCurrency?: string; paymentRefunded?: number; paymentTest?: boolean; paidAt?: string; paymentReference?: string }
@@ -537,9 +537,29 @@ export function createEndpoints(context: FormsContext): Endpoint[] {
       }
       // Again, because that can also be why it doesn't add up.
       if (!(await seesAll()) && !(await seesAll())) return refuse(req, 'notFound')
-      const latest = await latestVersion(context, payload, id, req)
+      const stored = await latestVersion(context, payload, id, req)
+      // The published form: whose courses these are depends on it. Whether this user may see it was asked above.
+      const form = await payload.findByID({ collection: slugs.forms, id, depth: 0, draft: false, disableErrors: true, req, overrideAccess: true }) as unknown as { id: number | string; title: string } | null
+      const latest = stored && form ? await withChoices(context, payload, { id: form.id, title: form.title, doc: form as never }, stored).catch((error: unknown) => {
+        payload.logger.error({ msg: `[payload-forms] could not look up the choices of form ${id}: ${safeMessage(error)}` })
+        return stored
+      }) : stored
       const now = latest && await placesNow(context, payload, id, latest)
-      return reply(req, now ? { waiting: now.waiting, waitingList: latest.definition.places?.waitingList === true, pools: [...now.limits].map(([pool, max]) => ({ pool, max, taken: now.taken.get(pool) ?? 0 })) } : { pools: [] }, 200)
+      if (!now) return reply(req, { pools: [] }, 200)
+      const offers = offersIn(latest.definition)
+      // Only these: the inbox knows the choices that are in the form itself.
+      const labels = new Map(sourcedQuestions(latest.definition).flatMap(({ id: question, settings }) => ((settings.choices ?? []) as Choice[]).map((choice) => [poolOf(question, choice.id), choice.label] as const)))
+      const seen = new Set<string>()
+      const pools = [...now.limits].flatMap(([pool, max]) => {
+        const places = offers?.picks.get(pool)?.pools.join()
+        // Two questions can offer the same course.
+        if (places !== undefined && seen.has(places)) return []
+        if (places !== undefined) seen.add(places)
+        const taken = now.taken.get(pool) ?? 0
+        // How many wait is only said about this form. Those of another one show no more than that the free places aren't.
+        return [{ pool, ...(labels.has(pool) && { label: labels.get(pool) }), max, taken, ...(taken < max && now.full.includes(pool) && { kept: true }) }]
+      })
+      return reply(req, { waiting: now.waiting, waitingList: latest.definition.places?.waitingList === true, pools }, 200)
     },
   }
 
@@ -616,7 +636,7 @@ export function createEndpoints(context: FormsContext): Endpoint[] {
           const live = await findLive(context, payload, form, req)
           const allowed = Boolean(live && await mayRespond({ req, form: live.form }))
           // Someone who may not answer right now, for example because they are signed out, keeps what they were promised.
-          status = await pay(context, payload, id, { mayStart: allowed && !live!.closed, paused: Boolean(live && (live.paused || (!allowed && !live.closed))) })
+          status = await pay(context, payload, id, { mayStart: allowed && !live!.closed, paused: Boolean(live && (live.paused || (!allowed && !live.closed))), offers: live && offersIn(live.latest.definition) })
         } else status = await (body.stop === true ? stopPaying : body.check === true ? checkPayment : paymentStatus)(context, payload, id)
         return status ? reply(req, { ok: true, payment: status } satisfies PaymentResult, 200) : refuse(req, 'notFound')
       } catch (error) {
@@ -708,8 +728,10 @@ export function createResponseEndpoints(context: FormsContext): Endpoint[] {
           if (after && after.state !== 'unpaid') return reply(req, { ok: false, error: 'changed', errors: [{ message: 'They paid a moment ago. Reload the page to see it.' }] }, 409)
         }
         const result = await changeBooking(context, payload, id, body.booking, { over: body.over === true && ((documents) => mayChange(context, req, documents)), req })
-        if (!result.ok && result.error === 'overNotAllowed') return reply(req, { ...result, errors: [{ message: 'It’s full. Other forms can offer these places too, so only someone who may edit what this person signed up for can give more of them.' }] }, 403)
-        if (!result.ok) return reply(req, { ...result, errors: [{ message: result.error === 'full' ? 'It’s full.' : 'Someone else changed this response in the meantime. Try again.' }] }, 409)
+        // Also without `over`: nobody should be asked whether to go over a limit when they may not.
+        const denied = !result.ok && (result.error === 'overNotAllowed' || (result.error === 'full' && result.documents.length > 0 && !(await mayChange(context, req, result.documents))))
+        if (denied) return reply(req, { ok: false, error: 'overNotAllowed', errors: [{ message: 'It’s full. Other forms can offer these places too, so only someone who may edit what this person signed up for can give more of them.' }] }, 403)
+        if (!result.ok) return reply(req, { ok: false, error: result.error, errors: [{ message: result.error === 'full' ? 'It’s full.' : 'Someone else changed this response in the meantime. Try again.' }] }, 409)
         const { ready, booking } = result
         for (const one of ready) await deliver(context, payload, one)
         // They may have pressed Pay between the two. From here on they can't, so this closes the last page there can be.

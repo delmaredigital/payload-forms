@@ -576,6 +576,7 @@ export const de: Dictionary = {
     '{taken} of {max}': '{taken} von {max}',
     '({count} too many)': '({count} zu viel)',
     '(full)': '(belegt)',
+    '(kept for people who wait)': '(für Wartende reserviert)',
     'Selected responses': 'Ausgewählte Einsendungen',
     '{count} selected': { one: '{count} ausgewählt', other: '{count} ausgewählt' },
     'Move to a stage': 'In eine Phase verschieben',

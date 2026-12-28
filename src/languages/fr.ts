@@ -94,7 +94,7 @@ export const fr: Record<string, string> = {
   payNoPlaceTitle: 'Vous avez payé, mais vous n’avez pas de place',
   payNoPlaceMessage: 'Nous avons bien reçu vos réponses et vos {amount}. Nous vous contacterons à ce sujet.',
   payClosedTitle: 'Il n’est plus possible de payer',
-  payClosedMessage: 'Le formulaire a été fermé ou votre place annulée. Vous n’avez rien payé.',
+  payClosedMessage: 'Ce n’est plus disponible, ou votre place a été annulée. Vous n’avez rien payé.',
   payRefundedTitle: 'Votre paiement a été remboursé',
   payRefundedMessage: 'L’argent peut mettre quelques jours à vous revenir.',
   payPretendTitle: 'Ici, on paierait {amount}',
