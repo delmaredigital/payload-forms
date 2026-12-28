@@ -134,6 +134,23 @@ describe('a course that costs something', () => {
     expect((await ask(paid, second.payment.token, { pay: true })).url).toBeTruthy()
   })
 
+  it('can still be paid by someone from the waiting list whom the team gives a place after sign-up is over', async () => {
+    const made = await course('Closed')
+    const paid = await form({ ...PAID, ...LIST })
+    online()
+    await send(paid, 'Closed')
+    const { payment } = await send(paid, 'Closed')
+    expect(payment.state).toBe('waiting')
+    await change(made.id, { open: false })
+    const [first, second] = await all(paid)
+    await place(first, 'canceled')
+    expect((await place(second, 'confirmed')).body).toMatchObject({ booking: 'confirmed' })
+    const { url } = await ask(paid, payment.token, { pay: true })
+    expect(url).toBeTruthy()
+    await stripe.pay(sessionIn(url))
+    expect((await all(paid))[1]).toMatchObject({ payment: 'paid', booking: 'confirmed' })
+  })
+
   it('gets its place back also from a form that no longer asks for a course', async () => {
     // Without a limit at first, so the response says nothing about a place.
     const made = await course('Dropped', null)

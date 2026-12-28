@@ -583,7 +583,8 @@ export async function pay(context: FormsContext, payload: Payload, id: Id, { may
     if (doc.deletedAt) return { ...status, closed: true }
     if (status.closed || (status.state !== 'unpaid' && status.state !== 'failed')) return status
     const attempt = doc.paymentAttempt
-    const mayStart = isOpen && isOffered(doc, offers)
+    // Without a hold, the place is theirs already, such as when the team gave it to someone who waited.
+    const mayStart = isOpen && (!doc.paymentHold || isOffered(doc, offers))
     // If the deletion goes through, there is nothing left to pay for in a moment.
     if (Date.now() - (attempt.leaving ?? 0) < LEAVING) { await pause(tries); continue }
     // They hear that they can try again later, like when the service can't be reached.
