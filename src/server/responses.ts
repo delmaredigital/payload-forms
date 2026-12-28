@@ -1,6 +1,7 @@
 import { createHmac, hkdfSync } from 'node:crypto'
 import type { Payload, PayloadRequest, Where } from 'payload'
 import { isPaid } from '../core/payment.js'
+import { placeLimits, sourcedQuestions } from '../core/places.js'
 import { stableStringify } from '../core/util.js'
 import { attachFiles } from './files.js'
 import { writeFollowUps, type PlannedFollowUp } from './followUps.js'
@@ -8,7 +9,8 @@ import { safeMessage } from './log.js'
 import { alone } from './mongo.js'
 import type { FormsContext } from './options.js'
 import { newId } from './ids.js'
-import { givePlacesBack, placeFrom, takePlaces, type Booking, type Full } from './places.js'
+import { latestVersion } from './live.js'
+import { givePlacesBack, openRegister, placeFrom, takePlaces, type Booking, type Full } from './places.js'
 import { updateIf } from './updateIf.js'
 
 type Id = number | string
@@ -149,6 +151,22 @@ export async function settleGrant(context: FormsContext, payload: Payload, { id,
   }
   const done = await complete(context, payload, { id, form, turn, todo, ...accepted }, { ...(req && { req }), ...(decided === undefined && { wait: 0 }) })
   return 'ready' in done ? done.ready : []
+}
+
+/**
+ * For a response that was stored as complete, because its form couldn't be full. Someone can have published a limit
+ * while it was on its way. Then it has to ask for a place like everyone else, or it could be one too many. Undefined
+ * when there is still no limit.
+ */
+export async function admitLate(context: FormsContext, payload: Payload, { id, form }: StartedResponse): Promise<Completed | undefined> {
+  const latest = await latestVersion(context, payload, form)
+  if (!latest || !(placeLimits(latest.definition).size || sourcedQuestions(latest.definition).length)) return
+  const open: Pick<StartedResponse, 'state' | 'todo'> = { state: 'open', todo: { files: [], followUps: [] } }
+  if (!(await updateIf(payload, context.slugs.responses, { and: [{ id: { equals: id } }, { state: { exists: false } }] }, open))) return
+  await openRegister(context, payload, form)
+  const done = await complete(context, payload, { id, form, ...open })
+  if ('refused' in done) await cancel(context, payload, id)
+  return done
 }
 
 /** Removes a response that can't be accepted. False when it already was. */

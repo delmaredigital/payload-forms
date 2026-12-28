@@ -5,6 +5,7 @@ import { isId, isRecord } from '../core/util.js'
 import { exactly } from './exactly.js'
 import { PlainError, safeMessage } from './log.js'
 import type { FormInfo, FormsContext } from './options.js'
+import { ask } from './payloads.js'
 
 /*
  * Choices that come from a collection of the site, such as courses. A form
@@ -53,7 +54,7 @@ export const DOC_POOL = 'doc/'
 const docPool = (collection: string, key: string) => `${DOC_POOL}${collection}/${key}`
 
 /** Numbers can be given out again after a document is deleted, which SQLite does by default. With the time it was made, they can't be mistaken. */
-const keyOf = ({ id, createdAt }: { id: Id; createdAt?: string }): string => (typeof id === 'number' && createdAt ? `${id}-${Math.floor(Date.parse(createdAt) / 1000).toString(36)}` : String(id))
+const keyOf = ({ id, createdAt }: { id: Id; createdAt?: string }): string => (typeof id === 'number' && createdAt ? `${id}-${Date.parse(createdAt).toString(36)}` : String(id))
 function idIn(payload: Payload, collection: string, key: string): Id {
   const type = payload.collections[collection as CollectionSlug]?.customIDType ?? payload.db.defaultIDType
   return type === 'number' ? Number.parseInt(key, 10) : key
@@ -64,7 +65,7 @@ function limit(value: unknown, what: string): number | null {
   if (value === null || (Number.isInteger(value) && (value as number) >= 0)) return value as number | null
   throw new Error(`${what} has to say how many places there are: a whole number, or null for no limit.`)
 }
-/** What a document offers, as the site's functions say. */
+/** What a document offers, as the site's functions of one source say. */
 function describe(source: ChoiceSource, payload: Payload, doc: SourceDoc): Described {
   const key = keyOf(doc)
   const whole = docPool(source.collection, key)
@@ -92,6 +93,19 @@ function describe(source: ChoiceSource, payload: Payload, doc: SourceDoc): Descr
   return { pools, choices }
 }
 
+/**
+ * How many places a document has. Two sources can offer the same one. Then the stricter counts for both, and when one
+ * of them can't say, nobody knows: what the other says could be too many.
+ */
+function placesOf(context: FormsContext, payload: Payload, collection: string, doc: SourceDoc): Map<string, number | null> {
+  const found = new Map<string, number | null>()
+  for (const source of sourcesOf(context, collection)) for (const [pool, max] of describe(source, payload, doc).pools) {
+    const before = found.get(pool)
+    found.set(pool, before === undefined || before === null ? max : max === null ? before : Math.min(before, max))
+  }
+  return found
+}
+
 const sourcesOf = ({ options }: FormsContext, collection: string) => (options.choiceSources ?? []).filter((source) => source.collection === collection)
 /** Everything about the document counts here, and only what comes out of `describe` goes anywhere. */
 const everything = { depth: 0, draft: false, locale: 'all', overrideAccess: true } as const
@@ -101,28 +115,49 @@ const everything = { depth: 0, draft: false, locale: 'all', overrideAccess: true
  * gone, or can't be understood, are missing here: that must never be read as no limit.
  */
 export async function limitsNow(context: FormsContext, payload: Payload, pools: Iterable<string>, req?: PayloadRequest): Promise<Map<string, number | null>> {
-  const wanted = new Set(pools)
-  const documents = new Set([...wanted].filter((pool) => pool.startsWith(DOC_POOL)).map((pool) => pool.split('/').slice(0, 3).join('/')))
+  const wanted = new Set([...pools].filter((pool) => pool.startsWith(DOC_POOL)))
+  const documents = new Map<string, Set<string>>()
+  for (const pool of wanted) {
+    const [, collection, key] = pool.split('/') as [string, string, string]
+    documents.set(collection, (documents.get(collection) ?? new Set()).add(key))
+  }
   const found = new Map<string, number | null>()
   // One after the other: MongoDB doesn't support more at once in a transaction.
-  for (const document of documents) {
-    const [, collection, key] = document.split('/') as [string, string, string]
-    const sources = sourcesOf(context, collection)
-    if (!sources.length) continue
-    const doc = await payload.findByID({ collection: collection as CollectionSlug, id: idIn(payload, collection, key), disableErrors: true, ...everything, req } as never) as SourceDoc
-    if (!doc || keyOf(doc) !== key) continue
-    try {
-      // Two sources can offer the same document. It has as many places as the stricter one says.
-      for (const source of sources) for (const [pool, max] of describe(source, payload, doc).pools) {
-        if (!wanted.has(pool)) continue
-        const before = found.get(pool)
-        found.set(pool, before === undefined || before === null ? max : max === null ? before : Math.min(before, max))
+  for (const [collection, keys] of documents) {
+    if (!sourcesOf(context, collection).length) continue
+    const all = [...keys]
+    // Databases take only so many values at once.
+    for (let at = 0; at < all.length; at += 500) {
+      const where = { id: { in: all.slice(at, at + 500).map((key) => idIn(payload, collection, key)) } }
+      const { docs } = await payload.find({ collection: collection as CollectionSlug, where, pagination: false, ...everything, req } as never) as unknown as { docs: SourceDoc[] }
+      for (const doc of docs) {
+        if (!keys.has(keyOf(doc))) continue
+        try {
+          for (const [pool, max] of placesOf(context, payload, collection, doc)) if (wanted.has(pool)) found.set(pool, max)
+        } catch (error) {
+          payload.logger.error({ msg: `[payload-forms] can’t tell how many places a document of “${collection}” has: ${safeMessage(error)}` })
+        }
       }
-    } catch (error) {
-      payload.logger.error({ msg: `[payload-forms] can’t tell how many places a document of “${collection}” has: ${safeMessage(error)}` })
     }
   }
   return found
+}
+
+/** Whether someone may edit all of these documents, so also give more places in them than there are. */
+export async function mayChange({ options }: FormsContext, req: PayloadRequest, documents: readonly string[]): Promise<boolean> {
+  const { payload } = req
+  for (const document of documents) {
+    const [, name, key] = document.split('/') as [string, string, string]
+    const collection = name as CollectionSlug
+    const rule = payload.collections[collection]?.config.access.update
+    if (!rule || !options.choiceSources?.some((source) => source.collection === name)) return false
+    const id = idIn(payload, name, key)
+    const allowed = await ask(rule, collection, { req, id })
+    if (!allowed) return false
+    // When it is gone, nobody can say whether it meets a condition.
+    if (typeof allowed === 'object' && !(await payload.count({ collection, where: { and: [{ id: { equals: id } }, await exactly(req, collection, allowed)] }, req, overrideAccess: true })).totalDocs) return false
+  }
+  return true
 }
 
 /** What a form offers right now. */
@@ -158,6 +193,8 @@ async function documentsOf(context: FormsContext, payload: Payload, source: Choi
   const collection = source.collection as CollectionSlug
   const config = payload.collections[collection]?.config
   if (!config) throw new Error(`There is no collection “${source.collection}” for the source “${source.name}”.`)
+  // They tell whether a document changed between two looks at it, and one from another that had the same number before.
+  if (config.timestamps === false) throw new Error(`The collection “${source.collection}” needs \`timestamps\` to be a source of choices.`)
   const and: Where[] = [
     ...(source.where ? [source.where({ form })] : []),
     ...(source.tenant ? [{ [source.tenant]: { equals: isRecord(form.doc[source.tenant]) ? (form.doc[source.tenant] as { id: Id }).id : form.doc[source.tenant] } }] : []),
@@ -169,12 +206,12 @@ async function documentsOf(context: FormsContext, payload: Payload, source: Choi
   if (open.length > LIMITS.choices) throw new Error(`The source “${source.name}” offers more than ${LIMITS.choices} documents at once.`)
   if (!open.length) return []
   // With the fields that visitors may not read, or a hidden number of places would look like none.
-  const { docs } = await payload.find({ collection, where: { id: { in: open.map(({ id }) => id) } }, pagination: false, ...everything } as never) as unknown as { docs: SourceDoc[] }
+  const { docs } = await payload.find({ collection, where: { and: [where, { id: { in: open.map(({ id }) => id) } }] }, pagination: false, ...everything } as never) as unknown as { docs: SourceDoc[] }
   const all = new Map(docs.map((doc) => [doc.id, doc]))
   return open.flatMap(({ id, updatedAt }) => {
     const doc = all.get(id)
     // Someone changed it between the two. It may not be for visitors anymore.
-    return doc && doc.updatedAt === updatedAt ? [doc] : []
+    return doc && updatedAt && doc.updatedAt === updatedAt ? [doc] : []
   })
 }
 
@@ -191,7 +228,7 @@ export async function fillIn(context: FormsContext, payload: Payload, form: Form
     const source = context.options.choiceSources?.find((one) => one.name === name)
     if (!source) throw new PlainError(`This site no longer has the source “${name}” for choices.`)
     const described = (await documentsOf(context, payload, source, form)).flatMap((doc) => {
-      try { return [describe(source, payload, doc)] } catch (error) {
+      try { return [{ ...describe(source, payload, doc), pools: placesOf(context, payload, source.collection, doc) }] } catch (error) {
         payload.logger.error({ msg: `[payload-forms] a document of the source “${name}” isn’t offered: ${safeMessage(error)}` })
         return []
       }

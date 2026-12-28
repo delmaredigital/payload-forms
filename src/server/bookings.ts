@@ -2,12 +2,12 @@ import { commitTransaction, killTransaction, type Payload, type PayloadRequest }
 import { newId } from './ids.js'
 import { startSteps } from './mongo.js'
 import type { FormsContext } from './options.js'
-import { givePlacesBack, grantPlaces, openRegister, placeFrom, type Booking } from './places.js'
+import { givePlacesBack, grantPlaces, openRegister, placeFrom, type Booking, type Over } from './places.js'
 import { complete, dueNow, lookAgain, settleGrant, type StartedResponse } from './responses.js'
 import { updateIf } from './updateIf.js'
 
 type Id = number | string
-export type BookingResult = { ok: true; booking: Booking; /** Follow-ups that are ready now. */ ready: Id[] } | { ok: false; error: 'full' } | { ok: false; error: 'changed' }
+export type BookingResult = { ok: true; booking: Booking; /** Follow-ups that are ready now. */ ready: Id[] } | { ok: false; error: 'full' | 'overNotAllowed' } | { ok: false; error: 'changed' }
 
 /**
  * What the team decides about the place of a response: give one to someone who
@@ -24,7 +24,7 @@ export type BookingResult = { ok: true; booking: Booking; /** Follow-ups that ar
  * Either way the revision goes up, so that whoever is about to change the
  * payment has to look again.
  */
-export async function changeBooking(context: FormsContext, payload: Payload, id: Id, wanted: 'confirmed' | 'canceled', { over = false, req, hold }: { over?: boolean; req: PayloadRequest; hold?: { from: 'held' | 'ended'; to: 'held' | 'ended' | null; revision: number } }): Promise<BookingResult> {
+export async function changeBooking(context: FormsContext, payload: Payload, id: Id, wanted: 'confirmed' | 'canceled', { over = false, req, hold }: { over?: Over; req: PayloadRequest; hold?: { from: 'held' | 'ended'; to: 'held' | 'ended' | null; revision: number } }): Promise<BookingResult> {
   const { responses } = context.slugs
   const changed = { ok: false, error: 'changed' } as const
   const first = await lookAgain(context, payload, id)
@@ -71,7 +71,7 @@ export async function changeBooking(context: FormsContext, payload: Payload, id:
     const granted = await grantPlaces(context, payload, { form, id, turn, over }, inside)
     const ready = await settleGrant(context, payload, grant, { decided: granted.ok, req: inside })
     if (ready) return { ok: true, booking: 'confirmed', ready }
-    return granted.ok ? changed : { ok: false, error: 'full' }
+    return granted.ok ? changed : { ok: false, error: granted.denied ? 'overNotAllowed' : 'full' }
   }
   try {
     const result = await change()

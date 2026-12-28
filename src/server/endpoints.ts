@@ -1,5 +1,5 @@
 import { commitTransaction, headersWithCors, initTransaction, killTransaction, type Endpoint, type Payload, type PayloadRequest, type Where } from 'payload'
-import { checkAnswers, checkFile, checksOf, evaluateForm, extensionData, fileType, FORM_POOL, getSteps, misfits, missingTypes, outdated, placeLimits, poolOf, readAnswers, readStages, openBehindPrice, paymentDue, PAYMENT_STATES, priceBasis, ruleHolds, sayStage, validateDefinition, validateFollowUps, sourcedQuestions, type AnswerError, type Evaluation, type FileSettings, type FormDefinition } from '../core/index.js'
+import { checkAnswers, checkFile, checksOf, evaluateForm, extensionData, fileType, FORM_POOL, getSteps, misfits, missingTypes, outdated, placeLimits, placesFor, poolOf, readAnswers, readStages, openBehindPrice, paymentDue, PAYMENT_STATES, priceBasis, ruleHolds, sayStage, validateDefinition, validateFollowUps, sourcedQuestions, type AnswerError, type Evaluation, type FileSettings, type FormDefinition } from '../core/index.js'
 import { isRecord, own } from '../core/util.js'
 import { findFor, findLive, followUpsOf, forVisitors, latestVersion, toId, toIdOf, type FormLookup, type VersionDoc, withChoices } from './live.js'
 import type { FormsContext, SaveArgs, VerifyArgs } from './options.js'
@@ -18,9 +18,9 @@ import { finishDeletions } from './deletions.js'
 import { alone, startSteps } from './mongo.js'
 import { belongsTo, checkPayment, clearRefused, keepOrphan, noteRefused, pay, PAYMENT_LABELS, paymentStatus, payingLink, readToken, readyFor, RETURN, returnPage, sayNotReady, settleOverdue, settlePayment, startPayment, stopPaying, tokenOf, warningsFor, type PaymentStatus, type Startable } from './payments.js'
 import { ask } from './payloads.js'
-import { offersIn } from './sources.js'
+import { mayChange, offersIn } from './sources.js'
 import { openRegister, placesNow, type Booking, type Full, type Takes } from './places.js'
-import { cancel, complete, digestOf, findStarted, lookAgain, settleStarted, type Completed, type StartedResponse, type Todo } from './responses.js'
+import { admitLate, cancel, complete, digestOf, findStarted, lookAgain, settleStarted, type Completed, type StartedResponse, type Todo } from './responses.js'
 import { createMemoryStore } from './rateLimit.js'
 import { inTurn } from './turns.js'
 import { assertTogether, forSaving, savesTogether, Starts } from './together.js'
@@ -202,8 +202,10 @@ export function createEndpoints(context: FormsContext): Endpoint[] {
       if (sourcedQuestions(version.definition).some(({ id }) => restricted.includes(id) && own(answers, id) !== undefined)) return refuse(req, 'formChanged')
       // What was picked from a collection counts from the start: it may get a limit later.
       const picks = offersIn(version.definition)?.picks
-      const takes: Takes = Object.fromEntries(Object.entries(answers).flatMap(([question, answer]) => [answer].flat().flatMap((choice) => { const pick = typeof choice === 'string' ? poolOf(question, choice) : ''; const pools = picks?.get(pick); return pools ? [[pick, pools]] : [] })))
-      const limited = placeLimits(newest).size > 0 || sourcedQuestions(newest).length > 0 || Object.keys(takes).length > 0
+      const taken = Object.fromEntries(Object.entries(answers).flatMap(([question, answer]) => [answer].flat().flatMap((choice) => { const pick = typeof choice === 'string' ? poolOf(question, choice) : ''; const pools = picks?.get(pick); return pools ? [[pick, pools]] : [] })))
+      const limited = placeLimits(newest).size > 0 || sourcedQuestions(newest).length > 0 || Object.keys(taken).length > 0
+      // As many as they were asked for, by the form they had open.
+      const takes: Takes | undefined = limited ? { amount: placesFor(version.definition, answers, types).amount, picks: taken } : undefined
       const todo: Todo = { files, ...(hidden && { restricted: hidden }), followUps: planFollowUps(version, seen) }
       const created: StartedResponse = { id: newId(), form: form.id, todo, state: files.length || todo.followUps.length || limited || payment ? 'open' : null, ...(payment && { payment: payment.payment, paymentRevision: payment.paymentRevision }) }
       // The response and what has to happen next are stored together, where the database has transactions.
@@ -219,7 +221,7 @@ export function createEndpoints(context: FormsContext): Endpoint[] {
           const stored = await payload.create({
             collection: slugs.responses, depth: 0,
             data: {
-              id: created.id, form: form.id, version: version.id, answers, key, digest, locale, status: 'new', restricted, ...(Object.keys(takes).length > 0 && { takes }), ...(created.state && { state: created.state, todo }), ...payment,
+              id: created.id, form: form.id, version: version.id, answers, key, digest, locale, status: 'new', restricted, ...(takes && { takes }), ...(created.state && { state: created.state, todo }), ...payment,
               ...(texts.length > 0 && { summary: texts.slice(0, 2).join(', ').replace(/\s+/g, ' ').slice(0, 120), search: texts.join('\n').slice(0, 20_000) }),
             } as never,
             // Nobody may create responses directly. This is the checked way in.
@@ -241,7 +243,11 @@ export function createEndpoints(context: FormsContext): Endpoint[] {
             return refuse(req, 'invalidAnswers', wrong)
           }
           if (own) await commitTransaction(req)
-          return { done, day: String(stored.createdAt).slice(0, 10) }
+          const day = String(stored.createdAt).slice(0, 10)
+          // It went in without a look at any register. What a site saved with it can't be undone anymore.
+          const late = created.state || savesTogether(options) ? undefined : await admitLate(context, payload, created)
+          if (late && 'refused' in late) return late.refused === 'full' ? refuseFull(req, ((await latestVersion(context, payload, form.id)) ?? latest).definition, late) : refuse(req, 'unavailable')
+          return { done: late ?? done, day }
         } catch (error) {
           if (own) await killTransaction(req)
           if (own && await starts.again(error)) {
@@ -674,7 +680,8 @@ export function createResponseEndpoints(context: FormsContext): Endpoint[] {
           const after = before?.state === 'unpaid' ? await stopPaying(context, payload, id) : undefined
           if (after && after.state !== 'unpaid') return reply(req, { ok: false, error: 'changed', errors: [{ message: 'They paid a moment ago. Reload the page to see it.' }] }, 409)
         }
-        const result = await changeBooking(context, payload, id, body.booking, { over: body.over === true, req })
+        const result = await changeBooking(context, payload, id, body.booking, { over: body.over === true && ((documents) => mayChange(context, req, documents)), req })
+        if (!result.ok && result.error === 'overNotAllowed') return reply(req, { ...result, errors: [{ message: 'It’s full. Other forms can offer these places too, so only someone who may edit what this person signed up for can give more of them.' }] }, 403)
         if (!result.ok) return reply(req, { ...result, errors: [{ message: result.error === 'full' ? 'It’s full.' : 'Someone else changed this response in the meantime. Try again.' }] }, 409)
         const { ready, booking } = result
         for (const one of ready) await deliver(context, payload, one)

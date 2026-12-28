@@ -871,6 +871,7 @@ export const de: Dictionary = {
     'The calculation has a value for a choice that is gone.': 'Die Berechnung hat einen Wert für eine Option, die es nicht mehr gibt.',
     'The calculation uses an answer that only some people may see, so the same has to go for the result.': 'Die Berechnung verwendet eine Antwort, die nur bestimmte Personen sehen dürfen. Das muss dann auch für das Ergebnis gelten.',
     // Choices from a collection
+    'It’s full. Other forms can offer these places too, so only someone who may edit what this person signed up for can give more of them.': 'Alles belegt. Auch andere Formulare können diese Plätze anbieten. Deshalb kann nur jemand weitere vergeben, der das bearbeiten darf, wofür sich diese Person angemeldet hat.',
     'People already have a place in this form, or wait for one, so its choices can’t come from a collection anymore. Duplicate the form, then change the copy.': 'In diesem Formular hat schon jemand einen Platz oder wartet auf einen. Deshalb können seine Optionen nicht mehr aus einer Sammlung kommen. Duplizieren Sie das Formular und ändern Sie dann die Kopie.',
     'The places of this form are counted for someone else, so it can’t move. Duplicate the form instead.': 'Die Plätze dieses Formulars werden für jemand anderen gezählt, deshalb kann es nicht umziehen. Duplizieren Sie stattdessen das Formular.',
     'This site no longer has the source “{name}” for choices.': 'Diese Website hat die Quelle „{name}“ für Optionen nicht mehr.',

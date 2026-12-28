@@ -27,6 +27,7 @@ const signUp = (more: object = {}, questions: FormDefinition['pages'][number]['q
   { id: 'course', type: 'checkboxes', label: 'Course', settings: { choicesFrom: 'courses' } }, ...questions,
 ] }] })
 const waitingList = { places: { waitingList: true } }
+const typed = (max?: number): FormDefinition => ({ ...(max && { places: { max } }), pages: [{ id: 'p', questions: [{ id: 'email', type: 'email', label: 'Email', required: true }] }] })
 
 const build = (options: FormsPluginOptions = {}, more: Parameters<typeof createSite>[1] = {}) => createSite({ submissions: { rateLimit: false }, choiceSources: [source], ...options }, { collections: [courses], ...more })
 let site: Site
@@ -163,6 +164,20 @@ describe('a course in several forms', () => {
     expect(await send(g, [wide])).toMatchObject({ booking: 'confirmed' })
   })
 
+  it('looks its limits up once, however many wait with however many combinations', async () => {
+    const own = await build()
+    for (const title of ['A', 'B', 'C', 'D']) await course({ title, places: 1 }, own)
+    const [f, g] = [await form(signUp(waitingList), {}, own), await form(signUp(), {}, own)]
+    const all = await ids(f, own)
+    await send(g, all, {}, own)
+    for (let mask = 1; mask < 16; mask++) await send(f, all.filter((_, at) => mask & (1 << at)), {}, own)
+    await decide((await responses(g, own))[0], 'canceled', {}, own)
+    const reads = vi.spyOn(own.payload.db, 'find')
+    expect((await offered(g, own)).places!.full).toHaveLength(4)
+    // What is on offer, in two steps, and the limits of what others wait for. Those twice, because the form was only just published.
+    expect(reads.mock.calls.filter(([args]) => args.collection === 'courses').length).toBeLessThanOrEqual(4)
+  })
+
   it('isn’t held up by those who wait in a form that has no waiting list anymore', async () => {
     const { id } = await course({ title: 'Given up', places: 1 })
     const [f, g] = [await form(signUp(waitingList)), await form()]
@@ -185,6 +200,22 @@ describe('a course in several forms', () => {
     expect(await send(two, [pick])).toMatchObject({ booking: 'confirmed' })
   })
 
+  it('isn’t offered while one of its sources can’t say how many places it has, and shows what the strictest says', async () => {
+    const alias = (name: string, places: ChoiceSource['places']): ChoiceSource => ({ ...source, name, places })
+    const by = (name: string) => JSON.parse(JSON.stringify(signUp({ places: { showLeft: true, max: 50 } })).replace('"choicesFrom":"courses"', `"choicesFrom":"${name}"`))
+    const broken = await build({ choiceSources: [alias('one', () => null), alias('two', (doc) => doc.missing), alias('three', (doc) => none(doc.places))] })
+    vi.spyOn(broken.payload.logger, 'error').mockImplementation(() => {})
+    await course({ places: 1 }, broken)
+    for (const name of ['one', 'two', 'three']) expect(await ids(await form(by(name), {}, broken), broken)).toEqual([])
+    const strict = await build({ choiceSources: [alias('one', () => 2), alias('two', () => 1)] })
+    await course({}, strict)
+    const id = await form(by('one'), {}, strict)
+    const [pick] = await ids(id, strict)
+    expect((await offered(id, strict)).places!.left).toMatchObject({ [`course:${pick}`]: 1 })
+    await send(id, [pick!], {}, strict)
+    expect((await offered(id, strict)).places!.full).toEqual([`course:${pick}`])
+  })
+
   it('has the same places through two sources, and the stricter limit counts', async () => {
     const own = await build({ choiceSources: [source, { ...source, name: 'evening', places: () => 1 }] })
     const { id } = await course({ places: 2 }, own)
@@ -197,8 +228,81 @@ describe('a course in several forms', () => {
   })
 })
 
+describe('what someone takes', () => {
+  it('stays as many as they came with, also when the form stops asking', async () => {
+    const { id } = await course({ title: 'Two of us', places: 2 })
+    const group = signUp({ places: { max: 50, countBy: 'people' } })
+    const [a, b] = [await form(group), await form()]
+    const pick = (await ids(a)).find((one) => one.startsWith(String(id)))!
+    expect(await send(a, [pick], { people: 2 })).toMatchObject({ booking: 'confirmed' })
+    const [two] = await responses(a)
+    await decide(two, 'canceled')
+    await publish(a, signUp())
+    expect(await decide(two, 'confirmed')).toMatchObject({ booking: 'confirmed' })
+    expect(await send(b, [pick])).toMatchObject({ ok: false })
+  })
+  it('is what the form they opened asked for', async () => {
+    const { id } = await course({ title: 'Opened before', places: 2 })
+    const [a, b] = [await form(signUp({ places: { max: 50, countBy: 'people' } })), await form()]
+    const pick = (await ids(a)).find((one) => one.startsWith(String(id)))!
+    await publish(a, signUp())
+    expect((await site.submit(a, { version: 1, answers: { email: 'a@example.com', people: 2, course: [pick] } })).body).toMatchObject({ booking: 'confirmed' })
+    expect(await send(b, [pick])).toMatchObject({ ok: false })
+  })
+})
+
+describe('going over a limit', () => {
+  it('needs someone who may change the course, because it is for every form', async () => {
+    let may: any = true
+    const own = await createSite({ submissions: { rateLimit: false }, choiceSources: [source] }, { collections: [{ ...courses, access: { ...courses.access, update: () => may } }] })
+    const made = await course({ places: 1 }, own)
+    const id = await form(signUp({ places: { waitingList: true } }), {}, own)
+    const [pick] = await ids(id, own)
+    for (let index = 0; index < 4; index++) await send(id, [pick!], {}, own)
+    const [, second, third, fourth] = await responses(id, own)
+    for (const no of [false, { title: { equals: 'Another' } }]) {
+      may = no
+      expect(await decide(second, 'confirmed', { over: true }, own)).toMatchObject({ ok: false, error: 'overNotAllowed' })
+    }
+    expect(await confirmed([id], own)).toBe(1)
+    may = { title: { equals: 'Pottery' } }
+    expect(await decide(second, 'confirmed', { over: true }, own)).toMatchObject({ booking: 'confirmed' })
+    // Nobody can say anymore whether it meets a condition.
+    may = true
+    await own.payload.delete({ collection: 'courses', id: made.id, overrideAccess: true } as never)
+    may = { title: { equals: 'Pottery' } }
+    expect(await decide(third, 'confirmed', { over: true }, own)).toMatchObject({ error: 'overNotAllowed' })
+    may = true
+    expect(await decide(fourth, 'confirmed', { over: true }, own)).toMatchObject({ booking: 'confirmed' })
+  })
+  it('of the form itself doesn’t', async () => {
+    const own = await createSite({ submissions: { rateLimit: false }, choiceSources: [source] }, { collections: [{ ...courses, access: { ...courses.access, update: () => false } }] })
+    await course({ places: 5 }, own)
+    const id = await form(signUp({ places: { max: 1, waitingList: true } }), {}, own)
+    const [pick] = await ids(id, own)
+    await send(id, [pick!], {}, own); await send(id, [pick!], {}, own)
+    expect(await decide((await responses(id, own))[1], 'confirmed', { over: true }, own)).toMatchObject({ booking: 'confirmed' })
+  })
+})
+
 describe('a form that starts to share', () => {
-  const typed = (max?: number): FormDefinition => ({ ...(max && { places: { max } }), pages: [{ id: 'p', questions: [{ id: 'email', type: 'email', label: 'Email', required: true }] }] })
+  it('counts someone whose response was on its way when it got its first limit', async () => {
+    for (const next of [signUp({ places: { max: 1 } }), { ...typed(), places: { max: 1 } }]) {
+      const id = await form(typed())
+      const { db } = site.payload
+      const real = db.create
+      let other: any
+      vi.spyOn(db, 'create').mockImplementation((async (args: any) => {
+        if (!other && args.collection === 'form-responses') { other = {}; await publish(id, next); other = await send(id) }
+        return real.call(db, args)
+      }) as never)
+      // In a transaction, publishing would wait for a connection that SQLite and Postgres have here.
+      const late = (await site.submit(id, { version: 1, answers: { email: 'late@example.com' } })).body
+      vi.restoreAllMocks()
+      expect([other, late]).toMatchObject([{ booking: 'confirmed' }, { ok: false, error: 'full' }])
+      expect(await responses(id)).toHaveLength(1)
+    }
+  })
 
   it('counts everyone who signed up before, once it gets a limit', async () => {
     const id = await form(typed())
@@ -301,7 +405,6 @@ describe('a course that takes no new people', () => {
     const old = (await ids(id)).find((one) => one.startsWith(String(made.id)))!
     await send(id, [old])
     await site.payload.delete({ collection: 'courses', id: made.id, overrideAccess: true } as never)
-    later(1)
     const again = await course({ title: 'New', places: 1 })
     const pick = (await offered(id)).choices.find(({ label }) => label === 'New')!.id
     if (databaseName === 'sqlite') expect(again.id).toBe(made.id)
@@ -361,6 +464,25 @@ describe('what a source says', () => {
     await send(id, [pick!], {}, own)
     expect(await send(id, [pick!], {}, own)).toMatchObject({ ok: false })
     expect(JSON.stringify(await getLiveForm(own.payload, id))).not.toMatch(/Secret|Draft|"places":\{"max/)
+  })
+
+  it('never shows what a document became after visitors could still read it', async () => {
+    const open = { ...courses, access: { read: () => ({ title: { equals: 'Public' } }) } }
+    for (const timestamps of [true, false]) {
+      const own = await createSite({ choiceSources: [{ ...source, where: undefined }] }, { collections: [{ ...open, timestamps }] })
+      const said = vi.spyOn(own.payload.logger, 'error').mockImplementation(() => {})
+      const made = await course({ title: 'Public', places: 5 }, own)
+      const id = await form(signUp(), {}, own)
+      const real = own.payload.find
+      vi.spyOn(own.payload, 'find').mockImplementation((async (args: any) => {
+        const found = await real.call(own.payload, args)
+        // The question what visitors can read has just been answered.
+        if (args.collection === 'courses' && args.overrideAccess === false) await own.payload.db.updateOne({ collection: 'courses', id: made.id, data: { title: 'Not for you', ...(timestamps && { updatedAt: new Date(Date.now() + 5).toISOString() }) } } as never)
+        return found
+      }) as never)
+      expect(JSON.stringify(await getLiveForm(own.payload, id))).not.toContain('Not for you')
+      if (!timestamps) expect(JSON.stringify(said.mock.calls)).toContain('timestamps')
+    }
   })
 
   it('closes the form when it can’t be asked, instead of offering nothing', async () => {
@@ -442,6 +564,30 @@ describe('several tenants', () => {
     vi.spyOn(own.payload.logger, 'error').mockImplementation(() => {})
     await own.payload.db.updateOne({ collection: 'forms', id, data: { tenant: 'b' } } as never)
     expect(await getLiveForm(own.payload, id)).toBeNull()
+  })
+})
+
+describe('looking for what a crash left behind', () => {
+  it('never removes someone who became old enough while it looked', async () => {
+    const { id } = await course({ title: 'Edge', places: 2 })
+    const [one, two] = [await form(), await form()]
+    const pick = (await ids(one)).find((found) => found.startsWith(String(id)))!
+    await send(one, [pick]); await send(one, [pick])
+    const [first, second] = await responses(one)
+    const shared = (await rows()).find((row) => row.id === 'shared/main/')
+    const now = Date.now()
+    const taken = Object.fromEntries(Object.entries(shared.ledger.taken).filter(([who]) => [first.id, second.id].includes(who)).map(([who, entry]: any) => [who, { ...entry, at: who === first.id ? now - 650_000 : now - 599_995 }]))
+    await site.payload.db.updateOne({ collection: 'form-places', id: 'shared/main/', data: { revision: shared.revision + 1, ledger: { ...shared.ledger, taken } } } as never)
+    vi.useFakeTimers({ toFake: ['Date'], now })
+    const real = site.payload.find
+    vi.spyOn(site.payload, 'find').mockImplementation((async (args: any) => {
+      const found = await real.call(site.payload, args)
+      if (args.collection === 'form-responses' && JSON.stringify(args.where).includes(first.id)) vi.setSystemTime(now + 10)
+      return found
+    }) as never)
+    await runFormTasks(site.payload)
+    expect(Object.keys((await ledger()).taken).sort()).toEqual([first.id, second.id].sort())
+    expect(await send(two, [pick])).toMatchObject({ ok: false })
   })
 })
 
