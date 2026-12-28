@@ -5,6 +5,7 @@ import {
   answersFrom, checkAnswers, computedIn, createQuestionTypes, evaluateForm, fileEnding, FORM_POOL, formatMoney, getSteps, givenIn, missingTypes, movedIn, paymentDue, placesFor, resolveText, seeLabel, shownIn, withoutHidden,
   type AnswerCheck, type AnswerError, type Answers, type Evaluation, type FormDefinition, type Given, type LocalizedText, type QuestionType, type Shown,
 } from '../core/index.js'
+import { goneFromLink } from '../core/prefill.js'
 import { SiteExtensions, SiteLanguages, withVisitorExtensions, type VisitorExtension } from './extensions.js'
 import type { FieldProps, FormContext } from './fields.js'
 import type { UploadFile } from './FileField.js'
@@ -126,7 +127,7 @@ async function sendFile(url: string, version: number, file: File, question: stri
   const result = (await response.json()) as { ok: boolean; file?: string; error?: string; problem?: AnswerError }
   return result.ok && result.file ? { file: result.file } : { error: result.problem ?? { code: FILE_ERRORS[result.error ?? ''] ?? 'fileFailed' } }
 }
-type Place = 'pay' | 'returning' | 'welcome' | 'closed' | 'full' | 'done' | 'waiting' | number
+type Place = 'pay' | 'returning' | 'welcome' | 'closed' | 'gone' | 'full' | 'done' | 'waiting' | number
 
 /** A published form, ready to fill in. */
 export function PayloadForm({ extensions, languages: own, ...props }: PayloadFormProps) {
@@ -170,7 +171,7 @@ function LiveForm(props: Omit<PayloadFormProps, 'extensions' | 'languages'>) {
       if (!('error' in result) || result.error.code !== 'formChanged') return result
       // The form is too old to be sent at all. Take over the new one, or the visitor could never go on.
       const next = await load.current()
-      if (!next) { go('closed'); return { error: { code: 'fileFailed' } } }
+      if (!next) { go(why.current); return { error: { code: 'fileFailed' } } }
       const again = await sendTo(next.version)
       return 'error' in again && again.error.code === 'formChanged' ? { error: { code: 'fileFailed' } } : again
     }),
@@ -178,8 +179,10 @@ function LiveForm(props: Omit<PayloadFormProps, 'extensions' | 'languages'>) {
   const { texts } = context
   const read = (text: FormDefinition['submitLabel'], fallback: string) => resolveText(text, locale, fallbackLocale) || fallback
   /** Loads the form as it is now. Undefined when they can't go on with it. */
+  const why = useRef<'closed' | 'gone'>('closed')
   const load = useRef<() => Promise<FormToShow | undefined>>(async () => undefined)
   load.current = async () => {
+    why.current = 'closed'
     const response = await fetchLive(`${serverURL}${path}/${form.id}/live`)
     if (!response.ok) return
     const next = (await response.json()) as FormToShow
@@ -190,7 +193,7 @@ function LiveForm(props: Omit<PayloadFormProps, 'extensions' | 'languages'>) {
     const { questions } = evaluateForm(next.definition, answers, types)
     // Nobody could pick something else there, and without it they would sign up for nothing.
     const hidden = new Set(next.definition.pages.flatMap((page) => page.questions.filter((question) => question.hidden).map(({ id }) => id)))
-    if ([...movedIn(next.definition, answers)].some(([id, { code }]) => code === 'choiceGone' && hidden.has(id) && questions.has(id))) return
+    if ([...movedIn(next.definition, answers)].some(([id, { code }]) => code === 'choiceGone' && hidden.has(id) && questions.has(id))) { why.current = 'gone'; return }
     setUpdated(next)
     change(answers, next.definition)
     return next
@@ -297,8 +300,12 @@ function LiveForm(props: Omit<PayloadFormProps, 'extensions' | 'languages'>) {
   // The address counts, however the page got there.
   }, [paymentKey, link.includes('pf-payment=')])
   const filled = JSON.stringify(fill ?? {})
+  /** What the link names that isn't offered (anymore), by question. */
+  const [notOffered, setNotOffered] = useState<ReadonlySet<string>>(new Set())
   useEffect(() => {
     const now = given.current(definition)
+    const gone = goneFromLink(definition, types, now)
+    setNotOffered((old) => (old.size === gone.size && [...gone].every((id) => old.has(id)) ? old : gone))
     const answers = answersFrom(definition, types, now)
     const before = said.current
     said.current = JSON.stringify(now)
@@ -314,6 +321,8 @@ function LiveForm(props: Omit<PayloadFormProps, 'extensions' | 'languages'>) {
     } else if (before !== said.current) change({ ...withoutHidden(definition, newest.current), ...answers })
   // Not for a form that was published meanwhile: that would take back what the visitor changed.
   }, [remember, storageKey, filled, link])
+  // Nobody could see or change it there, so they would sign up for nothing, or for less than the link says.
+  const lost = definition.pages.some(({ questions }) => questions.some(({ id, hidden }) => hidden && seen.questions.has(id) && (notOffered.has(id) || movedIn(definition, values, saw.current).get(id)?.code === 'choiceGone')))
 
   // Only for new answers or a new form: a parent that keeps the result in its state would otherwise render forever.
   const latest = useRef({ onChange, seen })
@@ -451,7 +460,7 @@ function LiveForm(props: Omit<PayloadFormProps, 'extensions' | 'languages'>) {
       }
       else {
         const now = result.error === 'formChanged' ? await refresh() : undefined
-        if (now === 'gone') return go('closed')
+        if (now === 'gone') return go(why.current)
         // It says so at the question.
         if (now === 'told') return
         setNotice(result.message ?? texts(SEND_ERRORS[result.error] ?? 'sendFailed'))
@@ -543,6 +552,9 @@ function LiveForm(props: Omit<PayloadFormProps, 'extensions' | 'languages'>) {
         </Boundary>
       </Frame>
     )
+  }
+  if (place === 'gone' || (lost && (place === 'welcome' || typeof place === 'number'))) {
+    return <Frame {...frame}><div role="status"><Screen screen={{}} title={texts('goneTitle')} message={texts('goneMessage')} context={context} focusRef={stepRef} /></div></Frame>
   }
   if (place === 'full' || (full && !definition.places?.waitingList && (place === 'welcome' || typeof place === 'number'))) {
     return <Frame {...frame}><div role="status"><Screen screen={{}} title={texts('fullTitle')} message={texts('fullMessage')} context={context} focusRef={stepRef} /></div></Frame>

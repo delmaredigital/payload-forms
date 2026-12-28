@@ -19,7 +19,7 @@ import type { SendResult } from '../react/PayloadForm.js'
 import { fontStacks } from '../react/look.js'
 import { createRequest, type Request } from './request.js'
 import { useTitle } from './useTitle.js'
-import type { BuilderSettings } from '../server/options.js'
+import type { BuilderSettings, OfferedChoices } from '../server/options.js'
 import { templates as builtInTemplates, type Template } from '../templates/index.js'
 import { ART_PREFIX, artNames } from '../templates/templates.js'
 
@@ -213,6 +213,10 @@ function Edit({ doc, request, settings, extensions, additions, artBase, readOnly
     const result = await request<PaymentConnection>(`/${id}/payments`)
     return result.ok && typeof result.data?.ready === 'boolean' ? result.data : undefined
   }, [id, request])
+  const loadChoices = useCallback(async () => {
+    const result = await request<{ sources: Record<string, OfferedChoices> }>(`/${id}/choices`)
+    return result.ok && isRecord(result.data?.sources) ? result.data.sources as Record<string, OfferedChoices> : undefined
+  }, [id, request])
   const unpublish = useCallback(() => send({ _status: 'draft' }, 'draft=false'), [send])
 
   const duplicate = async () => {
@@ -246,6 +250,7 @@ function Edit({ doc, request, settings, extensions, additions, artBase, readOnly
 
   const locales = localization ? localization.locales.map((locale) => ({ code: locale.code, label: typeof locale.label === 'string' ? locale.label : locale.label?.[t.language] ?? locale.label?.en ?? locale.code })) : undefined
   const actions = useMemo(() => actionsIn(settings.actions, extensions, t), [settings.actions, extensions, t])
+  const sources = useMemo(() => settings.sources?.map((source) => ({ ...source, label: t(source.label) })), [settings.sources, t])
   const art = useMemo(() => artNames.map((name) => ({ name, url: `${artBase}${name}.svg` })), [artBase])
   return (
     <>
@@ -256,7 +261,7 @@ function Edit({ doc, request, settings, extensions, additions, artBase, readOnly
         {...additions} extensions={extensions} initial={initial} published={hasPublished} changed={doc._status !== 'published'} readOnly={readOnly || Boolean(unreadable)} test={test} save={save} publish={publish} unpublish={unpublish}
         onDuplicate={() => void duplicate()} onDelete={canDelete ? () => void remove() : undefined} onTitle={onTitle}
         liveURL={settings.formURL?.replace(':id', String(id))} locales={locales} defaultLocale={(localization && localization.defaultLocale) || undefined} origin={serverURL || undefined}
-        actions={actions} uploads={settings.uploads} canRestrict={settings.restricted} canPay={settings.payments} checkPayments={checkPayments} me={user?.email ?? undefined}
+        actions={actions} uploads={settings.uploads} canRestrict={settings.restricted} canPay={settings.payments} checkPayments={checkPayments} sources={sources} loadChoices={loadChoices} me={user?.email ?? undefined}
         openLibrary={collections.length ? openLibrary : undefined} art={art}
       />
       {collections.length > 0 && <ListDrawer onSelect={onSelect} />}

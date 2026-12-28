@@ -1,5 +1,5 @@
 import {
-  CALCULATION, canLink, createQuestionTypes, defaultQuestionTypes, isLinkName, linkedQuestions, OPERATORS, PAYMENT_CURRENCIES, paymentLimits, placeLimits, sourcesOf,
+  CALCULATION, canBeFull, canLink, createQuestionTypes, defaultQuestionTypes, isLinkName, linkedQuestions, OPERATORS, PAYMENT_CURRENCIES, paymentLimits, sourcedQuestions, sourcesOf,
   type CalculationSettings, type Choice, type Condition, type FormDefinition, type LocalizedText, type Page, type Payment, type Places, type Question, type QuestionType, type QuestionTypes, type Rule,
 } from '../core/index.js'
 import { pruneParts } from '../core/calculation.js'
@@ -105,7 +105,7 @@ export function pruneRules(definition: FormDefinition, types: QuestionTypes, /**
       if (!type || !OPERATORS[type.kind].includes(condition.operator)) return []
       const settings = source.settings ?? {}
       // "is any of A, B" keeps working for B when A is deleted.
-      const value = Array.isArray(condition.value) ? condition.value.filter((id) => (settings.choices as Choice[] | undefined)?.some((choice) => choice.id === id)) : condition.value
+      const value = Array.isArray(condition.value) && settings.choicesFrom === undefined ? condition.value.filter((id) => (settings.choices as Choice[] | undefined)?.some((choice) => choice.id === id)) : condition.value
       return valueFits(type, settings, condition.operator, value) ? [patch(condition, { value })] : []
     })
     return conditions.length ? { ...rule, conditions } : undefined
@@ -173,6 +173,8 @@ export function changeType(definition: FormDefinition, id: string, type: string,
   if (!question || !next) return definition
   const fresh = { ...startQuestion(type, '', choiceLabels).settings, ...structuredClone(start) }
   const settings = { ...fresh, ...Object.fromEntries(Object.entries(question.settings ?? {}).filter(([key, value]) => next.settings?.[key] && !next.settings[key]!(value))) }
+  // They come from a collection, so there are none of its own.
+  if (settings.choicesFrom !== undefined) delete (settings as Record<string, unknown>).choices
   const bothMissing = next.checkSettings?.(settings)
   return prunePlaces(pruneRules(updateQuestion(definition, id, {
     type, settings: Object.keys(settings).length && !bothMissing ? settings : Object.keys(fresh).length ? fresh : undefined,
@@ -279,6 +281,27 @@ export function setChoices(definition: FormDefinition, id: string, choices: Choi
   return before.every((choice) => choices.some((other) => other.id === choice.id)) ? next : pruneRules(next, types, new Set([id]))
 }
 
+/** Takes the choices from a collection of the site, or lets people type them again. */
+export function setSource(definition: FormDefinition, id: string, source: string | undefined, choiceLabels: string[], types: QuestionTypes): FormDefinition {
+  const before = findQuestion(definition, id)?.question.settings?.choicesFrom
+  if (before === source) return definition
+  const next = updateSettings(definition, id, source === undefined ? { choicesFrom: undefined, ...startQuestion('radio', '', choiceLabels).settings } : { choicesFrom: source, choices: undefined })
+  // A rule or a price about one of the choices from before means nothing now.
+  const about = (rule: Rule) => { const conditions = rule.conditions.filter(({ question, value }) => question !== id || value === undefined); return conditions.length ? { ...rule, conditions } : undefined }
+  return prunePlaces(pruneRules(mapRules(next, about), types, new Set([id])), types)
+}
+
+/** The form as it is now, with what the collections offer. Only to show it: these choices are never stored. */
+export const withOffered = (definition: FormDefinition, offered: Readonly<Record<string, { choices?: Choice[] }>>): FormDefinition => (sourcedQuestions(definition).length ? {
+  ...definition,
+  pages: definition.pages.map((page) => ({ ...page, questions: page.questions.map((question) => {
+    const from = question.settings?.choicesFrom
+    // Not known (yet) isn't the same as nothing.
+    const choices = typeof from === 'string' ? offered[from]?.choices : undefined
+    return choices ? { ...question, settings: { ...question.settings, choices } } : question
+  }) })),
+} : definition)
+
 /* Places */
 
 /** Whether only some people may see the answers. How full a choice is would tell everyone, so its limits go. */
@@ -294,7 +317,7 @@ export function setRestricted(definition: FormDefinition, id: string, on: boolea
 export function prunePlaces(definition: FormDefinition, types: QuestionTypes): FormDefinition {
   const { places } = definition
   if (!places) return definition
-  if (!placeLimits(definition).size) return patch(definition, { places: undefined })
+  if (!canBeFull(definition)) return patch(definition, { places: undefined })
   const counted = places.countBy && findQuestion(definition, places.countBy)?.question
   return places.countBy && (!counted || counted.restricted || types.get(counted.type)?.kind !== 'number') ? { ...definition, places: patch(places, { countBy: undefined }) } : definition
 }

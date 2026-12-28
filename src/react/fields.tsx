@@ -297,6 +297,15 @@ export function Field({ question, value, error, onChange, context }: FieldViewPr
       </div>
     )
   }
+  // They come from a collection, and it offers none right now.
+  if (question.settings?.choicesFrom !== undefined && question.settings.choices && !choicesOf(question).length) {
+    return (
+      <div className={`pf__item${half}`} data-question={question.id}>
+        <div className="pf__label" id={props.labelId}>{inline(text)}</div>
+        <p className="pf__help">{context.texts('nothingOffered')}</p>{problem}
+      </div>
+    )
+  }
   const Control = CONTROLS[question.type]
   const control = Own ? <Boundary fallback={<p className="pf__help">{context.texts('questionFailed')}</p>}><Own {...props} /></Boundary> : Control ? <Control {...props} /> : <p className="pf__help">{question.type}</p>
   return GROUPS.has(question.type) && !context.components?.[question.type] ? (

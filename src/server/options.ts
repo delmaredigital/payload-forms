@@ -1,5 +1,5 @@
 import type { Access, CollectionConfig, CollectionSlug, Payload, PayloadRequest, Where } from 'payload'
-import type { ActionInfo, AnswerCheck, AnswerError, Answers, Chosen, FormDefinition, QuestionType, QuestionTypes } from '../core/index.js'
+import type { ActionInfo, AnswerCheck, AnswerError, Answers, Choice, Chosen, FormDefinition, QuestionType, QuestionTypes } from '../core/index.js'
 import type { FormAction } from './actions.js'
 import type { ServerExtension } from './extensions.js'
 import type { DraftOptions } from './drafts.js'
@@ -224,6 +224,9 @@ export interface LiveForm {
   places?: { full: string[]; /** Only if the form shows it. */ left?: Record<string, number> }
 }
 
+/** What a source offers right now, or why that can't be said. */
+export type OfferedChoices = { choices: Choice[]; problem?: undefined } | { problem: string; choices?: undefined }
+
 /** What the builder needs to know, passed through the admin's client config. */
 export interface BuilderSettings {
   formURL?: string
@@ -240,6 +243,8 @@ export interface BuilderSettings {
   restricted?: boolean
   /** Whether a model can draft a form. */
   drafts?: boolean
+  /** The collections that choices can come from. */
+  sources?: { name: string; label: string }[]
   /** The extensions of the site. `admin` when they have a part in the admin panel. */
   extensions?: { name: string; version: number; admin?: boolean }[]
 }

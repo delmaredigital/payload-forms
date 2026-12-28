@@ -1,8 +1,8 @@
 import { commitTransaction, headersWithCors, initTransaction, killTransaction, type Endpoint, type Payload, type PayloadRequest, type Where } from 'payload'
-import { checkAnswers, checkFile, checksOf, evaluateForm, extensionData, fileType, FORM_POOL, getSteps, misfits, missingTypes, outdated, placeLimits, placesFor, poolOf, readAnswers, readStages, openBehindPrice, paymentDue, PAYMENT_STATES, priceBasis, ruleHolds, sayStage, validateDefinition, validateFollowUps, sourcedQuestions, withChosen, type AnswerError, type Choice, type Evaluation, type FileSettings, type FormDefinition } from '../core/index.js'
+import { canBeFull, checkAnswers, checkFile, checksOf, evaluateForm, extensionData, fileType, FORM_POOL, getSteps, misfits, missingTypes, outdated, placeLimits, placesFor, poolOf, readAnswers, readStages, openBehindPrice, paymentDue, PAYMENT_STATES, priceBasis, ruleHolds, sayStage, validateDefinition, validateFollowUps, sourcedQuestions, withChosen, type AnswerError, type Choice, type Evaluation, type FileSettings, type FormDefinition } from '../core/index.js'
 import { isRecord, own } from '../core/util.js'
-import { findFor, findLive, followUpsOf, forVisitors, latestVersion, toId, toIdOf, type FormLookup, type VersionDoc, withChoices } from './live.js'
-import type { FormsContext, SaveArgs, VerifyArgs } from './options.js'
+import { findFor, findLive, followUpsOf, forVisitors, latestVersion, toId, toIdOf, type FormLookup, type VersionDoc, offeredTo, withChoices } from './live.js'
+import type { FormInfo, FormsContext, OfferedChoices, SaveArgs, VerifyArgs } from './options.js'
 import { art } from './art.js'
 import { createDraftEndpoint } from './drafts.js'
 import { changeBooking } from './bookings.js'
@@ -12,11 +12,11 @@ import { deleteExpired, deliver, deliverDue, planFollowUps } from './followUps.j
 import { readBytes, readJson, reply } from './http.js'
 import { contentFits, deleteAbandonedFiles, findFiles, maxFileBytes, storeFile, tooManyWaiting } from './files.js'
 import { createInsightsEndpoints } from './insights.js'
-import { safeMessage } from './log.js'
+import { PlainError, safeMessage } from './log.js'
 import { newId } from './ids.js'
 import { finishDeletions } from './deletions.js'
 import { alone, startSteps } from './mongo.js'
-import { belongsTo, canBeFull, checkPayment, clearRefused, keepOrphan, noteRefused, pay, PAYMENT_LABELS, paymentStatus, payingLink, readToken, readyFor, RETURN, returnPage, sayNotReady, settleOverdue, settlePayment, startPayment, stopPaying, tokenOf, warningsFor, type PaymentStatus, type Startable } from './payments.js'
+import { belongsTo, checkPayment, clearRefused, keepOrphan, noteRefused, pay, PAYMENT_LABELS, paymentStatus, payingLink, readToken, readyFor, RETURN, returnPage, sayNotReady, settleOverdue, settlePayment, startPayment, stopPaying, tokenOf, warningsFor, type PaymentStatus, type Startable } from './payments.js'
 import { ask } from './payloads.js'
 import { goneIn, pickedIn } from './chosen.js'
 import { mayChange, offersIn } from './sources.js'
@@ -422,6 +422,38 @@ export function createEndpoints(context: FormsContext): Endpoint[] {
     return Date.now() - Date.parse(next.createdAt) <= graceMinutes * 60_000 ? version : undefined
   }
 
+  /** The form as its team sees it, for those who may see it. */
+  async function formOf(req: PayloadRequest, id: number | string | undefined): Promise<FormInfo | undefined> {
+    const doc = req.user && id !== undefined ? await req.payload.findByID({ collection: slugs.forms, id, draft: true, depth: 0, disableErrors: true, req, overrideAccess: false }) as unknown as FormInfo['doc'] & { id: number | string; title: string } | null : null
+    return doc ? { id: doc.id, title: doc.title, doc } : undefined
+  }
+
+  /** Why the choices can't be looked up, for whoever works on the form. The rest is in the log. */
+  const sayLookup = (payload: Payload, form: FormInfo, error: unknown): string => {
+    payload.logger.error({ msg: `[payload-forms] could not look up the choices of form ${form.id}: ${safeMessage(error)}` })
+    return error instanceof PlainError ? error.message : 'The choices couldn’t be looked up. Ask your developer to look at the log.'
+  }
+
+  /** What each source offers this form right now, for the builder. Nothing that visitors couldn't see. */
+  const choices: Endpoint = {
+    path: '/:id/choices', method: 'get',
+    handler: async (req) => {
+      const { payload } = req
+      const form = await formOf(req, toId(context, payload, req.routeParams?.id))
+      if (!form) return refuse(req, 'notFound')
+      const found: Record<string, OfferedChoices> = {}
+      for (const { name } of options.choiceSources ?? []) {
+        try {
+          const definition = await offeredTo(context, payload, form, { pages: [{ id: 'p', questions: [{ id: 'q', type: 'radio', label: name, settings: { choicesFrom: name } }] }] })
+          found[name] = { choices: definition.pages[0]!.questions[0]!.settings!.choices as Choice[] }
+        } catch (error) {
+          found[name] = { problem: sayLookup(payload, form, error) }
+        }
+      }
+      return reply(req, { sources: found }, 200)
+    },
+  }
+
   /** Lets the builder's test check answers like the live form would. Stores nothing. */
   const test: Endpoint = {
     path: '/:id/test', method: 'post',
@@ -429,7 +461,8 @@ export function createEndpoints(context: FormsContext): Endpoint[] {
       const { payload } = req
       const id = toId(context, payload, req.routeParams?.id)
       // Only for those who may see the form.
-      if (!req.user || id === undefined || !(await payload.findByID({ collection: slugs.forms, id, draft: true, depth: 0, disableErrors: true, req, overrideAccess: false }))) return refuse(req, 'notFound')
+      const form = await formOf(req, id)
+      if (!form) return refuse(req, 'notFound')
       const body = await readJson(req, 2_000_000)
       if (body === 'tooLarge') return refuse(req, 'tooLarge')
       if (!isRecord(body)) return refuse(req, 'badRequest')
@@ -446,7 +479,10 @@ export function createEndpoints(context: FormsContext): Endpoint[] {
       // The builder can have been open since before an action changed.
       const [broken] = validateFollowUps(body.followUps, definition, types, actions.filter(({ hidden }) => !hidden))
       if (broken) return unclear(broken.message)
-      const { errors } = evaluate({ definition, followUps: body.followUps, automatic }, body.answers)
+      // With what is on offer now, as visitors would get it.
+      const filled = await offeredTo(context, payload, form, definition).catch((error: unknown) => sayLookup(payload, form, error))
+      if (typeof filled === 'string') return unclear(filled)
+      const { errors } = evaluate({ definition: filled, followUps: body.followUps, automatic }, body.answers)
       return reply(req, (Object.keys(errors).length ? { ok: false, error: 'invalidAnswers', answers: errors } : { ok: true }) satisfies SubmitResult, 200)
     },
   }
@@ -661,7 +697,7 @@ export function createEndpoints(context: FormsContext): Endpoint[] {
     },
   }
 
-  return [...(options.payments ? [{ ...webhook, path: '/payments/webhook' }, { ...webhook, path: '/payments/webhook/:account' }, payment] : []), payments, ...(options.drafts ? [createDraftEndpoint(context)] : []), picture, read, submit, test, places, exportCsv, ...(options.uploads ? [upload] : []), ...(options.insights === false ? [] : createInsightsEndpoints(context, { limit, mayRespond, usableVersion }))]
+  return [...(options.payments ? [{ ...webhook, path: '/payments/webhook' }, { ...webhook, path: '/payments/webhook/:account' }, payment] : []), payments, ...(options.drafts ? [createDraftEndpoint(context)] : []), picture, read, submit, test, choices, places, exportCsv, ...(options.uploads ? [upload] : []), ...(options.insights === false ? [] : createInsightsEndpoints(context, { limit, mayRespond, usableVersion }))]
 }
 
 const PLACE: Record<string, string> = { confirmed: 'Has a place', waiting: 'Waiting', canceled: 'Canceled' }

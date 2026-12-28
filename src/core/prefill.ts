@@ -54,6 +54,21 @@ export function answersFrom(definition: FormDefinition, types: QuestionTypes, gi
   }))
 }
 
+/**
+ * Questions for which the link names a choice that the collection doesn't offer (anymore), such as a course that is
+ * over. For a hidden question, the visitor could never tell.
+ */
+export function goneFromLink(definition: FormDefinition, types: QuestionTypes, given: Given): Set<string> {
+  const gone = linkedQuestions(definition).filter(({ type: name, link, settings }) => {
+    const kind = types.get(name)?.kind
+    if (settings?.choicesFrom === undefined || (kind !== 'choice' && kind !== 'choices')) return false
+    const texts = [own(given, link)].flat().filter((one) => typeof one === 'string' || typeof one === 'number').map(String).filter((one) => one.trim())
+    const missing = (text: string) => findChoice(settings, text) === undefined
+    return kind === 'choice' ? texts.slice(0, 1).some(missing) : texts.some((text) => missing(text) && text.split(',').some((part) => part.trim() && missing(part)))
+  })
+  return new Set(gone.map(({ id }) => id))
+}
+
 /** The part of an address that fills in these answers. Empty ones are left out. */
 export const linkWith = (given: Given): string =>
   new URLSearchParams(Object.entries(given).flatMap(([name, value]) => (Array.isArray(value) ? value : [value]).filter((one) => one !== undefined && one !== '').map((one) => [name, String(one)]))).toString()

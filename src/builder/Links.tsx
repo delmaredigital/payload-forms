@@ -36,8 +36,8 @@ export function LinkSettings({ question }: { question: Question }) {
 /** One field for each question a link can answer. */
 export function LinkFields({ given, onChange }: { given: Given; onChange: (given: Given) => void }) {
   const t = useT()
-  const { definition, types, words, context } = useEditor()
-  return linkedQuestions(definition).map((question) => {
+  const { types, words, context } = useEditor()
+  return linkedQuestions(words.definition).map((question) => {
     const { id, link, settings } = question
     const kind = types.get(question.type)?.kind
     const value = given[link] ?? ''

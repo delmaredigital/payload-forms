@@ -57,6 +57,11 @@ const docPool = (collection: string, key: string) => `${DOC_POOL}${collection}/$
 const keyOf = ({ id, createdAt }: { id: Id; createdAt?: string }): string => (typeof id === 'number' && createdAt ? `${id}-${Date.parse(createdAt).toString(36)}` : String(id))
 /** Whether this document is the one that a choice stood for, and not a newer one with its number. */
 export const isPicked = (doc: { id: Id; createdAt?: string }, pick: string): boolean => { const key = keyOf(doc); return pick === key || pick.startsWith(`${key}_`) }
+/**
+ * What a link to a form says for this document, such as `/register?course=…`. For one of several choices, add the id
+ * that the source gives it.
+ */
+export const choiceId = (doc: { id: Id; createdAt?: string }, choice?: Id): string => (choice === undefined ? keyOf(doc) : `${keyOf(doc)}_${choice}`)
 function idIn(payload: Payload, collection: string, key: string): Id {
   const type = payload.collections[collection as CollectionSlug]?.customIDType ?? payload.db.defaultIDType
   return type === 'number' ? Number.parseInt(key, 10) : key
@@ -76,7 +81,7 @@ function describe(source: ChoiceSource, payload: Payload, doc: SourceDoc): Descr
   const found = source.choices ? source.choices(doc) : { label: isRecord(doc[title]) ? doc[title] as LocalizedText : String(doc[title] ?? '') }
   const seen = new Set<string>()
   const choices = (Array.isArray(found) ? found as readonly SourceChoice[] : [found as SourceChoice]).map((choice) => {
-    const id = choice.id === undefined ? key : `${key}_${choice.id}`
+    const id = choiceId(doc, choice.id)
     if (!isId(id)) throw new Error(`The source “${source.name}” has a choice whose id has other characters than letters, numbers, - and _, or too many.`)
     // Rules ignore upper and lower case, so ids can't differ only by that.
     if (seen.has(id.toLowerCase())) throw new Error(`The source “${source.name}” gives the choice “${id}” twice. With several choices, each needs an id of its own.`)

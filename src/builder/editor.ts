@@ -1,5 +1,5 @@
 import { createContext, useContext, type ComponentType } from 'react'
-import type { FormDefinition, FormImage, LocalizedText, QuestionTypes } from '../core/index.js'
+import type { Choice, FormDefinition, FormImage, LocalizedText, QuestionTypes } from '../core/index.js'
 import type { FormContext } from '../react/fields.js'
 import type { AdminExtension } from '../extend/types.js'
 import type { Words } from './meta.js'
@@ -7,6 +7,9 @@ import type { Moved } from './ops.js'
 
 /** What is open in the settings panel: the id of a question or page, or one of the two extra pages. */
 export type Selection = string | 'welcome' | 'confirmation'
+
+/** What a collection offers, or why that can't be said. */
+export interface Offered { choices?: Choice[]; problem?: string }
 
 /** How a question type of your own appears in the builder. */
 export interface TypeOptions {
@@ -40,6 +43,10 @@ export interface Editor {
   readOnly: boolean
   /** Whether the site says who sees restricted answers. */
   canRestrict: boolean
+  /** The collections of the site that choices can come from. */
+  sources: readonly { name: string; label: string }[]
+  /** What they offer right now, by name. Empty until that is known. `words.definition` has these choices filled in. */
+  offered: Readonly<Record<string, Offered>>
   /** Pictures that come with the plugin. */
   art: readonly { name: string; url: string }[]
 }

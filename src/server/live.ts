@@ -72,6 +72,12 @@ export async function findLive(context: FormsContext, payload: Payload, rawId: u
   return { form: info, latest, closed: shut || Boolean(broke), ...(broke && !shut && { paused: true }), ...(typeof account === 'object' && { payment: { test: account.connection.test } }) }
 }
 
+/** A definition from the builder with the choices this form would offer now, before it is published. */
+export async function offeredTo(context: FormsContext, payload: Payload, form: FormInfo, definition: FormDefinition): Promise<FormDefinition> {
+  const home = sharedHome(context, definition, form.doc)
+  return home === undefined ? definition : fillIn(context, payload, form, definition, (documents) => elsewhere(context, payload, home, documents))
+}
+
 /** The same version with the choices that come from a collection, as they are now. */
 export async function withChoices(context: FormsContext, payload: Payload, form: FormInfo, version: VersionDoc): Promise<VersionDoc> {
   if (!sourcedQuestions(version.definition).length) return version

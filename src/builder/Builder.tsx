@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { checkExtensions, checksOf, createQuestionTypes, evaluateForm, extensionData, placeLimits, validateDefinition, validateFollowUps, type ActionInfo, type AnswerCheck, type Answers, type Evaluation, type FormDefinition, type FormImage, type Given, type QuestionType } from '../core/index.js'
+import { canBeFull, checkExtensions, checksOf, createQuestionTypes, evaluateForm, extensionData, sourcedQuestions, validateDefinition, validateFollowUps, type ActionInfo, type AnswerCheck, type Answers, type Evaluation, type FormDefinition, type FormImage, type Given, type QuestionType } from '../core/index.js'
+import { NEEDS_COPY } from '../core/places.js'
 import { PanelBoundary } from '../extend/context.js'
 import type { AdminExtension, OutlinePanelProps } from '../extend/types.js'
 import { Boundary } from '../react/Boundary.js'
@@ -10,7 +11,7 @@ import { createTexts } from '../react/texts.js'
 import { themes as builtInThemes, type Theme } from '../templates/index.js'
 import { Canvas } from './Canvas.js'
 import { DesignPanel, DesignStage, Device, devices, Themes } from './Design.js'
-import { EditorContext, type Editor, type Selection, type TypeOptions } from './editor.js'
+import { EditorContext, type Editor, type Offered, type Selection, type TypeOptions } from './editor.js'
 import { FollowUps } from './FollowUps.js'
 import { Inspector } from './Inspector.js'
 import { LinkMaker } from './Links.js'
@@ -33,6 +34,8 @@ const FONT_LABELS: Record<string, string> = {
 /** Problems with these are solved there. */
 const IN_SETTINGS = new Set(['followUps', 'places', 'payment'])
 const noOptions = {}
+const noSources: readonly { name: string; label: string }[] = []
+const FAILED = mark('The choices couldn’t be looked up. Try again later.')
 const noExtensions: readonly AdminExtension[] = []
 
 /** What a site can add to the builder. Give the visitor's form the same types, components and fonts. */
@@ -87,9 +90,16 @@ export interface BuilderProps extends BuilderExtensions {
   canPay?: boolean
   /** Asks whether this form could take money right now. Undefined when that can't be known. */
   checkPayments?: () => Promise<PaymentConnection | undefined>
+  /** The collections of the site that choices can come from. */
+  sources?: readonly { name: string; label: string }[]
+  /** Asks what they offer this form right now. Undefined when that can't be known. */
+  loadChoices?: () => Promise<Record<string, Offered> | undefined>
   /** The person working on the form, as a first address for emails. */
   me?: string
 }
+
+/** What only a copy of the form can do. */
+const COPY: ReadonlySet<string | undefined> = new Set(Object.values(NEEDS_COPY))
 
 type Mode = 'build' | 'design' | 'test' | 'settings'
 const MODES = [{ value: 'build', label: mark('Build') }, { value: 'design', label: mark('Design') }, { value: 'test', label: mark('Test') }, { value: 'settings', label: mark('Settings') }]
@@ -111,7 +121,7 @@ export function Builder(props: BuilderProps) {
   const [notice, setNotice] = useState('')
   const [status, setStatus] = useState({ published: props.published, changed: props.changed })
   const [publishing, setPublishing] = useState(false)
-  const [problems, setProblems] = useState<{ message: string; id?: string }[]>([])
+  const [problems, setProblems] = useState<{ message: string; id?: string; copy?: true }[]>([])
   const [asking, setAsking] = useState<'unpublish' | 'delete'>()
   const [full, setFull] = useState(false)
   const [device, setDevice] = useState('desktop')
@@ -132,6 +142,19 @@ export function Builder(props: BuilderProps) {
     void checkPayments().then((found) => { if (!gone) setConnection(found) })
     return () => { gone = true }
   }, [pays, checkPayments])
+
+  /* Choices from a collection */
+  const { loadChoices, sources = noSources } = props
+  const [offered, setOffered] = useState<Record<string, Offered>>({})
+  const filled = useMemo(() => ops.withOffered(definition, offered), [definition, offered])
+  const usesSources = sourcedQuestions(definition).length > 0
+  // Again for each test: what is on offer changes all the time.
+  useEffect(() => {
+    if (!usesSources || !loadChoices) return
+    let gone = false
+    void loadChoices().then((found) => { if (!gone) setOffered(found ?? Object.fromEntries(sources.map(({ name }) => [name, { problem: FAILED }]))) })
+    return () => { gone = true }
+  }, [usesSources, loadChoices, sources, mode === 'test'])
 
   /* Saving */
   const failure = useRef('')
@@ -173,9 +196,9 @@ export function Builder(props: BuilderProps) {
     change({ definition: next }, tag)
   }, [change, props.readOnly])
   const editor = useMemo<Editor>(() => {
-    const words = { definition, types, locale, fallback: defaultLocale, t }
+    const words = { definition: filled, types, locale, fallback: defaultLocale, t }
     return {
-      definition, types, typeOptions, words, context, fonts, selected, select, edit, art, extensions, readOnly: props.readOnly === true, canRestrict: props.canRestrict === true, openLibrary: props.openLibrary, notify: setNotice,
+      definition, types, typeOptions, words, context, fonts, selected, select, edit, art, extensions, readOnly: props.readOnly === true, canRestrict: props.canRestrict === true, sources, offered, openLibrary: props.openLibrary, notify: setNotice,
       move: (moved) => {
         if (!moved) return false
         if ('blocked' in moved) {
@@ -191,7 +214,7 @@ export function Builder(props: BuilderProps) {
       },
       read: (text) => ops.readText(text, locale, defaultLocale), write: (text, value) => ops.writeText(text, value, locale, defaultLocale),
     }
-  }, [definition, types, typeOptions, context, fonts, selected, edit, art, extensions, props.readOnly, props.canRestrict, props.openLibrary, locale, defaultLocale, t])
+  }, [definition, filled, sources, offered, types, typeOptions, context, fonts, selected, edit, art, extensions, props.readOnly, props.canRestrict, props.openLibrary, locale, defaultLocale, t])
   // After undo, what was open may be gone.
   const exists = selected === 'confirmation' || (selected === 'welcome' ? Boolean(definition.welcome) : Boolean(ops.findPage(definition, selected) ?? ops.findQuestion(definition, selected)))
   useEffect(() => { if (!exists) select(definition.pages[0]!.id) }, [exists, definition])
@@ -255,7 +278,7 @@ export function Builder(props: BuilderProps) {
       if (result.ok) {
         setStatus({ published: true, changed: known.current !== draft })
         setNotice(`${status.published ? t('Your changes are live.') : t('Your form is live.')}${money?.test ? ` ${t('Its payments are only a test: no real money moves.')}` : ''}`)
-      } else setProblems([{ message: result.message ? t.message(result.message) : t('The form couldn’t be published. Try again.') }])
+      } else setProblems([{ message: result.message ? t.message(result.message) : t('The form couldn’t be published. Try again.'), ...(COPY.has(result.message) && { copy: true as const }) }])
     } finally { setPublishing(false) }
   }
   const nameOfProblem = (id?: string) => {
@@ -268,7 +291,7 @@ export function Builder(props: BuilderProps) {
 
   const saveTexts: Record<typeof autosave.state, string> = { saved: t('Saved'), waiting: t('Saving…'), saving: t('Saving…'), failed: t('Not saved.'), conflict: '' }
   const start = (name: Mode) => {
-    if (name === 'test') { setSeen(evaluateForm(definition, {}, types)); setAttempt((count) => count + 1) }
+    if (name === 'test') { setSeen(evaluateForm(filled, {}, types)); setAttempt((count) => count + 1) }
     setMode(name)
   }
   const { published, changed } = status
@@ -318,9 +341,9 @@ export function Builder(props: BuilderProps) {
         {notice && <div role="status" className="pfb-note"><span>{notice}</span><button type="button" className="pfb-link" onClick={() => setNotice('')}>{t('Dismiss')}</button></div>}
         {problems.length > 0 && (
           <div role="alert"><ul className="pfb-problems" aria-label={t('Fix these before publishing')}>
-            {problems.map(({ message, id }, index) => {
+            {problems.map(({ message, id, copy }, index) => {
               const name = nameOfProblem(id)
-              return <li key={index}><span>{message}</span>{id && name && <button type="button" className="pfb-link" onClick={() => { if (IN_SETTINGS.has(id)) setMode('settings'); else { select(id); setMode('build') } }}>{name}</button>}</li>
+              return <li key={index}><span>{message}</span>{id && name && <button type="button" className="pfb-link" onClick={() => { if (IN_SETTINGS.has(id)) setMode('settings'); else { select(id); setMode('build') } }}>{name}</button>}{copy && props.onDuplicate && <button type="button" className="pfb-link" onClick={props.onDuplicate}>{t('Duplicate this form')}</button>}</li>
             })}
           </ul></div>
         )}
@@ -336,7 +359,7 @@ export function Builder(props: BuilderProps) {
                     {(id, describedBy) => <input id={id} aria-describedby={describedBy} className="pfb-input" style={{ maxWidth: 260 }} type="datetime-local" value={toLocalInput(draft.closesAt)} onChange={(event) => change({ closesAt: event.target.value ? new Date(event.target.value).toISOString() : null }, 'closesAt')} />}
                   </Row>
                   <div style={{ maxWidth: 260 }}><NumberRow label={t('Delete responses after (days)')} min={1} max={3650} placeholder={t('Never')} value={draft.keepDays ?? undefined} onChange={(days) => { if (days === undefined || (Number.isInteger(days) && days > 0)) change({ keepDays: days ?? null }, 'keepDays') }} /></div>
-                  {draft.keepDays && placeLimits(definition).size > 0 ? <p className="pfb-note">{t('A deleted response gives its place back. Keep responses until the event is over.')}</p> : null}
+                  {draft.keepDays && canBeFull(definition) ? <p className="pfb-note">{t('A deleted response gives its place back. Keep responses until the event is over.')}</p> : null}
                 </div>
               </section>
               <PlacesSettings />
@@ -380,7 +403,7 @@ export function Builder(props: BuilderProps) {
                 <div className="pfb-stage__tools" style={{ justifyContent: 'flex-end' }}><Segments label={t('Screen size')} value={device} options={devices(t)} onChange={setDevice} /></div>
                 <Device device={device}>
                   <PayloadForm
-                    key={`${attempt}:${JSON.stringify(given)}`} form={{ id: 'test', version: 1, definition, checks: checksOf(draft.followUps, props.actions ?? []), ...(connection?.ready && { payment: { test: connection.test } }) }} answerChecks={answerChecks} locale={locale} fallbackLocale={defaultLocale} questionTypes={allTypes} components={components} fonts={stacks} messages={messages}
+                    key={`${attempt}:${JSON.stringify(given)}`} form={{ id: 'test', version: 1, definition: filled, checks: checksOf(draft.followUps, props.actions ?? []), ...(connection?.ready && { payment: { test: connection.test } }) }} answerChecks={answerChecks} locale={locale} fallbackLocale={defaultLocale} questionTypes={allTypes} components={components} fonts={stacks} messages={messages}
                     serverURL={origin} remember={false} isTest fill={given} send={sendTest} upload={async () => ({ file: 'test' + Math.random().toString(36).slice(2) })} onChange={(_, evaluation) => setSeen(evaluation)}
                   />
                 </Device>

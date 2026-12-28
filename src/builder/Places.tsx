@@ -1,4 +1,4 @@
-import { LIMITS, placeLimits } from '../core/index.js'
+import { canBeFull, LIMITS } from '../core/index.js'
 import { useEditor } from './editor.js'
 import * as ops from './ops.js'
 import { useT } from './translate.js'
@@ -25,7 +25,7 @@ export function PlacesSettings() {
             onChange={(max) => { if (max === undefined || (Number.isInteger(max) && max >= 1 && max <= LIMITS.places)) set({ max }, 'places') }}
           />
         </div>
-        {placeLimits(definition).size === 0 ? <p className="pfb-hint">{t('The form closes when it’s full. A single choice, such as one day of a course, can have places of its own: open that question under Build.')}</p> : (
+        {!canBeFull(definition) ? <p className="pfb-hint">{t('The form closes when it’s full. A single choice, such as one day of a course, can have places of its own: open that question under Build.')}</p> : (
           <>
             <SelectRow
               label={t('Each response takes')} value={places.countBy ?? ''} onChange={(countBy) => set({ countBy: countBy || undefined })}

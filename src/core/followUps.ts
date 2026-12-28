@@ -1,6 +1,6 @@
 import type { ChosenChoice } from './chosen.js'
 import { conditionHolds, OPERATORS, type Evaluation } from './evaluate.js'
-import { placeLimits } from './places.js'
+import { canBeFull } from './places.js'
 import { checkText, defaultQuestionTypes, formatAnswer, LIMITS } from './questionTypes.js'
 import type { Answers, Condition, FormDefinition, LocalizedText, Question, QuestionTypes, Rule } from './types.js'
 import { isId, isRecord, own, languageOf, resolveText, stableStringify } from './util.js'
@@ -161,7 +161,7 @@ export function validateFollowUps(input: unknown, definition: FormDefinition, ty
       else if (replyTo !== undefined && asked(replyTo)?.restricted) add('replies can’t go to an answer that only some people may see.')
       if ([...placeholdersIn(subject), ...placeholdersIn(message)].some((id) => !asked(id))) add('the text uses an answer to a question that is no longer in the form.')
       if (!definition.payment && mentionsPayment({ subject, message } as EmailFollowUp)) add('the text mentions the payment, but this form no longer has one.')
-      if (mentionsPlace({ subject, message } as EmailFollowUp) && !placeLimits(definition).size) add('the text says whether someone has a place, but this form no longer limits its places.')
+      if (mentionsPlace({ subject, message } as EmailFollowUp) && !canBeFull(definition)) add('the text says whether someone has a place, but this form no longer limits its places.')
     } else if (followUp.type === 'action') {
       const action = actions.find(({ name }) => name === followUp.action)
       if (!action) return void add('this site no longer offers this action.')

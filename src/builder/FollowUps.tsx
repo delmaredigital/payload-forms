@@ -1,5 +1,5 @@
 import { useLayoutEffect, useRef } from 'react'
-import { fitsInput, isEmail, mentionsPayment, mentionsPlace, PAYMENT_AMOUNT, PAYMENT_LINK, PLACE, placeLimits, type ActionFollowUp, type ActionInfo, type ActionInput, type EmailFollowUp, type FollowUp, type LocalizedText, type Question } from '../core/index.js'
+import { canBeFull, fitsInput, isEmail, mentionsPayment, mentionsPlace, PAYMENT_AMOUNT, PAYMENT_LINK, PLACE, type ActionFollowUp, type ActionInfo, type ActionInput, type EmailFollowUp, type FollowUp, type LocalizedText, type Question } from '../core/index.js'
 import { useEditor } from './editor.js'
 import { nameOf } from './meta.js'
 import * as ops from './ops.js'
@@ -61,7 +61,7 @@ export function FollowUps({ followUps, actions, me, title, onChange }: {
   const name = (question: Question) => nameOf(question, words)
   // Also when the payment or the limits are gone, so that people see what to take out.
   const mentioned = (what: (email: EmailFollowUp) => boolean) => followUps.some((followUp) => followUp.type === 'email' && what(followUp))
-  const names = answerNames(asked, name, t, { paid: Boolean(definition.payment) || mentioned(mentionsPayment), limited: placeLimits(definition).size > 0 || mentioned(mentionsPlace) })
+  const names = answerNames(asked, name, t, { paid: Boolean(definition.payment) || mentioned(mentionsPayment), limited: canBeFull(definition) || mentioned(mentionsPlace) })
   const options = (questions: readonly Question[]) => questions.map((question) => ({ value: question.id, label: name(question) }))
   const add = (followUp: Omit<EmailFollowUp, 'id'> | Omit<ActionFollowUp, 'id'>) => onChange([...followUps, { ...followUp, id: ops.newId('f') } as FollowUp])
   const set = (index: number, changes: object, key: string) => onChange(followUps.map((followUp, at) => (at === index ? ops.patch(followUp, changes) : followUp)), `${followUps[index]!.id}:${key}`)
@@ -123,7 +123,7 @@ export function FollowUps({ followUps, actions, me, title, onChange }: {
               </div>
             )}
             <div className="pfb-label" aria-hidden="true">{t('When')}</div>
-            <RuleFields rule={followUp.when} sources={asked} label={t('When')} sentence={(rule) => t('This happens when {rule}.', { rule })} none={t('Add a question first.')} onChange={(when) => set(index, { when }, 'when')} />
+            <RuleFields rule={followUp.when} sources={ops.listQuestions(words.definition).map(({ question }) => question).filter(({ id }) => asked.some((one) => one.id === id))} label={t('When')} sentence={(rule) => t('This happens when {rule}.', { rule })} none={t('Add a question first.')} onChange={(when) => set(index, { when }, 'when')} />
           </div>
         </div>
       </div>

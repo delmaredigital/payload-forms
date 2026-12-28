@@ -88,7 +88,39 @@ describe('a visitor', () => {
     render(<PayloadForm form={form([pottery, cooking], { type: 'radio', hidden: true, link: 'course' })} send={async () => changed} />)
     live(form([cooking], { type: 'radio', hidden: true, link: 'course' }))
     await user.click(button('Send'))
-    expect(await screen.findByRole('heading', { name: 'This form is closed' })).toBeTruthy()
+    expect(await screen.findByRole('heading', { name: 'This is no longer available' })).toBeTruthy()
+    expect(screen.queryByRole('button', { name: 'Send' })).toBeNull()
+  })
+
+  it.each(['3', '3-abc', 'Dancing'])('hears at once that the course of their link is gone (%s), and nothing is sent', async (given) => {
+    history.replaceState(null, '', `/?course=${given}`)
+    render(<PayloadForm form={form([pottery, cooking], { type: 'radio', hidden: true, link: 'course' })} send={async () => changed} />)
+    expect(await screen.findByRole('heading', { name: 'This is no longer available' })).toBeTruthy()
+    expect(screen.queryByRole('textbox')).toBeNull()
+  })
+
+  it('isn’t signed up for only one of the two courses of their link', async () => {
+    history.replaceState(null, '', '/?course=1,3')
+    render(<PayloadForm form={form([pottery, cooking], { hidden: true, link: 'course' })} send={async () => changed} />)
+    expect(await screen.findByRole('heading', { name: 'This is no longer available' })).toBeTruthy()
+  })
+
+  it('can pick another course when they see the question, and answers the form without a link', async () => {
+    history.replaceState(null, '', '/?course=3')
+    render(<PayloadForm form={form([pottery, cooking], { link: 'course' })} send={async () => changed} />)
+    expect(box('Pottery').checked).toBe(false)
+    cleanup()
+    history.replaceState(null, '', '/')
+    render(<PayloadForm form={form([pottery, cooking], { hidden: true, link: 'course' })} send={async () => changed} />)
+    expect(screen.queryByRole('heading', { name: 'This is no longer available' })).toBeNull()
+  })
+
+  it.each(['radio', 'dropdown', 'checkboxes'])('sees that there is nothing to choose right now (%s)', async (type) => {
+    render(<PayloadForm form={form([], { type, required: true })} send={async () => changed} />)
+    expect(screen.getByText('There is nothing to choose right now. Please try again later.')).toBeTruthy()
+    expect(screen.queryByRole('combobox')).toBeNull()
+    await userEvent.setup().click(button('Continue'))
+    expect(screen.queryByRole('textbox', { name: 'Note' })).toBeNull()
   })
 
   it('hears after a reload that something they picked is called something else', async () => {

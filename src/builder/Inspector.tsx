@@ -2,7 +2,7 @@ import { useEffect, useLayoutEffect, useRef, useState, type ClipboardEvent, type
 import { extensionData, extensionOf, isSafeUrl, LIMITS, MAX_FILES, pricedBy, videoSource, type Choice, type Confirmation, type FileKind, type FormImage, type Question } from '../core/index.js'
 import { PanelBoundary } from '../extend/context.js'
 import { useEditor } from './editor.js'
-import { isStartLabel, labelFor, startChoices, typeInfo } from './meta.js'
+import { isStartLabel, labelFor, plain, startChoices, typeInfo } from './meta.js'
 import * as ops from './ops.js'
 import { ImagePicker } from './ImagePicker.js'
 import { CalculationPanel } from './Calculation.js'
@@ -97,6 +97,30 @@ function Choices({ question }: { question: Question }) {
   )
 }
 
+/** Where the choices come from: typed here, or from a collection of the site. */
+function ChoicesOf({ question }: { question: Question }) {
+  const t = useT()
+  const { types, edit, sources, offered, words } = useEditor()
+  const from = question.settings?.choicesFrom as string | undefined
+  if (from === undefined && (!sources.length || question.restricted)) return <Choices question={question} />
+  const { choices, problem } = (from !== undefined && offered[from]) || {}
+  return (
+    <>
+      <SelectRow
+        label={t('Choices come from')} value={from ?? ''} options={[{ value: '', label: t('A list you type here') }, ...sources.map(({ name, label }) => ({ value: name, label })), ...(from !== undefined && !sources.some(({ name }) => name === from) ? [{ value: from, label: from }] : [])]}
+        onChange={(source) => edit((form) => ops.setSource(form, question.id, source || undefined, startChoices(t), types))}
+      />
+      {from === undefined ? <Choices question={question} /> : problem ? <p className="pfb-problem">{t.message(problem)}</p> : (
+        <div>
+          <div className="pfb-label">{t('On offer now')}</div>
+          {!choices ? <p className="pfb-hint">{t('Loading…')}</p> : choices.length ? <ul className="pfb-offered">{choices.map(({ id, label }) => <li key={id}>{plain(label, words.locale, words.fallback)}</li>)}</ul> : <p className="pfb-hint">{t('Nothing. Visitors see that there is nothing to choose right now.')}</p>}
+          <p className="pfb-hint">{t('Names and places are changed in the collection. A waiting list is under Settings.')}</p>
+        </div>
+      )}
+    </>
+  )
+}
+
 function DateRow({ label, value, onChange }: { label: string; value: string | undefined; onChange: (value: string | undefined) => void }) {
   return <Row label={label}>{(id) => <input id={id} className="pfb-input" type="date" value={value ?? ''} onChange={(event) => onChange(event.target.value || undefined)} />}</Row>
 }
@@ -151,11 +175,11 @@ function TypeSettings({ question }: { question: Question }) {
     case 'date':
       return <div className="pfb-pair"><DateRow label={t('From')} value={settings.min} onChange={(min) => set({ min })} /><DateRow label={t('Until')} value={settings.max} onChange={(max) => set({ max })} /></div>
     case 'calculation': return <CalculationPanel question={question} />
-    case 'radio': case 'dropdown': return <Choices question={question} />
+    case 'radio': case 'dropdown': return <ChoicesOf question={question} />
     case 'checkboxes':
       return (
         <>
-          <Choices question={question} />
+          <ChoicesOf question={question} />
           <div className="pfb-pair">
             <NumberRow label={t('Pick at least')} value={settings.min} min={1} placeholder={t('No limit')} onChange={wholeOnly('min')} />
             <NumberRow label={t('Pick at most')} value={settings.max} min={1} placeholder={t('No limit')} onChange={wholeOnly('max')} />
@@ -241,7 +265,7 @@ function QuestionPanel({ place }: { place: ops.Place }) {
       {kind !== 'none' && !computed && !question.hidden && <Check label={t('Visitors must answer this')} checked={question.required === true} onChange={(on) => set({ required: on || undefined })} />}
       <TypeSettings question={question} />
       <Check label={t('Half the width')} checked={question.width === 'half'} onChange={(on) => set({ width: on ? 'half' : undefined })} hint={t('Two in a row sit side by side where there’s room.')} />
-      {kind !== 'none' && (canRestrict || question.restricted) && <Check label={t('Only some people may see the answer')} checked={question.restricted === true} onChange={(on) => edit((form) => ops.setRestricted(form, id, on, types))} hint={t('For responses sent after you publish. Emails show ••• in its place. Services the form is connected to still get it.')} />}
+      {kind !== 'none' && (question.settings?.choicesFrom === undefined ? canRestrict || question.restricted : question.restricted) && <Check label={t('Only some people may see the answer')} checked={question.restricted === true} onChange={(on) => edit((form) => ops.setRestricted(form, id, on, types))} hint={t('For responses sent after you publish. Emails show ••• in its place. Services the form is connected to still get it.')} />}
       {computed && <Check label={t('Hide it from visitors')} checked={question.hidden === true} onChange={(on) => set({ hidden: on || undefined })} hint={t('You see the result with each response. Visitors could still find out how it’s calculated.')} />}
       <LinkSettings question={question} />
       <QuestionPanels question={question} />

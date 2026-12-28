@@ -31,6 +31,8 @@ export function Canvas() {
   const addButton = useRef<HTMLButtonElement>(null)
   const place = ops.findQuestion(definition, selected)
   const page = place?.page ?? ops.findPage(definition, selected) ?? definition.pages[0]!
+  // As visitors get it, with what the collections offer.
+  const { questions } = ops.findPage(words.definition, page.id)!
   const stacks = Object.fromEntries(Object.entries(fonts).map(([name, { stack }]) => [name, stack]))
   const root = useRef<HTMLDivElement>(null)
   // On a phone this would scroll the whole page, away from the top as soon as it opens.
@@ -66,7 +68,7 @@ export function Canvas() {
       <Frame design={definition.design && { ...definition.design, display: 'page' }} look={page} context={context} fonts={stacks}>
         {page.showWhen && <div><button type="button" className="pfb-tag" style={{ border: 0 }} onClick={() => select(page.id)}>{t('Page shows when {rule}', { rule: sayRule(page.showWhen, words) })}</button></div>}
         <StepView
-          step={{ page, questions: page.questions }} values={{}} errors={{}} onAnswer={() => {}} context={context}
+          step={{ page, questions }} values={{}} errors={{}} onAnswer={() => {}} context={context}
           wrap={(question, field) => (
             <div key={question.id} className="pfb-q" data-half={question.width === 'half'} data-on={question.id === selected} data-source={sources.has(question.id)}>
               {question.hidden && <div className="pfb-tag">{question.link ? t('Hidden from visitors. A link answers it.') : t('Hidden from visitors')}</div>}

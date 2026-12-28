@@ -44,6 +44,13 @@ export function placeLimits({ places, pages }: FormDefinition): Map<string, numb
   return limits
 }
 
+/** Why a form can't take its choices from a collection. The builder offers to duplicate it then. */
+export const NEEDS_COPY = {
+  taken: 'People already have a place in this form, or wait for one, so its choices can’t come from a collection anymore. Duplicate the form, then change the copy.',
+  elsewhere: 'The places of this form are counted for someone else, so it can’t move. Duplicate the form instead.',
+} as const
+/** Whether anything in this form can run out. What comes from a collection can get a limit at any time. */
+export const canBeFull = (definition: FormDefinition): boolean => placeLimits(definition).size > 0 || sourcedQuestions(definition).length > 0
 /** The questions whose choices come from a collection of the site. */
 export const sourcedQuestions = ({ pages }: Pick<FormDefinition, 'pages'>): (Question & { settings: { choicesFrom: string } })[] =>
   pages.flatMap(({ questions }) => questions.filter((question): question is Question & { settings: { choicesFrom: string } } => typeof question.settings?.choicesFrom === 'string'))

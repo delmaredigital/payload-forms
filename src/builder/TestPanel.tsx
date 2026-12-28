@@ -8,7 +8,8 @@ import { useT } from './translate.js'
 /** What the rules did with the answers so far, and what sending them would store. */
 export function TestPanel({ seen, given, onGiven, onRestart }: { seen: Evaluation; given: Given; onGiven: (given: Given) => void; onRestart: () => void }) {
   const t = useT()
-  const { definition, words, types } = useEditor()
+  const { words, types } = useEditor()
+  const { definition } = words
   const log = definition.pages.flatMap((page, index) => [
     ...(page.showWhen ? [{ id: page.id, name: plain(page.title, words.locale, words.fallback) || t('Page {number}', { number: index + 1 }), shown: seen.pages.has(page.id), rule: page.showWhen }] : []),
     ...page.questions.flatMap((question) => (question.showWhen ? [{ id: question.id, name: nameOf(question, words), shown: seen.questions.has(question.id), rule: question.showWhen }] : [])),

@@ -51,6 +51,7 @@ display:flex;flex-direction:column;min-height:560px;height:calc(100dvh - var(--p
 textarea.pfb-input{resize:vertical;field-sizing:content;max-height:320px}
 .pfb-select{appearance:none;padding-inline-end:34px;background-image:linear-gradient(45deg,transparent 50%,currentColor 50%),linear-gradient(135deg,currentColor 50%,transparent 50%);background-position:calc(100% - 18px) 55%,calc(100% - 13px) 55%;background-size:5px 5px;background-repeat:no-repeat}
 .pfb-pair{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;align-items:end}
+.pfb-offered{margin:0;padding:0;max-height:220px;overflow-y:auto;list-style:none;color:var(--strong)}.pfb-offered li{padding:4px 0}
 .pfb-hint,.pfb-problem{margin-top:6px!important;color:var(--mut)}
 .pfb-hint--indent{margin:2px 0 0 28px!important}
 .pfb-problem{color:var(--err)}

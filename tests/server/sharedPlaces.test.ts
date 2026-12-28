@@ -1,6 +1,6 @@
 import type { CollectionConfig } from 'payload'
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
-import { getLiveForm, runFormTasks, type ChoiceSource, type FollowUp, type FormDefinition, type FormsPluginOptions } from '../../src/index.js'
+import { choiceId, getLiveForm, runFormTasks, type ChoiceSource, type FollowUp, type FormDefinition, type FormsPluginOptions } from '../../src/index.js'
 import { newId } from '../../src/server/ids.js'
 import { createSite, databaseName, key, type Site } from './fixture.js'
 
@@ -773,6 +773,52 @@ describe('a question whose answers only some people may see', () => {
     expect(await responses(id, own)).toHaveLength(1)
     // Whoever picked nothing isn't kept waiting for it.
     expect(await old([])).toMatchObject({ ok: true })
+  })
+})
+
+describe('the builder', () => {
+  const choices = async (id: unknown, as: string | undefined = site.tokens.editor, on = site) => await on.request('GET', `/forms/${id}/choices`, undefined, { as })
+
+  it('gets what each source offers, before anything is published, and nobody else does', async () => {
+    const made = await course({ title: 'In the builder', places: 3 })
+    const closed = await course({ title: 'Not on offer', open: false })
+    const { id } = await site.payload.create({ collection: 'forms', data: { title: 'Draft', definition: typed(), _status: 'draft' }, draft: true, ...full } as never) as any
+    const { status, body } = await choices(id)
+    expect(status).toBe(200)
+    expect(body.sources.courses.choices).toContainEqual({ id: choiceId(made), label: 'In the builder' })
+    // No places, and nothing about others.
+    expect(JSON.stringify(body)).not.toMatch(/places|Not on offer/)
+    expect(JSON.stringify(body)).not.toContain(choiceId(closed))
+    expect((await site.request('GET', `/forms/${id}/choices`)).status).toBe(404)
+    expect((await choices(id, site.tokens.customer)).status).toBe(404)
+  })
+
+  it('hears which source can’t be looked up, without the reason', async () => {
+    const own = await build({ choiceSources: [source, { ...source, name: 'broken', where: () => { throw new Error('secret') } }] })
+    vi.spyOn(own.payload.logger, 'error').mockImplementation(() => {})
+    const id = await form(typed(), {}, own)
+    const { body } = await choices(id, own.tokens.editor, own)
+    expect(body.sources).toMatchObject({ courses: { choices: [] }, broken: { problem: 'The choices couldn’t be looked up. Ask your developer to look at the log.' } })
+    const broken = signUp(); broken.pages[0]!.questions[2]!.settings = { choicesFrom: 'broken' }
+    const tested = (await own.request('POST', `/forms/${id}/test`, { definition: broken, answers: {} }, { as: own.tokens.editor })).body
+    expect(tested).toMatchObject({ ok: false, error: 'unavailable', message: body.sources.broken.problem })
+    expect(JSON.stringify([body, tested])).not.toContain('secret')
+  })
+
+  it('tests a form that isn’t published with what is on offer now', async () => {
+    const made = await course({ title: 'To test' })
+    const id = await form(typed())
+    const test = async (pick: string) => (await site.request('POST', `/forms/${id}/test`, { definition: signUp(), answers: { email: 'a@example.com', course: [pick] } }, { as: site.tokens.editor })).body
+    expect(await test(choiceId(made))).toEqual({ ok: true })
+    expect(await test('gone')).toMatchObject({ ok: false })
+    expect(await responses(id)).toHaveLength(0)
+  })
+
+  it('can give links that name one choice for good', async () => {
+    const made = await course({ title: 'Linked', evenings: [{ name: 'Monday' }] })
+    const whole = await course({ title: 'Whole' })
+    const offers = await ids(await form())
+    expect(offers).toEqual(expect.arrayContaining([choiceId(made, made.evenings[0].id), choiceId(whole)]))
   })
 })
 

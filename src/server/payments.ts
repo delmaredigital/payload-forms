@@ -1,6 +1,6 @@
 import { createHmac, hkdfSync, timingSafeEqual } from 'node:crypto'
 import { APIError, type CollectionAfterChangeHook, type CollectionBeforeDeleteHook, type Field, type Payload, type PayloadRequest, type Where } from 'payload'
-import { formatMoney, givenIn, isOwed, isPaid, isRecord, PAYMENT_STATES, placeLimits, resolveText, sourcedQuestions, type Answers, type Due, type FormDefinition, type PaymentState } from '../core/index.js'
+import { canBeFull, formatMoney, givenIn, isOwed, isPaid, isRecord, PAYMENT_STATES, resolveText, type Answers, type Due, type FormDefinition, type PaymentState } from '../core/index.js'
 import { fromUnits, HOLD, toUnits } from '../core/payment.js'
 import { own, stableStringify } from '../core/util.js'
 import type { ResponsePayment } from './actions.js'
@@ -236,8 +236,6 @@ export async function returnPage(context: FormsContext, req: PayloadRequest, pag
 
 /* Storing */
 
-/** Documents can get a limit at any time. */
-export const canBeFull = (definition: FormDefinition) => placeLimits(definition).size > 0 || sourcedQuestions(definition).length > 0
 /** How long a payment page stays open, in minutes. Without limited places, nobody waits for it. */
 const minutesOf = (definition: FormDefinition) => definition.payment?.holdMinutes ?? (canBeFull(definition) ? HOLD.min : HOLD.max)
 /** Stripe counts from when it gets the request, and allows neither less nor more. */

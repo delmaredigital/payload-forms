@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { formatMoney, HOLD, linksToPayment, PAYMENT_CURRENCIES, paymentLimits, placeLimits, type FollowUp, type Payment } from '../core/index.js'
+import { canBeFull, formatMoney, HOLD, linksToPayment, PAYMENT_CURRENCIES, paymentLimits, type FollowUp, type Payment } from '../core/index.js'
 import { useEditor } from './editor.js'
 import { nameOf } from './meta.js'
 import * as ops from './ops.js'
@@ -49,7 +49,7 @@ export function PaymentSettings({ connection, title, followUps }: { connection?:
   }
   const names = new Intl.DisplayNames([t.locale ?? 'en'], { type: 'currency', fallback: 'code' })
   const currencies = PAYMENT_CURRENCIES.map((code) => ({ value: code, label: `${names.of(code)} (${code})` }))
-  const limited = placeLimits(definition).size > 0
+  const limited = canBeFull(definition)
   const hold = payment?.holdMinutes ?? (limited ? HOLD.min : HOLD.max)
   const say = (minutes: number) => (minutes < 60 ? t({ one: '{count} minute', other: '{count} minutes' }, { count: minutes }) : t({ one: '{count} hour', other: '{count} hours' }, { count: minutes / 60 }))
   const description = read(payment?.description)

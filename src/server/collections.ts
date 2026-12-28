@@ -13,6 +13,7 @@ import { upgradeDefinition, upgradeHooks, upgradeSettings } from './versions.js'
 import { latestVersion, toIdOf, type VersionDoc } from './live.js'
 import { keepInReach, keepResponses, noteRestore, refuseShorter } from './moves.js'
 import { claim, lockCollection, release } from './locks.js'
+import { NEEDS_COPY } from '../core/places.js'
 import { clearDeletion, finishDeletions, noteDeletion } from './deletions.js'
 import { inTransaction, isConflict, sayConflict } from './mongo.js'
 import { formPage, keepWhilePaying, paymentFields, readyFor, sayNotReady, stopInTrash } from './payments.js'
@@ -43,7 +44,7 @@ export function createCollections(context: FormsContext): CollectionConfig[] {
   const actions = (options.followUps?.actions ?? []).map(({ name, label, description, inputs, hidden }) => ({ name, label, description, inputs, ...(hidden && { hidden }) }))
   const media = options.media === undefined ? undefined : [options.media].flat()
 
-  const custom = { payloadForms: { formURL: options.formURL, media, slugs, users: context.users, actions, encrypted: Boolean(encrypt), uploads: Boolean(options.uploads), payments: Boolean(options.payments), restricted: Boolean(options.access?.readRestricted), drafts: Boolean(options.drafts), extensions: extensions.map(({ name, version = 1, admin }) => ({ name, version, ...(admin && { admin: true }) })) } satisfies BuilderSettings }
+  const custom = { payloadForms: { formURL: options.formURL, media, slugs, users: context.users, actions, encrypted: Boolean(encrypt), uploads: Boolean(options.uploads), payments: Boolean(options.payments), restricted: Boolean(options.access?.readRestricted), drafts: Boolean(options.drafts), ...(options.choiceSources?.length && { sources: options.choiceSources.map(({ name, label = name }) => ({ name, label })) }), extensions: extensions.map(({ name, version = 1, admin }) => ({ name, version, ...(admin && { admin: true }) })) } satisfies BuilderSettings }
 
   const encryption = encrypt ? encryptionHooks(encrypt) : undefined
   const upgrades = (upgrade: typeof upgradeDefinition) => (extensions.length ? { hooks: upgradeHooks(extensions, upgrade) } : {})
@@ -444,7 +445,7 @@ async function bookTogether(context: FormsContext, req: PayloadRequest, form: { 
   const problem = await joinRegister(context, req.payload, form.id, home, req)
   if (problem === 'busy') throw changedMeanwhile()
   // Two registers would each give out the last place.
-  if (problem) throw refuse(problem === 'taken' ? 'People already have a place in this form, or wait for one, so its choices can’t come from a collection anymore. Duplicate the form, then change the copy.' : 'The places of this form are counted for someone else, so it can’t move. Duplicate the form instead.')
+  if (problem) throw refuse(problem === 'taken' ? NEEDS_COPY.taken : NEEDS_COPY.elsewhere)
 }
 
 /** An empty note about versions says as much as none. */

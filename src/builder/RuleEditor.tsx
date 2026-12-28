@@ -9,7 +9,10 @@ function ValueInput({ condition, source, onChange }: { condition: Condition; sou
   const t = useT()
   const { types, words } = useEditor()
   const kind = types.get(source.type)?.kind
-  const choices = (source.settings?.choices ?? []) as Choice[]
+  const offered = (source.settings?.choices ?? []) as Choice[]
+  // A course can be over while the rule is still here.
+  const gone = source.settings?.choicesFrom === undefined ? [] : [condition.value].flat().filter((id) => typeof id === 'string' && !offered.some((choice) => choice.id === id)) as string[]
+  const choices: Choice[] = [...offered, ...gone.map((id) => ({ id, label: source.settings?.choices ? t('No longer offered') : '…' }))]
   const name = (choice: Choice) => plain(choice.label, words.locale, words.fallback) || t('Untitled choice')
   if (takesList(condition.operator)) {
     const picked = condition.value as string[]
@@ -101,7 +104,7 @@ export function RuleEditor({ id, rule, what }: { id: string; rule: Rule | undefi
     <div>
       <h3>{t('When to show it')}</h3>
       <RuleFields
-        rule={rule} sources={ops.earlierQuestions(definition, id, types)} label={t('When to show it')} sentence={(rule) => (what === 'page' ? t('This page shows when {rule}.', { rule }) : t('This question shows when {rule}.', { rule }))} none={t('There’s nothing before this to base a rule on.')}
+        rule={rule} sources={ops.earlierQuestions(words.definition, id, types)} label={t('When to show it')} sentence={(rule) => (what === 'page' ? t('This page shows when {rule}.', { rule }) : t('This question shows when {rule}.', { rule }))} none={t('There’s nothing before this to base a rule on.')}
         onChange={(showWhen) => edit((form) => (what === 'page' ? ops.updatePage(form, id, { showWhen }) : ops.updateQuestion(form, id, { showWhen })), `rule:${id}`)}
       />
       {users.length > 0 && (
