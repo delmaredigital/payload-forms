@@ -74,8 +74,8 @@ describe.each(['fake', 'fake-replica'] as const)('on MongoDB (%s)', (mongo) => {
     await site.submit(id, { answers })
     const register = (await all(site, 'form-places'))[0]
     const [entry] = Object.values(register.ledger.taken)
-    const picks = Array.from({ length: 3 }, (_, at) => [`question-${at}:choice-of-many`, 1])
-    const taken = Object.fromEntries(Array.from({ length: 120_000 }, () => [randomUUID(), { ...(entry as object), amount: 0, picks }]))
+    const pools = Array.from({ length: 3 }, (_, at) => `question-${at}:choice-of-many`)
+    const taken = Object.fromEntries(Array.from({ length: 120_000 }, () => [randomUUID(), { ...(entry as object), amount: 0, pools }]))
     const update = (ledger: unknown) => site.payload.db.updateOne({ collection: 'form-places' as never, id: register.id, data: { ledger } } as never)
     await expect(update({ ...register.ledger, taken })).rejects.toThrow(/BSONObj size|out of range/)
     await update({ ...register.ledger, taken: Object.fromEntries(Object.entries(taken).slice(0, 40_000)) })

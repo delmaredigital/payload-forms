@@ -1,9 +1,11 @@
 import type { CollectionSlug, Payload, PayloadRequest, Where } from 'payload'
-import type { PlacesNow } from './places.js'
-import { checksOf, misfits, missingTypes, outdated, type FormDefinition } from '../core/index.js'
+import { elsewhere, homeOf, type PlacesNow } from './places.js'
+import { fillIn, sharedHome } from './sources.js'
+import { checksOf, misfits, missingTypes, outdated, sourcedQuestions, type FormDefinition } from '../core/index.js'
 import { isCounted } from './counts.js'
 import { maxFileBytes } from './files.js'
 import { formMatches } from './access.js'
+import { safeMessage } from './log.js'
 import { isMongo } from './mongo.js'
 import type { FormInfo, FormsContext, LiveForm } from './options.js'
 import { readToken, readyFor, sayNotReady } from './payments.js'
@@ -47,8 +49,11 @@ export async function findLive(context: FormsContext, payload: Payload, rawId: u
   })) as unknown as { id: number | string; title: string; _status?: string; acceptingResponses?: boolean; closesAt?: string } | null
   if (!form || (form._status !== 'published' && !unpublished)) return
   if (where && !(await formMatches(context, req ?? { payload }, form.id, where))) return
-  const latest = await latestVersion(context, payload, form.id, req)
-  if (!latest) return
+  const stored = await latestVersion(context, payload, form.id, req)
+  if (!stored) return
+  // What is on offer can't be told right now. That isn't the same as nothing.
+  const filled = await withChoices(context, payload, { id: form.id, title: form.title, doc: form }, stored).catch((error: unknown) => { payload.logger.error({ msg: `[payload-forms] form ${form.id} is closed, because its choices can’t be looked up: ${safeMessage(error)}` }) })
+  const latest = filled ?? stored
   // Nobody can answer such a question or check its answer. Better closed than broken.
   const missing = missingTypes(latest.definition, context.types)
   const old = outdated(context.options.extensions ?? [], latest.definition, latest.extensions)
@@ -62,9 +67,18 @@ export async function findLive(context: FormsContext, payload: Payload, rawId: u
   // Better closed than full of people who think they have signed up.
   const broke = typeof account === 'string' && account
   if (broke) payload.logger.error({ msg: `[payload-forms] form ${form.id} is closed, because it asks for a payment: ${sayNotReady(broke)}` })
-  const shut = form._status !== 'published' || missing.length > 0 || old.length > 0 || wrong.length > 0 || Boolean(context.options.disabled) || form.acceptingResponses === false
+  const shut = !filled || form._status !== 'published' || missing.length > 0 || old.length > 0 || wrong.length > 0 || Boolean(context.options.disabled) || form.acceptingResponses === false
     || Boolean(form.closesAt && Date.parse(form.closesAt) <= Date.now())
   return { form: info, latest, closed: shut || Boolean(broke), ...(broke && !shut && { paused: true }), ...(typeof account === 'object' && { payment: { test: account.connection.test } }) }
+}
+
+/** The same version with the choices that come from a collection, as they are now. */
+export async function withChoices(context: FormsContext, payload: Payload, form: FormInfo, version: VersionDoc): Promise<VersionDoc> {
+  if (!sourcedQuestions(version.definition).length) return version
+  const home = sharedHome(context, version.definition, form.doc)!
+  // Someone gave the form to another tenant without publishing it, or the site changed how it keeps them apart.
+  if (await homeOf(context, payload, form.id) !== home) throw new Error('its places are in another register')
+  return { ...version, definition: await fillIn(context, payload, form, version.definition, (documents) => elsewhere(context, payload, home, documents)) }
 }
 
 /**

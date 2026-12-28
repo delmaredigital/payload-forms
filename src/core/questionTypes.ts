@@ -90,9 +90,11 @@ function checkChoices(value: unknown): string | undefined {
 }
 const choiceLabel = (settings: { choices?: Choice[] }, id: string, locale?: string) =>
   resolveText(choicesOf(settings).find((choice) => choice.id === id)?.label as LocalizedText | undefined, locale) || id
+/** The choices come from a collection of the site: see `choiceSources`. The server fills them in, and nothing else is kept with the form. */
+const choicesFrom = (value: unknown) => (typeof value === 'string' && isId(value) ? undefined : 'must be the name of a source')
 const singleChoice = (name: string): QuestionType<string> => ({
   name, kind: 'choice',
-  settings: { choices: checkChoices },
+  settings: { choices: checkChoices, choicesFrom },
   parse: (value, settings) =>
     typeof value === 'string' && choicesOf(settings).some(({ id }) => id === value) ? { value } : fail('notAChoice'),
   format: (value, settings, locale) => choiceLabel(settings, value, locale),
@@ -156,9 +158,9 @@ export const builtInTypes: readonly QuestionType[] = [
   singleChoice('radio'),
   {
     name: 'checkboxes', kind: 'choices',
-    settings: { choices: checkChoices, min: wholeNumber(1, LIMITS.choices), max: wholeNumber(1, LIMITS.choices) },
+    settings: { choices: checkChoices, choicesFrom, min: wholeNumber(1, LIMITS.choices), max: wholeNumber(1, LIMITS.choices) },
     checkSettings: (settings) => ordered('min', 'max')(settings)
-      ?? (settings.min > choicesOf(settings).length ? 'min is above the number of choices' : undefined),
+      ?? (settings.choicesFrom === undefined && settings.min > choicesOf(settings).length ? 'min is above the number of choices' : undefined),
     parse: (value, settings) => {
       const known = new Set(choicesOf(settings).map(({ id }) => id))
       if (!Array.isArray(value) || value.some((id) => !known.has(id)) || new Set(value).size !== value.length) return fail('notAChoice')

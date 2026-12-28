@@ -5,6 +5,7 @@ import type { ServerExtension } from './extensions.js'
 import type { DraftOptions } from './drafts.js'
 import type { Labels } from './labels.js'
 import type { PaymentProvider } from './paymentProvider.js'
+import type { ChoiceSource } from './sources.js'
 import type { RateLimitStore } from './rateLimit.js'
 
 export interface FormInfo {
@@ -54,6 +55,11 @@ export interface FormsPluginOptions {
   questionTypes?: readonly QuestionType[]
   /** What an answer has to be like to be used for one of your actions. An input asks for one with `answerCheck`. Give the visitor's form the same ones. */
   answerChecks?: Readonly<Record<string, AnswerCheck>>
+  /**
+   * Collections that questions can take their choices from, such as courses. The form keeps only which one: what is on
+   * offer, and how many places there are, is looked up each time. A document's places are shared by all forms that offer it.
+   */
+  choiceSources?: readonly ChoiceSource[]
   slugs?: Partial<Slugs>
   access?: {
     /**

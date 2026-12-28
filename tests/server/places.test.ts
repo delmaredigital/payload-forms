@@ -390,7 +390,7 @@ describe('when things go wrong halfway', () => {
     const { revision, ledger: stored } = await site.payload.findByID({ collection: 'form-places', id: String(id), overrideAccess: true } as never) as any
     const at = Date.now() - 20 * 60_000
     // Given a place in the register, but its response still waits.
-    await site.payload.db.updateOne({ collection: 'form-places', id: String(id), data: { revision: revision + 1, ledger: { ...stored, waiting: {}, taken: { ...stored.taken, [second.id]: { amount: 1, picks: [], at, turn: 'x', waited: stored.waiting[second.id] } } } } } as never)
+    await site.payload.db.updateOne({ collection: 'form-places', id: String(id), data: { revision: revision + 1, ledger: { ...stored, waiting: {}, taken: { ...stored.taken, [second.id]: { form: String(id), amount: 1, pools: ['form'], at, turn: 'x', waited: stored.waiting[second.id] } } } } } as never)
     // There are few enough forms here that one round sees them all.
     await runFormTasks(site.payload)
     const now = await ledger(id)
@@ -433,7 +433,7 @@ describe('when things go wrong halfway', () => {
     const data = { id: newId(), form: id, version, status: 'new', key: key(), answers: answers(), state: 'open', todo: { files: [], followUps: [] }, createdAt: now, updatedAt: now }
     await site.payload.db.create({ collection: 'form-responses', data } as never)
     const { revision, ledger: stored } = await site.payload.findByID({ collection: 'form-places', id: String(id), overrideAccess: true } as never) as any
-    await site.payload.db.updateOne({ collection: 'form-places', id: String(id), data: { revision: revision + 1, ledger: { ...stored, taken: { [data.id]: { amount: 1, picks: [], at: Date.now() } } } } } as never)
+    await site.payload.db.updateOne({ collection: 'form-places', id: String(id), data: { revision: revision + 1, ledger: { ...stored, taken: { [data.id]: { form: String(id), amount: 1, pools: ['form'], at: Date.now() } } } } } as never)
     expect((await send(id)).body.error).toBe('full')
     later(11)
     if (transactions) await runFormTasks(site.payload)

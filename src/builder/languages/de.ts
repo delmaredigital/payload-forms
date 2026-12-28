@@ -870,6 +870,12 @@ export const de: Dictionary = {
     'The calculation uses a question it can’t calculate with.': 'Die Berechnung verwendet eine Frage, mit der sie nicht rechnen kann.',
     'The calculation has a value for a choice that is gone.': 'Die Berechnung hat einen Wert für eine Option, die es nicht mehr gibt.',
     'The calculation uses an answer that only some people may see, so the same has to go for the result.': 'Die Berechnung verwendet eine Antwort, die nur bestimmte Personen sehen dürfen. Das muss dann auch für das Ergebnis gelten.',
+    // Choices from a collection
+    'People already have a place in this form, or wait for one, so its choices can’t come from a collection anymore. Duplicate the form, then change the copy.': 'In diesem Formular hat schon jemand einen Platz oder wartet auf einen. Deshalb können seine Optionen nicht mehr aus einer Sammlung kommen. Duplizieren Sie das Formular und ändern Sie dann die Kopie.',
+    'The places of this form are counted for someone else, so it can’t move. Duplicate the form instead.': 'Die Plätze dieses Formulars werden für jemand anderen gezählt, deshalb kann es nicht umziehen. Duplizieren Sie stattdessen das Formular.',
+    'This site no longer has the source “{name}” for choices.': 'Diese Website hat die Quelle „{name}“ für Optionen nicht mehr.',
+    'Choose whose form this is first. Its choices depend on that.': 'Wählen Sie zuerst, wem dieses Formular gehört. Davon hängen seine Optionen ab.',
+    'These questions take their choices from collections that this site keeps apart. Use a form for each of them.': 'Die Optionen dieser Fragen kommen aus Sammlungen, die diese Website getrennt hält. Verwenden Sie für jede ein eigenes Formular.',
     // Design
     'The design is not valid.': 'Das Design ist ungültig.',
     'There is no such layout.': 'Diese Anordnung gibt es nicht.',

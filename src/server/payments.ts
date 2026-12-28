@@ -1,6 +1,6 @@
 import { createHmac, hkdfSync, timingSafeEqual } from 'node:crypto'
 import { APIError, type CollectionAfterChangeHook, type CollectionBeforeDeleteHook, type Field, type Payload, type PayloadRequest, type Where } from 'payload'
-import { formatMoney, givenIn, isOwed, isPaid, isRecord, PAYMENT_STATES, placeLimits, resolveText, type Answers, type Due, type FormDefinition, type PaymentState } from '../core/index.js'
+import { formatMoney, givenIn, isOwed, isPaid, isRecord, PAYMENT_STATES, placeLimits, resolveText, sourcedQuestions, type Answers, type Due, type FormDefinition, type PaymentState } from '../core/index.js'
 import { fromUnits, HOLD, toUnits } from '../core/payment.js'
 import { own, stableStringify } from '../core/util.js'
 import type { ResponsePayment } from './actions.js'
@@ -235,8 +235,10 @@ export async function returnPage(context: FormsContext, req: PayloadRequest, pag
 
 /* Storing */
 
+/** Documents can get a limit at any time. */
+const canBeFull = (definition: FormDefinition) => placeLimits(definition).size > 0 || sourcedQuestions(definition).length > 0
 /** How long a payment page stays open, in minutes. Without limited places, nobody waits for it. */
-const minutesOf = (definition: FormDefinition) => definition.payment?.holdMinutes ?? (placeLimits(definition).size ? HOLD.min : HOLD.max)
+const minutesOf = (definition: FormDefinition) => definition.payment?.holdMinutes ?? (canBeFull(definition) ? HOLD.min : HOLD.max)
 /** Stripe counts from when it gets the request, and allows neither less nor more. */
 const untilOf = (definition: FormDefinition) => Date.now() + Math.min(minutesOf(definition) * MINUTE + MINUTE, DAY - 5 * MINUTE)
 const inTime = (at: number) => new Date(at).toISOString()
@@ -268,7 +270,7 @@ const nobody = (payload: Payload) => ({ payload, context: {}, headers: new Heade
 /** Only as long as the payment is still as it was read. */
 const book = (context: FormsContext, payload: Payload, { id, paymentRevision }: PaymentDoc, wanted: 'confirmed' | 'canceled', hold: { from: Hold; to: Hold | null }) =>
   inTurn(payload, () => changeBooking(context, payload, id, wanted, { req: nobody(payload), hold: { ...hold, revision: paymentRevision ?? 0 } }))
-const isLimited = async (context: FormsContext, payload: Payload, form: Id) => { const latest = await latestVersion(context, payload, form); return Boolean(latest && placeLimits(latest.definition).size) }
+const isLimited = async (context: FormsContext, payload: Payload, form: Id) => { const latest = await latestVersion(context, payload, form); return Boolean(latest && canBeFull(latest.definition)) }
 
 async function connectionOf({ options }: FormsContext, payload: Payload, { paymentAccount }: PaymentDoc): Promise<PaymentAccount | undefined> {
   const found = await options.payments?.open(paymentAccount ?? '', payload)
@@ -749,7 +751,7 @@ export async function keepOrphan(context: FormsContext, payload: Payload, connec
         id: page.response, form: form.id, version: latest.id, answers: {}, key: `payment-${page.session}`, digest: '', status: 'new', restricted: [],
         ...data, paymentProblem: { ...data.paymentProblem, kind: 'deleted' }, paymentTest: connection.test, paymentAccount: account, paymentRevision: 0,
         // Whoever has the place now keeps it.
-        ...(placeLimits(latest.definition).size > 0 && { booking: 'canceled' }),
+        ...(canBeFull(latest.definition) && { booking: 'canceled' }),
       } as never,
     })
   } catch (error) {

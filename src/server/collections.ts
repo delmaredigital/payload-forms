@@ -16,7 +16,8 @@ import { claim, lockCollection, release } from './locks.js'
 import { clearDeletion, finishDeletions, noteDeletion } from './deletions.js'
 import { inTransaction, isConflict, sayConflict } from './mongo.js'
 import { formPage, keepWhilePaying, paymentFields, readyFor, sayNotReady, stopInTrash } from './payments.js'
-import { deleteRegister, givePlacesBack, placesCollection } from './places.js'
+import { deleteRegister, givePlacesBack, joinRegister, placesCollection } from './places.js'
+import { sharedHome } from './sources.js'
 import { safeMessage } from './log.js'
 import { ACCEPTED, lookAgain } from './responses.js'
 import { onlyChanges, serverOnly } from './updates.js'
@@ -281,6 +282,8 @@ export function createCollections(context: FormsContext): CollectionConfig[] {
         name: 'booking', label: label('Place'), type: 'select', index: true, ...sent, admin: { readOnly: true, position: 'sidebar', condition: (data) => Boolean(data?.booking) },
         options: [{ value: 'confirmed', label: label('Has a place') }, { value: 'waiting', label: label('On the waiting list') }, { value: 'canceled', label: label('Canceled') }],
       }),
+      // The places that its choices from a collection take. As private as the answers. See `places.ts`.
+      serverOnly({ name: 'takes', type: 'json', hidden: true, ...sent, ...(options.responses?.encrypt && { hooks: encryptionHooks(options.responses.encrypt) }) }),
       // The follow-ups for someone who waits, for when they get a place.
       serverOnly({ name: 'later', type: 'json', hidden: true, ...sent }),
       ...(options.payments ? paymentFields(context, sent).map(serverOnly) : []),
@@ -406,6 +409,7 @@ async function saveVersion(context: FormsContext, req: PayloadRequest, id: numbe
   // It was checked before saving. An extension that says something else now may not get that past the check.
   if (problems.length) throw new APIError(problems.join(' '), 400, undefined, true)
   const settings = settingsOf({ ...form, automatic: automatic.length ? automatic : null })
+  await bookTogether(context, req, form, form.definition as unknown as FormDefinition)
   const latest = await latestVersion(context, req.payload, form.id, req)
   if (checked) await refuseShorter(context, req, form.id, form.keepDays, latest?.keepDays)
   const same = (one: unknown, other: unknown) => stableStringify(one) === stableStringify(other)
@@ -423,6 +427,18 @@ async function saveVersion(context: FormsContext, req: PayloadRequest, id: numbe
     // Nobody may write versions directly. The user was allowed to publish the form.
     overrideAccess: true,
   })
+}
+
+/** A form with choices from a collection shares a register with all others that have them. */
+async function bookTogether(context: FormsContext, req: PayloadRequest, form: { id: number | string }, definition: FormDefinition) {
+  const refuse = (message: string) => new APIError(message, 400, undefined, true)
+  let home: string | undefined
+  try { home = sharedHome(context, definition, form as unknown as Record<string, unknown>) } catch (error) { throw refuse(safeMessage(error)) }
+  if (home === undefined) return
+  const problem = await joinRegister(context, req.payload, form.id, home, req)
+  if (problem === 'busy') throw changedMeanwhile()
+  // Two registers would each give out the last place.
+  if (problem) throw refuse(problem === 'taken' ? 'People already have a place in this form, or wait for one, so its choices can’t come from a collection anymore. Duplicate the form, then change the copy.' : 'The places of this form are counted for someone else, so it can’t move. Duplicate the form instead.')
 }
 
 /** An empty note about versions says as much as none. */

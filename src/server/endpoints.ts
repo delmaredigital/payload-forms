@@ -1,7 +1,7 @@
 import { commitTransaction, headersWithCors, initTransaction, killTransaction, type Endpoint, type Payload, type PayloadRequest, type Where } from 'payload'
-import { checkAnswers, checkFile, checksOf, evaluateForm, extensionData, fileType, FORM_POOL, getSteps, misfits, missingTypes, outdated, placeLimits, readAnswers, readStages, openBehindPrice, paymentDue, PAYMENT_STATES, priceBasis, ruleHolds, sayStage, validateDefinition, validateFollowUps, type AnswerError, type Evaluation, type FileSettings, type FormDefinition } from '../core/index.js'
+import { checkAnswers, checkFile, checksOf, evaluateForm, extensionData, fileType, FORM_POOL, getSteps, misfits, missingTypes, outdated, placeLimits, poolOf, readAnswers, readStages, openBehindPrice, paymentDue, PAYMENT_STATES, priceBasis, ruleHolds, sayStage, validateDefinition, validateFollowUps, sourcedQuestions, type AnswerError, type Evaluation, type FileSettings, type FormDefinition } from '../core/index.js'
 import { isRecord, own } from '../core/util.js'
-import { findFor, findLive, followUpsOf, forVisitors, latestVersion, toId, toIdOf, type FormLookup, type VersionDoc } from './live.js'
+import { findFor, findLive, followUpsOf, forVisitors, latestVersion, toId, toIdOf, type FormLookup, type VersionDoc, withChoices } from './live.js'
 import type { FormsContext, SaveArgs, VerifyArgs } from './options.js'
 import { art } from './art.js'
 import { createDraftEndpoint } from './drafts.js'
@@ -18,7 +18,8 @@ import { finishDeletions } from './deletions.js'
 import { alone, startSteps } from './mongo.js'
 import { belongsTo, checkPayment, clearRefused, keepOrphan, noteRefused, pay, PAYMENT_LABELS, paymentStatus, payingLink, readToken, readyFor, RETURN, returnPage, sayNotReady, settleOverdue, settlePayment, startPayment, stopPaying, tokenOf, warningsFor, type PaymentStatus, type Startable } from './payments.js'
 import { ask } from './payloads.js'
-import { openRegister, placesNow, type Booking, type Full } from './places.js'
+import { offersIn } from './sources.js'
+import { openRegister, placesNow, type Booking, type Full, type Takes } from './places.js'
 import { cancel, complete, digestOf, findStarted, lookAgain, settleStarted, type Completed, type StartedResponse, type Todo } from './responses.js'
 import { createMemoryStore } from './rateLimit.js'
 import { inTurn } from './turns.js'
@@ -163,7 +164,8 @@ export function createEndpoints(context: FormsContext): Endpoint[] {
       if (before) return before
       if (live.closed) return refuse(req, 'closed')
 
-      const version = await usableVersion(req, form.id, latest, body.version as number)
+      const usable = await usableVersion(req, form.id, latest, body.version as number)
+      const version = usable && usable !== latest ? await withChoices(context, payload, form, usable).catch(() => undefined) : usable
       if (!version) return refuse(req, 'formChanged')
       // The browser says which version it shows. Nobody may pay an older price that way, or none.
       if (version !== latest && priceBasis(version.definition, types) !== priceBasis(latest.definition, types)) return refuse(req, 'formChanged')
@@ -195,13 +197,18 @@ export function createEndpoints(context: FormsContext): Endpoint[] {
       const locale = toLocale(body.locale)
       const fileQuestions = new Set(version.definition.pages.flatMap(({ questions }) => questions).filter(({ type }) => type === 'file').map(({ id }) => id))
       // The spam check can take a while. Someone may have limited the places since.
-      const limited = placeLimits((await latestVersion(context, payload, form.id) ?? latest).definition).size > 0
+      const newest = (await latestVersion(context, payload, form.id) ?? latest).definition
+      // What was picked from a collection counts from the start: it may get a limit later. How full a restricted answer is would tell everyone about it.
+      const picks = offersIn(version.definition)?.picks
+      const takes: Takes = Object.fromEntries(Object.entries(answers).flatMap(([question, answer]) => (restricted.includes(question) ? [] : [answer].flat().flatMap((choice) => { const pick = typeof choice === 'string' ? poolOf(question, choice) : ''; const pools = picks?.get(pick); return pools ? [[pick, pools]] : [] }))))
+      const limited = placeLimits(newest).size > 0 || sourcedQuestions(newest).length > 0 || Object.keys(takes).length > 0
       const todo: Todo = { files, ...(hidden && { restricted: hidden }), followUps: planFollowUps(version, seen) }
       const created: StartedResponse = { id: newId(), form: form.id, todo, state: files.length || todo.followUps.length || limited || payment ? 'open' : null, ...(payment && { payment: payment.payment, paymentRevision: payment.paymentRevision }) }
       // The response and what has to happen next are stored together, where the database has transactions.
       const starts = new Starts(payload)
       const store = async (): Promise<Response | { done: Exclude<Completed, { refused: unknown }>; day: string }> => {
-        if (limited) await openRegister(context, payload, form.id)
+        // One of them moved to another tenant since. Its places are still counted for the one before.
+        if (limited && !(await openRegister(context, payload, form.id, takes))) return refuse(req, 'formChanged')
         let own = false
         try {
           own = savesTogether(options) ? await initTransaction(req) : await startSteps(req)
@@ -210,7 +217,7 @@ export function createEndpoints(context: FormsContext): Endpoint[] {
           const stored = await payload.create({
             collection: slugs.responses, depth: 0,
             data: {
-              id: created.id, form: form.id, version: version.id, answers, key, digest, locale, status: 'new', restricted, ...(created.state && { state: created.state, todo }), ...payment,
+              id: created.id, form: form.id, version: version.id, answers, key, digest, locale, status: 'new', restricted, ...(Object.keys(takes).length > 0 && { takes }), ...(created.state && { state: created.state, todo }), ...payment,
               ...(texts.length > 0 && { summary: texts.slice(0, 2).join(', ').replace(/\s+/g, ' ').slice(0, 120), search: texts.join('\n').slice(0, 20_000) }),
             } as never,
             // Nobody may create responses directly. This is the checked way in.

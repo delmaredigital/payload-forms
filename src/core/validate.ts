@@ -4,7 +4,7 @@ import { OPERATORS } from './evaluate.js'
 import { extensionOf, isExtensionName } from './extensions.js'
 import { checkText, defaultQuestionTypes, isPlaces, LIMITS } from './questionTypes.js'
 import { paymentProblems } from './payment.js'
-import { placeLimits } from './places.js'
+import { placeLimits, sourcedQuestions } from './places.js'
 import { canLink, isLinkName } from './prefill.js'
 import type { Choice, FormDefinition, Question, QuestionType, QuestionTypes, Rule } from './types.js'
 import { isId, isRecord, RESERVED_IDS } from './util.js'
@@ -190,14 +190,14 @@ export function validateDefinition(input: unknown, types: QuestionTypes = defaul
     else if (source.settings.integer !== true || typeof source.settings.min !== 'number' || source.settings.min < 1) report(['places', 'countBy'], 'The question that says how many places someone needs must ask for a whole number of 1 or more.', places.countBy)
   }
   // Settings that do nothing would let someone believe the form can be full.
-  if (!issues.length && !placeLimits(input as unknown as FormDefinition).size) report(['places'], 'Say how many places there are, for the form or for a choice.', 'places')
+  if (!issues.length && !placeLimits(input as unknown as FormDefinition).size && !sourcedQuestions(input as unknown as FormDefinition).length) report(['places'], 'Say how many places there are, for the form or for a choice.', 'places')
   return issues
 }
 
 /** What is wrong with single settings of a question, by their names. */
 export const settingProblems = (type: QuestionType, settings: Record<string, unknown>): [string, string][] =>
   Object.entries(type.settings ?? {}).flatMap(([key, check]): [string, string][] => {
-    const problem = settings[key] === undefined && key !== 'choices' ? undefined : check(settings[key])
+    const problem = settings[key] === undefined && (key !== 'choices' || settings.choicesFrom !== undefined) ? undefined : check(settings[key])
     return problem ? [[key, problem]] : []
   })
 
@@ -226,6 +226,8 @@ export const misfits = (definition: Pick<FormDefinition, 'pages'>, types: Questi
 export function valueFits(type: QuestionType, settings: Record<string, unknown>, operator: string, value: unknown): boolean {
   if (NO_VALUE.has(operator)) return value === undefined
   if (type.kind === 'choice' || type.kind === 'choices') {
+    // Which ones there are changes all the time. A rule only compares ids, also with one that is gone.
+    if (settings.choicesFrom !== undefined) return LIST_VALUE.has(operator) ? Array.isArray(value) && value.length > 0 && value.every(isId) : isId(value)
     const choices = new Set((Array.isArray(settings.choices) ? settings.choices : []).map((choice: Choice) => choice?.id))
     const wanted = LIST_VALUE.has(operator) ? value : [value]
     return Array.isArray(wanted) && wanted.length > 0 && wanted.every((id) => choices.has(id))

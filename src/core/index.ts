@@ -10,7 +10,7 @@ export {
   type Confirmation, type FormDesign, type FormImage, type FormScreen, type Layout, type PageLook,
 } from './design.js'
 export { checkFile, FILE_KINDS, fileEnding, fileEndings, fileType, isUploading, MAX_FILES, type FileAnswer, type FileKind, type FileSettings } from './files.js'
-export { countPlaces, FORM_POOL, placeLimits, placesFor, placesLeft, poolOf, tooFullFor, type Places, type PlacesTaken } from './places.js'
+export { countPlaces, FORM_POOL, placeLimits, placesFor, placesLeft, poolOf, sourcedQuestions, tooFullFor, type Places, type PlacesTaken } from './places.js'
 export { formatMoney, HOLD, isOwed, isPaid, PAYMENT_CURRENCIES, PAYMENT_STATES, paymentDue, paymentLimits, priceBasis, pricedBy, hiddenBehindPrice, openBehindPrice, type Due, type Payment, type PaymentState } from './payment.js'
 export { CALCULATION, calculate, canCalculate, computedIn, MAX_PARTS, sourcesOf, type CalculationPart, type CalculationSettings } from './calculation.js'
 export { answersFrom, canLink, givenIn, isLinkName, linkedQuestions, linkWith, withoutHidden, type Given } from './prefill.js'

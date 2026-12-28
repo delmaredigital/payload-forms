@@ -1,0 +1,406 @@
+import type { CollectionConfig } from 'payload'
+import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
+import { getLiveForm, runFormTasks, type ChoiceSource, type FollowUp, type FormDefinition, type FormsPluginOptions } from '../../src/index.js'
+import { newId } from '../../src/server/ids.js'
+import { createSite, databaseName, key, type Site } from './fixture.js'
+
+/* Places that belong to a document of the site, such as a course, whichever form offers it. */
+
+const courses: CollectionConfig = {
+  slug: 'courses', admin: { useAsTitle: 'title' }, access: { read: () => true }, versions: { drafts: true }, trash: true,
+  fields: [
+    { name: 'title', type: 'text' }, { name: 'open', type: 'checkbox', defaultValue: true }, { name: 'tenant', type: 'text' },
+    // Visitors may not read this one.
+    { name: 'places', type: 'number', access: { read: () => false } },
+    { name: 'evenings', type: 'array', fields: [{ name: 'name', type: 'text' }, { name: 'places', type: 'number' }] },
+  ],
+}
+const none = (value: number | null | undefined) => value ?? null
+const source: ChoiceSource = {
+  name: 'courses', collection: 'courses', where: () => ({ open: { equals: true } }), sort: 'title',
+  places: (course) => none(course.places),
+  choices: (course) => (course.evenings?.length ? course.evenings.map((evening: any) => ({ id: evening.id, label: `${course.title}, ${evening.name}`, places: none(evening.places) })) : { label: course.title }),
+}
+const signUp = (more: object = {}, questions: FormDefinition['pages'][number]['questions'] = []): FormDefinition => ({ ...more, pages: [{ id: 'p', questions: [
+  { id: 'email', type: 'email', label: 'Email', required: true },
+  { id: 'people', type: 'number', label: 'How many are you?', settings: { min: 1, integer: true } },
+  { id: 'course', type: 'checkboxes', label: 'Course', settings: { choicesFrom: 'courses' } }, ...questions,
+] }] })
+const waitingList = { places: { waitingList: true } }
+
+const build = (options: FormsPluginOptions = {}, more: Parameters<typeof createSite>[1] = {}) => createSite({ submissions: { rateLimit: false }, choiceSources: [source], ...options }, { collections: [courses], ...more })
+let site: Site
+beforeAll(async () => { site = await build() })
+afterEach(() => { vi.useRealTimers(); vi.restoreAllMocks() })
+
+const full = { overrideAccess: true, showHiddenFields: true } as const
+const course = async (data: object = {}, on = site) => await on.payload.create({ collection: 'courses', data: { title: 'Pottery', _status: 'published', ...data }, ...full } as never) as any
+const change = (id: unknown, data: object, on = site) => on.payload.update({ collection: 'courses', id, data, ...full } as never)
+const form = async (definition = signUp(), more: object = {}, on = site) => (await on.createForm({ definition, ...more })).id
+const publish = (id: unknown, definition: FormDefinition, more: object = {}, on = site) => on.payload.update({ collection: 'forms', id, data: { definition, _status: 'published', ...more }, ...full } as never)
+const offered = async (id: unknown, on = site) => { const live = await getLiveForm(on.payload, id as never); const { settings } = live!.definition.pages[0]!.questions.find((one) => one.id === 'course')!; return { choices: settings!.choices as { id: string; label: unknown }[], places: live!.places } }
+/** The ids of what a form offers, in its order. */
+const ids = async (id: unknown, on = site) => (await offered(id, on)).choices.map((choice) => choice.id)
+let count = 0
+const send = async (id: unknown, picks: string[] = [], more: object = {}, on = site) => (await on.submit(id, { version: (await getLiveForm(on.payload, id as never))?.version ?? 1, answers: { email: `someone${++count}@example.com`, ...(picks.length && { course: picks }), ...more } })).body
+const responses = async (id: unknown, on = site) => (await on.payload.find({ collection: 'form-responses', where: { form: { equals: id } }, pagination: false, sort: 'createdAt', ...full } as never)).docs as any[]
+const confirmed = async (forms: unknown[], on = site) => (await Promise.all(forms.map((id) => responses(id, on)))).flat().filter(({ booking, state }) => booking === 'confirmed' && !state).length
+const rows = async (on = site) => (await on.payload.find({ collection: 'form-places', pagination: false, ...full } as never)).docs as any[]
+const ledger = async (on = site) => (await rows(on)).find(({ id }) => id === 'shared/main/').ledger
+const decide = async (response: any, booking: string, more: object = {}, on = site) => (await on.request('POST', `/form-responses/${response.id}/place`, { booking, ...more }, { as: on.tokens.editor })).body
+const later = (minutes: number) => vi.useFakeTimers({ toFake: ['Date'], now: Date.now() + minutes * 60_000 })
+/** Does something right before the first write that matches. */
+function before(matches: (args: any) => boolean, act: () => Promise<unknown>, on = site) {
+  const real = on.payload.db.updateOne
+  let done = false
+  vi.spyOn(on.payload.db, 'updateOne').mockImplementation((async (args: any) => {
+    if (!done && matches(args)) { done = true; await act() }
+    return real.call(on.payload.db, args)
+  }) as never)
+}
+
+describe('a course in several forms', () => {
+  it('never gives its last place twice, whichever form and evening people choose', async () => {
+    for (let round = 0; round < 5; round++) {
+      await course({ title: `Round ${round}`, places: 1, evenings: [{ name: 'Monday', places: 5 }, { name: 'Tuesday', places: 5 }] })
+      const forms = [await form(), await form()]
+      const [monday, tuesday] = (await offered(forms[0])).choices.filter(({ label }) => String(label).startsWith(`Round ${round}`)).map(({ id }) => id) as [string, string]
+      const replies = await Promise.all([0, 1, 2, 3, 4, 5].map((at) => send(forms[at % 2], [at % 3 ? monday : tuesday])))
+      expect(replies.filter(({ booking }) => booking === 'confirmed'), JSON.stringify(replies)).toHaveLength(1)
+      expect(replies.filter(({ ok }) => !ok).map(({ answers }) => answers)).toEqual(Array.from({ length: 5 }, () => ({ course: { code: 'choiceFull' } })))
+      expect(await confirmed(forms)).toBe(1)
+    }
+  })
+
+  it('gives both evenings or neither, and one place in the course for the two', async () => {
+    const { evenings } = await course({ places: 3, title: 'Both', evenings: [{ name: 'Monday', places: 3 }, { name: 'Tuesday', places: 1 }] })
+    const [one, two] = [await form(), await form()]
+    const [monday, tuesday] = evenings.map((evening: any) => evening.id)
+    const all = await ids(one)
+    const [first, second] = [all.find((id) => id.endsWith(monday))!, all.find((id) => id.endsWith(tuesday))!]
+    expect(await send(one, [first, second])).toMatchObject({ booking: 'confirmed' })
+    expect(await send(two, [first, second])).toMatchObject({ ok: false, answers: { course: { code: 'choiceFull' } } })
+    // Nothing of that was taken, so two more fit into the course, and not three.
+    const groups = await form(signUp({ places: { max: 50, countBy: 'people' } }))
+    expect(await send(groups, [first], { people: 3 })).toMatchObject({ ok: false })
+    expect(await send(groups, [first], { people: 2 })).toMatchObject({ booking: 'confirmed' })
+    expect(await send(two, [first])).toMatchObject({ ok: false })
+  })
+
+  it('counts the limits of each form too', async () => {
+    const { id } = await course({ title: 'Own limits', places: 10 })
+    const small = await form(signUp({ places: { max: 1 } }))
+    const other = await form(signUp({ places: { max: 2 } }))
+    const pick = (await ids(small)).find((one) => one.startsWith(String(id)))!
+    expect(await send(small, [pick])).toMatchObject({ booking: 'confirmed' })
+    expect(await send(small)).toMatchObject({ error: 'full' })
+    expect(await send(other)).toMatchObject({ booking: 'confirmed' })
+    // The course has room, and so does this form.
+    const { full } = (await offered(other)).places!
+    expect(full).not.toContain('form')
+    expect(full).not.toContain(`course:${pick}`)
+  })
+
+  it('follows the course at once when it gets more or fewer places, and keeps everyone who has one', async () => {
+    const { id } = await course({ title: 'Changing', places: null })
+    const forms = [await form(), await form()]
+    const pick = (await ids(forms[0])).find((one) => one.startsWith(String(id)))!
+    // Without a limit, they count all the same.
+    await send(forms[0], [pick]); await send(forms[1], [pick])
+    await change(id, { places: 2 })
+    expect((await offered(forms[1])).places!.full).toContain(`course:${pick}`)
+    expect(await send(forms[1], [pick])).toMatchObject({ ok: false })
+    await change(id, { places: 1 })
+    expect(await send(forms[1], [pick])).toMatchObject({ ok: false })
+    await change(id, { places: 3 })
+    expect(await send(forms[1], [pick])).toMatchObject({ booking: 'confirmed' })
+    expect(Object.values((await ledger()).taken).filter((entry: any) => entry.pools.some((pool: string) => pool.includes(`/${pick}`)))).toHaveLength(3)
+  })
+
+  it('has one waiting list, and nobody passes it through another form', async () => {
+    const { id } = await course({ title: 'Queue', places: 1 })
+    const [lists, plain] = [await form(signUp(waitingList)), await form()]
+    const pick = (await ids(lists)).find((one) => one.startsWith(String(id)))!
+    await send(lists, [pick])
+    expect(await send(lists, [pick])).toMatchObject({ booking: 'waiting' })
+    const [first, waits] = await responses(lists)
+    expect(await decide(first, 'canceled')).toMatchObject({ ok: true })
+    expect((await offered(plain)).places!.full).toContain(`course:${pick}`)
+    expect(await send(plain, [pick])).toMatchObject({ ok: false, answers: { course: { code: 'choiceFull' } } })
+    expect(await decide(waits, 'confirmed')).toMatchObject({ booking: 'confirmed' })
+    expect(await decide(first, 'confirmed')).toMatchObject({ ok: false, error: 'full' })
+  })
+
+  it('gives the place back when a response is deleted, in any form', async () => {
+    const { id } = await course({ title: 'Deleted', places: 1 })
+    const [one, two] = [await form(), await form()]
+    const pick = (await ids(one)).find((found) => found.startsWith(String(id)))!
+    await send(one, [pick])
+    expect(await send(two, [pick])).toMatchObject({ ok: false })
+    await site.payload.delete({ collection: 'form-responses', id: (await responses(one))[0].id, overrideAccess: true } as never)
+    expect(await send(two, [pick])).toMatchObject({ booking: 'confirmed' })
+  })
+
+  it('has the same places through two sources, and the stricter limit counts', async () => {
+    const own = await build({ choiceSources: [source, { ...source, name: 'evening', places: () => 1 }] })
+    const { id } = await course({ places: 2 }, own)
+    const [one, two] = [await form(signUp(), {}, own), await form(JSON.parse(JSON.stringify(signUp()).replace('"choicesFrom":"courses"', '"choicesFrom":"evening"')), {}, own)]
+    const pick = (await ids(one, own))[0]!
+    expect(pick.startsWith(String(id))).toBe(true)
+    expect(await send(one, [pick], {}, own)).toMatchObject({ booking: 'confirmed' })
+    expect(await send(two, [pick], {}, own)).toMatchObject({ ok: false })
+    expect(await send(one, [pick], {}, own)).toMatchObject({ ok: false })
+  })
+})
+
+describe('a form that starts to share', () => {
+  const typed = (max?: number): FormDefinition => ({ ...(max && { places: { max } }), pages: [{ id: 'p', questions: [{ id: 'email', type: 'email', label: 'Email', required: true }] }] })
+
+  it('counts everyone who signed up before, once it gets a limit', async () => {
+    const id = await form(typed())
+    for (let index = 0; index < 4; index++) expect(await send(id)).toEqual({ ok: true })
+    await publish(id, signUp())
+    await send(id)
+    await publish(id, signUp({ places: { max: 6 } }))
+    expect(await send(id)).toMatchObject({ booking: 'confirmed' })
+    expect(await send(id)).toMatchObject({ error: 'full' })
+  })
+
+  it('counts a response that was stored before, and is accepted after', async () => {
+    const id = await form(typed())
+    const version = ((await site.payload.find({ collection: 'form-versions', where: { form: { equals: id } }, ...full } as never)).docs[0] as any).id
+    const now = new Date().toISOString()
+    // A server stopped after storing it.
+    await site.payload.db.create({ collection: 'form-responses', data: { id: newId(), form: id, version, status: 'new', key: key(), answers: { email: 'a@example.com' }, state: 'open', todo: { files: [], followUps: [] }, createdAt: now, updatedAt: now } } as never)
+    await publish(id, signUp({ places: { max: 1 } }))
+    expect((await offered(id)).places!.full).not.toContain('form')
+    const response = (await responses(id))[0]
+    // Someone else is faster, so there is none left when it goes on.
+    expect(await send(id)).toMatchObject({ booking: 'confirmed' })
+    later(11)
+    await runFormTasks(site.payload)
+    expect(await confirmed([id])).toBe(1)
+    expect((await responses(id)).map(({ id }) => id)).not.toContain(response.id)
+  })
+
+  it('can’t, once people have a place in its own register or wait there', async () => {
+    const id = await form(typed(1))
+    await send(id)
+    await expect(publish(id, signUp())).rejects.toMatchObject({ message: expect.stringContaining('Duplicate the form') })
+    // It goes on as it was.
+    expect(await send(id)).toMatchObject({ error: 'full' })
+    // One that only ever had a limit can.
+    const fresh = await form(typed(1))
+    await getLiveForm(site.payload, fresh)
+    await publish(fresh, signUp({ places: { max: 1 } }))
+    expect(await send(fresh)).toMatchObject({ booking: 'confirmed' })
+    expect(await send(fresh)).toMatchObject({ error: 'full' })
+  })
+
+  it('sends whoever books at that moment to the shared register', async () => {
+    const id = await form(typed(1))
+    await getLiveForm(site.payload, id)
+    // Between reading its own register and writing to it.
+    if (databaseName === 'postgres') return
+    before(({ collection, data }) => collection === 'form-places' && 'ledger' in data && !data.home, () => publish(id, signUp({ places: { max: 1 } })))
+    expect(await send(id)).toMatchObject({ booking: 'confirmed' })
+    vi.restoreAllMocks()
+    expect((await rows()).find((row) => row.id === String(id)).home).toBe('shared/main/')
+    expect(await send(id)).toMatchObject({ error: 'full' })
+    expect(await confirmed([id])).toBe(1)
+  })
+
+  it('stays there, also without the question', async () => {
+    const { id: made } = await course({ title: 'Leaving', places: 5 })
+    const id = await form(signUp({ places: { max: 2 } }))
+    const pick = (await ids(id)).find((one) => one.startsWith(String(made)))!
+    await send(id, [pick])
+    await publish(id, typed(2))
+    expect(await send(id)).toMatchObject({ booking: 'confirmed' })
+    expect(await send(id)).toMatchObject({ error: 'full' })
+    await publish(id, signUp({ places: { max: 3 } }))
+    expect(await send(id, [pick])).toMatchObject({ booking: 'confirmed' })
+    expect(await send(id, [pick])).toMatchObject({ error: 'full' })
+  })
+})
+
+describe('a course that takes no new people', () => {
+  async function busy(more: object = {}) {
+    const made = await course({ title: 'Closing', places: 1, ...more })
+    const id = await form(signUp(waitingList))
+    const pick = (await ids(id)).find((one) => one.startsWith(String(made.id)))!
+    await send(id, [pick]); await send(id, [pick]); await send(id, [pick])
+    const [first, second, third] = await responses(id)
+    return { made, id, pick, first, second, third }
+  }
+  it.each([
+    ['is closed', ({ made }: any) => change(made.id, { open: false })],
+    ['is not published anymore', ({ made }: any) => change(made.id, { _status: 'draft' })],
+    ['is in the trash', ({ made }: any) => change(made.id, { deletedAt: new Date().toISOString() })],
+    ['is deleted', ({ made }: any) => site.payload.delete({ collection: 'courses', id: made.id, overrideAccess: true } as never)],
+  ])('still has its places for those who wait when it %s, and no more', async (_, close) => {
+    const all = await busy()
+    await close(all)
+    expect(await ids(all.id)).not.toContain(all.pick)
+    expect(await send(all.id, [all.pick])).toMatchObject({ ok: false })
+    expect(await decide(all.second, 'confirmed')).toMatchObject({ error: 'full' })
+    expect(await decide(all.first, 'canceled')).toMatchObject({ ok: true })
+    expect(await decide(all.second, 'confirmed')).toMatchObject({ booking: 'confirmed' })
+    // Gone doesn't mean without a limit.
+    expect(await decide(all.third, 'confirmed')).toMatchObject({ error: 'full' })
+    expect(await decide(all.third, 'confirmed', { over: true })).toMatchObject({ booking: 'confirmed' })
+  })
+
+  it('isn’t mistaken for a newer one with the same number', async () => {
+    const made = await course({ title: 'Old', places: 1 })
+    const id = await form()
+    const old = (await ids(id)).find((one) => one.startsWith(String(made.id)))!
+    await send(id, [old])
+    await site.payload.delete({ collection: 'courses', id: made.id, overrideAccess: true } as never)
+    later(1)
+    const again = await course({ title: 'New', places: 1 })
+    const pick = (await offered(id)).choices.find(({ label }) => label === 'New')!.id
+    if (databaseName === 'sqlite') expect(again.id).toBe(made.id)
+    expect(pick).not.toBe(old)
+    expect(await send(id, [pick])).toMatchObject({ booking: 'confirmed' })
+    expect(await send(id, [old])).toMatchObject({ ok: false })
+  })
+})
+
+describe('what a source says', () => {
+  it('is only offered when it says how many places there are', async () => {
+    // An empty number is null in SQL and missing on MongoDB. So a site says `doc.places ?? null` when that means no limit.
+    const wrong = await build({ choiceSources: [{ ...source, places: (doc) => doc.seats }] })
+    const said = vi.spyOn(wrong.payload.logger, 'error').mockImplementation(() => {})
+    await course({ places: 4 }, wrong)
+    expect((await offered(await form(signUp(), {}, wrong), wrong)).choices).toEqual([])
+    expect(JSON.stringify(said.mock.calls)).toContain('how many places there are')
+  })
+
+  it('leaves out what visitors can’t read, and counts places they can’t see', async () => {
+    const hidden = { ...courses, access: { read: ({ req }: any) => (req.user ? true : { title: { not_equals: 'Secret' } }) } }
+    const own = await createSite({ choiceSources: [source] }, { collections: [hidden] })
+    await course({ title: 'Secret', places: 5 }, own)
+    await course({ title: 'Draft', places: 5, _status: 'draft' }, own)
+    await course({ title: 'Open', places: 1 }, own)
+    const id = await form(signUp(), {}, own)
+    expect((await offered(id, own)).choices.map(({ label }) => label)).toEqual(['Open'])
+    const [pick] = await ids(id, own)
+    await send(id, [pick!], {}, own)
+    expect(await send(id, [pick!], {}, own)).toMatchObject({ ok: false })
+    expect(JSON.stringify(await getLiveForm(own.payload, id))).not.toMatch(/Secret|Draft|"places":\{"max/)
+  })
+
+  it('closes the form when it can’t be asked, instead of offering nothing', async () => {
+    const own = await build({ choiceSources: [{ ...source, where: () => { throw new Error('down') } }] })
+    const said = vi.spyOn(own.payload.logger, 'error').mockImplementation(() => {})
+    const id = await form(signUp(), {}, own)
+    expect(await getLiveForm(own.payload, id)).toBeNull()
+    expect(JSON.stringify(said.mock.calls)).toContain('can’t be looked up')
+  })
+
+  it('has to be one that the site has', async () => {
+    const other = JSON.parse(JSON.stringify(signUp()).replace('"choicesFrom":"courses"', '"choicesFrom":"trips"'))
+    await expect(form(other)).rejects.toMatchObject({ message: expect.stringContaining('no longer has the source “trips”') })
+  })
+})
+
+describe('several tenants', () => {
+  let own: Site
+  beforeAll(async () => {
+    own = await build({ choiceSources: [{ ...source, tenant: 'tenant' }], overrides: { forms: (forms) => ({ ...forms, fields: [...forms.fields, { name: 'tenant', type: 'text' }] }) } })
+  })
+  it('have registers of their own, and only offer what is theirs', async () => {
+    await course({ title: 'Of a', tenant: 'a', places: 1 }, own)
+    await course({ title: 'Of b', tenant: 'b', places: 1 }, own)
+    const [a, b] = [await form(signUp(), { tenant: 'a' }, own), await form(signUp(), { tenant: 'b' }, own)]
+    expect([(await offered(a, own)).choices, (await offered(b, own)).choices].map((all) => all.map(({ label }) => label))).toEqual([['Of a'], ['Of b']])
+    await send(a, await ids(a, own), {}, own)
+    expect((await rows(own)).filter(({ home }) => !home).map(({ id }) => id).sort()).toEqual(['shared/main/a', 'shared/main/b'])
+    await expect(form(signUp(), {}, own)).rejects.toMatchObject({ message: expect.stringContaining('Choose whose form this is') })
+  })
+
+  it('don’t get the places of a course again that moves to another one', async () => {
+    const made = await course({ title: 'Moving', tenant: 'a', places: 1 }, own)
+    const [a, b] = [await form(signUp(waitingList), { tenant: 'a' }, own), await form(signUp(), { tenant: 'b' }, own)]
+    const pick = (await ids(a, own)).find((one) => one.startsWith(String(made.id)))!
+    await send(a, [pick], {}, own)
+    // Straight in the database, so that no hook can notice.
+    await own.payload.db.updateOne({ collection: 'courses', id: made.id, data: { tenant: 'b' } } as never)
+    expect(await ids(b, own)).not.toContain(pick)
+    expect(await send(b, [pick], {}, own)).toMatchObject({ ok: false })
+    expect(await ids(a, own)).not.toContain(pick)
+    // One that nobody signed up for can move.
+    const free = await course({ title: 'Free', tenant: 'a', places: 1 }, own)
+    await change(free.id, { tenant: 'b' }, own)
+    expect((await offered(b, own)).choices.map(({ label }) => label)).toContain('Free')
+  })
+
+  it('can’t take over a form that shares a register', async () => {
+    const id = await form(signUp(), { tenant: 'a' }, own)
+    await expect(publish(id, signUp(), { tenant: 'b' }, own)).rejects.toMatchObject({ message: expect.stringContaining('counted for someone else') })
+    vi.spyOn(own.payload.logger, 'error').mockImplementation(() => {})
+    await own.payload.db.updateOne({ collection: 'forms', id, data: { tenant: 'b' } } as never)
+    expect(await getLiveForm(own.payload, id)).toBeNull()
+  })
+})
+
+describe('when a server stops halfway', () => {
+  it('at any write, no place is given twice, and none is lost', async () => {
+    const followUps: FollowUp[] = [{ id: 'f', type: 'email', to: { addresses: ['team@example.com'] }, subject: 'New', message: 'Hello', for: 'everyone' }]
+    site.payload.sendEmail = vi.fn() as never
+    vi.spyOn(site.payload.logger, 'error').mockImplementation(() => {})
+    const seen = new Set<string>()
+    for (let stop = 1; stop <= 12; stop++) {
+      const { id } = await course({ title: `Stop ${stop}`, places: 1 })
+      const forms = [await form(signUp(), { followUps }), await form()]
+      const pick = (await ids(forms[0])).find((one) => one.startsWith(String(id)))!
+      await ids(forms[1])
+      let writes = 0
+      const { db } = site.payload
+      const spies = (['create', 'updateOne'] as const).map((name) => {
+        const real = db[name] as (...args: unknown[]) => Promise<unknown>
+        return vi.spyOn(db, name).mockImplementation((async (...args: any[]) => {
+          writes++
+          // From this one on, nothing gets through, as when the process is gone.
+          if (writes >= stop) { if (writes === stop) seen.add(`${name} ${args[0].collection}`); throw new Error('stopped') }
+          return real.apply(db, args)
+        }) as never)
+      })
+      await site.submit(forms[0], { answers: { email: 'first@example.com', course: [pick] } }).catch(() => undefined)
+      spies.forEach((spy) => spy.mockRestore())
+      const early = await send(forms[1], [pick])
+      vi.useFakeTimers({ toFake: ['Date'], now: Date.now() + 11 * 60_000 })
+      await runFormTasks(site.payload)
+      const after = await send(forms[1], [pick])
+      const people = await confirmed(forms)
+      expect(people, `stopped at write ${stop}: ${JSON.stringify([early, after])}`).toBe(1)
+      vi.useRealTimers()
+    }
+    expect(seen).toContain('create form-responses')
+    expect(seen).toContain('updateOne form-places')
+    expect(seen).toContain('updateOne form-responses')
+  }, 60_000)
+})
+
+describe('the sums', () => {
+  it('are all that opening a form reads, and say the same as the register', async () => {
+    const own = await build({ responses: { encrypt: true } })
+    const { id: made } = await course({ title: 'Private', places: 3 }, own)
+    const id = await form(signUp({ places: { max: 5, waitingList: true, showLeft: true } }), {}, own)
+    const [pick] = await ids(id, own)
+    await send(id, [pick!], {}, own); await send(id, [pick!], {}, own)
+    // Long enough after publishing that nobody can turn up late.
+    later(11)
+    await getLiveForm(own.payload, id)
+    const reads = vi.spyOn(own.payload, 'findByID')
+    expect((await getLiveForm(own.payload, id))!.places).toEqual({ full: [], left: { form: 3, [`course:${pick}`]: 1 } })
+    const registers = reads.mock.calls.map(([args]) => args as any).filter(({ collection }) => collection === 'form-places')
+    expect(registers.every(({ select }) => select && !select.ledger)).toBe(true)
+    const [shared] = (await rows(own)).filter((row) => row.id === 'shared/main/')
+    expect(Object.keys(shared.totals)).toEqual(['encrypted'])
+    // What someone picked is as private in the database as their answers.
+    expect(JSON.stringify([...await rows(own), ...(await own.payload.db.find({ collection: 'form-responses' } as never) as any).docs])).not.toContain(`course:${pick}`)
+    expect(made).toBeTruthy()
+  })
+})

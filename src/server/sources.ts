@@ -1,0 +1,202 @@
+import type { CollectionSlug, Payload, PayloadRequest, Where } from 'payload'
+import { LIMITS, poolOf, sourcedQuestions, type Choice, type FormDefinition, type LocalizedText } from '../core/index.js'
+import { isId, isRecord } from '../core/util.js'
+import { exactly } from './exactly.js'
+import { PlainError, safeMessage } from './log.js'
+import type { FormInfo, FormsContext } from './options.js'
+
+/*
+ * Choices that come from a collection of the site, such as courses. A form
+ * keeps only the name of the source. What is on offer is looked up when someone
+ * opens the form and again when they send it.
+ *
+ * Two questions are asked here, and they are not the same. What someone may
+ * newly pick depends on the site's `where` and on what visitors may read. How
+ * many places a document has doesn't: the team can still give a place in a
+ * course that takes no new people.
+ */
+
+type Id = number | string
+/** A document of the source, with every language of its localized fields: `{ title: { en: 'Pottery', de: 'Töpfern' } }`. */
+// The site knows what its documents look like. This is what lets it write `course.title`.
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+export type SourceDoc = any
+export interface SourceChoice {
+  /** For more than one choice per document, such as the evenings of a course: something that never changes, like the id of a row. */
+  id?: Id
+  label: LocalizedText
+  /** Places of this choice alone, next to those of the document. `null` for no limit. */
+  places?: number | null
+}
+export interface ChoiceSource {
+  /** Stored in forms, so don't change it later. */
+  name: string
+  /** What editors see. Default: the name. */
+  label?: string
+  collection: string
+  /** Which documents are on offer right now, such as those that still take sign-ups. Asked each time, so a date works by itself. */
+  where?: (args: { form: FormInfo }) => Where
+  sort?: string
+  /** On sites with several tenants: the field that says whose a document is. Forms need a field of the same name. */
+  tenant?: string
+  /** Forms and documents of one inventory share a register for their places. Only for businesses that never share a form. Default: `main`. */
+  inventory?: string
+  /** How many places the whole document has. `null` for no limit. Leaving it out is an error, so a forgotten field can't mean that. */
+  places: (doc: SourceDoc) => number | null
+  /** What people pick. Default: one choice with the document's title. */
+  choices?: (doc: SourceDoc) => SourceChoice | readonly SourceChoice[]
+}
+
+/** The places of a whole document start like this, those of one of its choices go on with `/` and its id. Those of a form look different, see `places.ts`. */
+export const DOC_POOL = 'doc/'
+const docPool = (collection: string, key: string) => `${DOC_POOL}${collection}/${key}`
+
+/** Numbers can be given out again after a document is deleted, which SQLite does by default. With the time it was made, they can't be mistaken. */
+const keyOf = ({ id, createdAt }: { id: Id; createdAt?: string }): string => (typeof id === 'number' && createdAt ? `${id}-${Math.floor(Date.parse(createdAt) / 1000).toString(36)}` : String(id))
+function idIn(payload: Payload, collection: string, key: string): Id {
+  const type = payload.collections[collection as CollectionSlug]?.customIDType ?? payload.db.defaultIDType
+  return type === 'number' ? Number.parseInt(key, 10) : key
+}
+
+interface Described { /** How many places each pool has, `null` for no limit. */ pools: Map<string, number | null>; choices: (Choice & { pools: string[] })[] }
+function limit(value: unknown, what: string): number | null {
+  if (value === null || (Number.isInteger(value) && (value as number) >= 0)) return value as number | null
+  throw new Error(`${what} has to say how many places there are: a whole number, or null for no limit.`)
+}
+/** What a document offers, as the site's functions say. */
+function describe(source: ChoiceSource, payload: Payload, doc: SourceDoc): Described {
+  const key = keyOf(doc)
+  const whole = docPool(source.collection, key)
+  const pools = new Map([[whole, limit(source.places(doc), `The source “${source.name}”`)]])
+  const title = payload.collections[source.collection as CollectionSlug]?.config.admin.useAsTitle ?? 'id'
+  const found = source.choices ? source.choices(doc) : { label: isRecord(doc[title]) ? doc[title] as LocalizedText : String(doc[title] ?? '') }
+  const choices = (Array.isArray(found) ? found as readonly SourceChoice[] : [found as SourceChoice]).map((choice) => {
+    const id = choice.id === undefined ? key : `${key}_${choice.id}`
+    if (!isId(id)) throw new Error(`The source “${source.name}” has a choice whose id has other characters than letters, numbers, - and _, or too many.`)
+    const own = 'places' in choice ? `${whole}/${choice.id ?? ''}` : undefined
+    if (own) pools.set(own, limit(choice.places, `A choice of the source “${source.name}”`))
+    // Languages without a text are null here.
+    const label = isRecord(choice.label) ? Object.fromEntries(Object.entries(choice.label).filter(([, text]) => typeof text === 'string' && text)) as Record<string, string> : choice.label
+    return { id, label, pools: [whole, ...(own ? [own] : [])] }
+  })
+  return { pools, choices }
+}
+
+const sourcesOf = ({ options }: FormsContext, collection: string) => (options.choiceSources ?? []).filter((source) => source.collection === collection)
+/** Everything about the document counts here, and only what comes out of `describe` goes anywhere. */
+const everything = { depth: 0, draft: false, locale: 'all', overrideAccess: true } as const
+
+/**
+ * How many places these pools have now, whether or not the documents still take new people. Pools of documents that are
+ * gone, or can't be understood, are missing here: that must never be read as no limit.
+ */
+export async function limitsNow(context: FormsContext, payload: Payload, pools: Iterable<string>, req?: PayloadRequest): Promise<Map<string, number | null>> {
+  const wanted = new Set(pools)
+  const documents = new Set([...wanted].filter((pool) => pool.startsWith(DOC_POOL)).map((pool) => pool.split('/').slice(0, 3).join('/')))
+  const found = new Map<string, number | null>()
+  // One after the other: MongoDB doesn't support more at once in a transaction.
+  for (const document of documents) {
+    const [, collection, key] = document.split('/') as [string, string, string]
+    const sources = sourcesOf(context, collection)
+    if (!sources.length) continue
+    const doc = await payload.findByID({ collection: collection as CollectionSlug, id: idIn(payload, collection, key), disableErrors: true, ...everything, req } as never) as SourceDoc
+    if (!doc || keyOf(doc) !== key) continue
+    try {
+      // Two sources can offer the same document. It has as many places as the stricter one says.
+      for (const source of sources) for (const [pool, max] of describe(source, payload, doc).pools) {
+        if (!wanted.has(pool)) continue
+        const before = found.get(pool)
+        found.set(pool, before === undefined || before === null ? max : max === null ? before : Math.min(before, max))
+      }
+    } catch (error) {
+      payload.logger.error({ msg: `[payload-forms] can’t tell how many places a document of “${collection}” has: ${safeMessage(error)}` })
+    }
+  }
+  return found
+}
+
+/** What a form offers right now. */
+export interface Offers {
+  /** The places that each choice takes, by `question:choice`. */
+  picks: Map<string, string[]>
+  limits: Map<string, number | null>
+}
+const offersOf = new WeakMap<FormDefinition, Offers>()
+/** What was on offer when this definition was filled in. */
+export const offersIn = (definition: FormDefinition): Offers | undefined => offersOf.get(definition)
+
+const tenantOf = (value: unknown): string => { const id = isRecord(value) ? value.id : value; return id === undefined || id === null ? '' : String(id) }
+
+/**
+ * The register that a form with these questions books in, or undefined when it keeps its own. Throws when its sources
+ * don't belong together: all places that one response takes have to be in one register.
+ */
+export function sharedHome({ options }: FormsContext, definition: FormDefinition, form: Readonly<Record<string, unknown>>): string | undefined {
+  const homes = new Set(sourcedQuestions(definition).map(({ settings }) => {
+    const source = options.choiceSources?.find(({ name }) => name === settings.choicesFrom)
+    if (!source) throw new PlainError(`This site no longer has the source “${settings.choicesFrom}” for choices.`)
+    const tenant = source.tenant ? tenantOf(form[source.tenant]) : ''
+    if (source.tenant && !tenant) throw new PlainError('Choose whose form this is first. Its choices depend on that.')
+    return `shared/${source.inventory ?? 'main'}/${encodeURIComponent(tenant)}`
+  }))
+  if (homes.size > 1) throw new PlainError('These questions take their choices from collections that this site keeps apart. Use a form for each of them.')
+  return [...homes][0]
+}
+
+/** The documents of a source that visitors may pick now. */
+async function documentsOf(context: FormsContext, payload: Payload, source: ChoiceSource, form: FormInfo): Promise<SourceDoc[]> {
+  const collection = source.collection as CollectionSlug
+  const config = payload.collections[collection]?.config
+  if (!config) throw new Error(`There is no collection “${source.collection}” for the source “${source.name}”.`)
+  const and: Where[] = [
+    ...(source.where ? [source.where({ form })] : []),
+    ...(source.tenant ? [{ [source.tenant]: { equals: isRecord(form.doc[source.tenant]) ? (form.doc[source.tenant] as { id: Id }).id : form.doc[source.tenant] } }] : []),
+    ...(config.versions?.drafts ? [{ _status: { equals: 'published' } }] : []),
+  ]
+  const where = await exactly({ payload }, collection, { and })
+  // As someone who isn't signed in: what is offered here, everyone can see. One more than fits, to notice.
+  const { docs: open } = await payload.find({ collection, where, depth: 0, draft: false, limit: LIMITS.choices + 1, pagination: false, ...(source.sort && { sort: source.sort }), overrideAccess: false } as never) as unknown as { docs: { id: Id; updatedAt?: string }[] }
+  if (open.length > LIMITS.choices) throw new Error(`The source “${source.name}” offers more than ${LIMITS.choices} documents at once.`)
+  if (!open.length) return []
+  // With the fields that visitors may not read, or a hidden number of places would look like none.
+  const { docs } = await payload.find({ collection, where: { id: { in: open.map(({ id }) => id) } }, pagination: false, ...everything } as never) as unknown as { docs: SourceDoc[] }
+  const all = new Map(docs.map((doc) => [doc.id, doc]))
+  return open.flatMap(({ id, updatedAt }) => {
+    const doc = all.get(id)
+    // Someone changed it between the two. It may not be for visitors anymore.
+    return doc && doc.updatedAt === updatedAt ? [doc] : []
+  })
+}
+
+/**
+ * The definition with its choices filled in, as visitors get it. `elsewhere` says which of these documents have their
+ * places in another register, because they belonged to someone else before. They aren't offered.
+ */
+export async function fillIn(context: FormsContext, payload: Payload, form: FormInfo, definition: FormDefinition, elsewhere: (documents: string[]) => Promise<ReadonlySet<string>>): Promise<FormDefinition> {
+  const questions = sourcedQuestions(definition)
+  if (!questions.length) return definition
+  const offers: Offers = { picks: new Map(), limits: new Map() }
+  const choices = new Map<string, Choice[]>()
+  for (const name of new Set(questions.map(({ settings }) => settings.choicesFrom))) {
+    const source = context.options.choiceSources?.find((one) => one.name === name)
+    if (!source) throw new PlainError(`This site no longer has the source “${name}” for choices.`)
+    const described = (await documentsOf(context, payload, source, form)).flatMap((doc) => {
+      try { return [describe(source, payload, doc)] } catch (error) {
+        payload.logger.error({ msg: `[payload-forms] a document of the source “${name}” isn’t offered: ${safeMessage(error)}` })
+        return []
+      }
+    })
+    const documents = described.map(({ pools }) => [...pools.keys()][0]!)
+    const others = documents.length ? await elsewhere(documents) : new Set<string>()
+    const offered = described.filter((_, index) => !others.has(documents[index]!))
+    for (const { pools } of offered) for (const [pool, max] of pools) offers.limits.set(pool, max)
+    choices.set(name, offered.flatMap(({ choices: all }) => all.map(({ id, label }) => ({ id, label }))))
+    for (const question of questions) if (question.settings.choicesFrom === name) for (const { choices: all } of offered) for (const { id, pools } of all) offers.picks.set(poolOf(question.id, id), pools)
+  }
+  const filled: FormDefinition = { ...definition, pages: definition.pages.map((page) => ({ ...page, questions: page.questions.map((question) => {
+    const from = question.settings?.choicesFrom
+    return typeof from === 'string' ? { ...question, settings: { ...question.settings, choices: choices.get(from) ?? [] } } : question
+  }) })) }
+  offersOf.set(filled, offers)
+  return filled
+}

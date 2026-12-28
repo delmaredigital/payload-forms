@@ -1,11 +1,11 @@
 import { randomInt } from 'node:crypto'
 import { deflateRawSync, inflateRawSync } from 'node:zlib'
 import type { CollectionConfig, Payload, PayloadRequest } from 'payload'
-import { countPlaces, LIMITS, placeLimits, placesFor, placesLeft, tooFullFor, type Answers, type PlacesTaken } from '../core/index.js'
+import { FORM_POOL, LIMITS, placeLimits, placesFor, type Answers } from '../core/index.js'
 import { isRecord, stableStringify } from '../core/util.js'
 import { decrypt, encrypt, isEncrypted } from './encrypt.js'
 import { idField } from './ids.js'
-import { latestVersion, toId, type VersionDoc } from './live.js'
+import { latestVersion, type VersionDoc } from './live.js'
 import { safeMessage } from './log.js'
 import { alone, isMongo } from './mongo.js'
 import type { FormsContext } from './options.js'
@@ -13,19 +13,35 @@ import { deliver } from './followUps.js'
 import { withoutAuthors } from './payloads.js'
 import { settleOverdue } from './payments.js'
 import { settleStarted } from './responses.js'
+import { DOC_POOL, limitsNow, offersIn } from './sources.js'
 import { updateIf } from './updateIf.js'
 
 /*
- * Who has a place. Each form that can be full has one register, and it alone
- * decides. A change counts only if the register is still as it was read: the
- * database looks and writes in one step, so of two people who want the last
- * place, one has to look again. This works with and without transactions.
+ * Who has a place. Everything that one response can take together is in one
+ * register, and it alone decides. A change counts only if the register is still
+ * as it was read: the database looks and writes in one step, so of two people
+ * who want the last place, one has to look again. This works with and without
+ * transactions.
+ *
+ * A form has a register of its own, unless it takes choices from a collection.
+ * Then it shares one with all forms that do, because a course has as many places
+ * as it has, whichever form offers it. What is stored under the id of the form
+ * says which: it is either the register, or only names the shared one. That is
+ * one document, so whoever books while a form moves notices.
+ *
+ * A form never leaves a shared register, and it can't move there once anyone has
+ * a place or waits in its own. Two registers would each give out the last place.
  *
  * What a response says about its place is a copy, for lists and filters.
  */
 
 type Id = number | string
-interface Entry extends PlacesTaken {
+interface Entry {
+  /** The form it was sent with. */
+  form: string
+  amount: number
+  /** Each of these loses `amount` places. Exactly what was taken, so a later change to the form can't alter it. */
+  pools: string[]
   /** When it got here, in milliseconds. */
   at: number
   /** The attempt that gave this place, when someone from the team did. Only that attempt may take it back. */
@@ -34,32 +50,47 @@ interface Entry extends PlacesTaken {
   waited?: Waiting
 }
 type Waiting = Entry & { for: string[] }
-interface Ledger {
-  /** The published version it was counted for. After another one, all responses have to be counted again: it may not have had limits. */
+/** A form in this register. */
+interface Known {
+  /** The published version it was counted for. After another one, all of its responses have to be counted again: it may not have had limits. */
   version: string
-  /** When stored responses were last counted. */
+  /** When its stored responses were last counted. */
   counted: number
+  /** Whether it has a waiting list. Without one, those who still wait hold up nobody. */
+  list: boolean
+}
+interface Ledger {
+  forms: Record<string, Known>
   taken: Record<string, Entry>
   /** Whoever waits, and what was too full for them. They take no place. */
   waiting: Record<string, Waiting>
+  /** How many places documents had when someone last asked for one. For when they are gone. */
+  limits: Record<string, number | null>
 }
-interface Register { revision: number; ledger: Ledger }
+/** The sums of a ledger, in a field of their own: a form is opened far more often than sent, and everyone who has a place is a lot to read each time. */
+interface Totals {
+  forms: Record<string, Known>
+  taken: Record<string, number>
+  waiting: (Pick<Waiting, 'form' | 'amount' | 'pools' | 'for'> & { count: number })[]
+}
+interface Register { id: string; shared: boolean; revision: number; ledger: Ledger }
 
 export type Booking = 'confirmed' | 'waiting' | 'canceled'
 /** `null` for a form that can't be full. */
 export type Outcome = { booking: 'confirmed' | 'waiting' | null } | Full
-/** `never` when it wouldn't even fit if nobody else came. */
+/** By the names that visitors know, see `PlacesNow`. `never` when it wouldn't even fit if nobody else came. */
 export interface Full { full: string[]; left: ReadonlyMap<string, number>; never?: boolean }
+/** What a response takes of the documents it picked, by `question:choice`. Kept with it: the choices may be gone when it gets a place. */
+export type Takes = Record<string, string[]>
 
 const MINUTE = 60_000
 /** Longer than any request takes. Younger entries may belong to a response that isn't stored for others to see yet. */
 const SETTLED = 10 * MINUTE
 /** How long someone who wants a place tries, while others want one at the same moment. */
 export const PATIENCE = 20_000
-/** Of different length each time, so that the same two don't meet again. */
 export const pause = (attempt: number) => new Promise((done) => setTimeout(done, randomInt(5, 15 + Math.min(attempt, 40) * 5)))
 
-const empty = (): Ledger => ({ version: '', counted: 0, taken: {}, waiting: {} })
+const empty = (): Ledger => ({ forms: {}, taken: {}, waiting: {}, limits: {} })
 /** Nobody but the plugin itself gets to see or change a register. */
 const full = { depth: 0, showHiddenFields: true, overrideAccess: true } as const
 const secretOf = ({ options }: FormsContext, payload: Payload): string | undefined => {
@@ -72,71 +103,176 @@ const shrink = (payload: Payload, ledger: Ledger): unknown => {
   const text = isMongo(payload) ? JSON.stringify(ledger) : ''
   return text.length > LONG ? { zipped: deflateRawSync(text).toString('base64') } : ledger
 }
-/** Picks say what someone answered, so they are as private as the answers. */
-const pack = (context: FormsContext, payload: Payload, ledger: Ledger): unknown => {
+/** Picks say what someone answered, so they are as private as the answers. The sums too: with one person in a course, they say the same. */
+const seal = (context: FormsContext, payload: Payload, value: unknown): unknown => {
   const secret = secretOf(context, payload)
-  const small = shrink(payload, ledger)
-  return secret ? encrypt(small, secret) : small
+  return secret ? encrypt(value, secret) : value
 }
-function unpack(context: FormsContext, payload: Payload, stored: unknown): Ledger {
-  // Without the key, nobody can know how many places are left. Better to say so than to give too many.
-  const small = isEncrypted(stored) ? decrypt(stored, secretOf(context, payload) ?? payload.secret) : stored
+// Without the key, nobody can know how many places are left. Better to say so than to give too many.
+const unseal = (context: FormsContext, payload: Payload, stored: unknown): unknown => (isEncrypted(stored) ? decrypt(stored, secretOf(context, payload) ?? payload.secret) : stored)
+function unpack(context: FormsContext, payload: Payload, id: string, stored: unknown): Ledger {
+  const small = unseal(context, payload, stored)
   const ledger = isRecord(small) && typeof small.zipped === 'string' ? JSON.parse(inflateRawSync(Buffer.from(small.zipped, 'base64')).toString('utf8')) : small
-  return { ...empty(), ...(isRecord(ledger) ? structuredClone(ledger) : {}) }
+  return { ...empty(), ...(isRecord(ledger) ? before020(id, structuredClone(ledger)) : {}) }
+}
+/** Until 0.2.0, a register was always of one form, and kept what a response picked. */
+function before020(form: string, ledger: Record<string, unknown>): Partial<Ledger> {
+  if (ledger.forms || ledger.version === undefined) return ledger
+  const { version, counted, taken = {}, waiting = {} } = ledger as { version: string; counted: number; taken?: Record<string, never>; waiting?: Record<string, never> }
+  type Old = Omit<Entry, 'form' | 'pools' | 'waited'> & { picks: string[]; waited?: Old }
+  const now = ({ picks, waited, ...entry }: Old): Entry => ({ ...entry, form, pools: [FORM_POOL, ...picks], ...(waited && { waited: now(waited) as Waiting }) })
+  const all = (entries: Record<string, never>) => Object.fromEntries(Object.entries(entries).map(([id, entry]) => [id, now(entry)]))
+  return { forms: version ? { [form]: { version, counted, list: true } } : {}, taken: all(taken), waiting: all(waiting) as Record<string, Waiting> }
 }
 
+function totalsOf({ forms, taken, waiting }: Ledger): Totals {
+  const sums: Record<string, number> = {}
+  for (const { amount, pools } of Object.values(taken)) for (const pool of pools) sums[pool] = (sums[pool] ?? 0) + amount
+  const groups = new Map<string, Totals['waiting'][number]>()
+  for (const { form, amount, pools, for: wanted } of Object.values(waiting)) {
+    const key = JSON.stringify([form, amount, pools, wanted])
+    const group = groups.get(key)
+    if (group) group.count++
+    else groups.set(key, { form, amount, pools, for: wanted, count: 1 })
+  }
+  return { forms, taken: sums, waiting: [...groups.values()] }
+}
+
+/** The names of a form's own places. In a shared register, other forms have some too. */
+const ownPool = (shared: boolean, form: Id, pool: string) => (!shared ? pool : pool === FORM_POOL ? `form/${form}` : `form/${form}/${pool}`)
+
+interface Row { revision: number; home?: string | null; ledger: unknown; totals?: unknown }
+const row = async (context: FormsContext, payload: Payload, id: string, req?: PayloadRequest, select?: Record<string, true>): Promise<Row | null> =>
+  await payload.findByID({ collection: context.slugs.places, id, disableErrors: true, ...full, req, ...(select && { select: select as never }) }) as unknown as Row | null
+
+/** The register that decides about this form, or undefined when there is none yet. */
 async function read(context: FormsContext, payload: Payload, form: Id, req?: PayloadRequest): Promise<Register | undefined> {
-  const doc = await payload.findByID({ collection: context.slugs.places, id: String(form), disableErrors: true, ...full, req }) as unknown as { revision: number; ledger: unknown } | null
-  return doc ? { revision: doc.revision, ledger: unpack(context, payload, doc.ledger) } : undefined
+  const own = await row(context, payload, String(form), req)
+  if (!own) return
+  if (!own.home) return { id: String(form), shared: false, revision: own.revision, ledger: unpack(context, payload, String(form), own.ledger) }
+  const shared = await row(context, payload, own.home, req)
+  if (!shared) throw new Error('The shared register of this form is missing.')
+  return { id: own.home, shared: true, revision: shared.revision, ledger: unpack(context, payload, own.home, shared.ledger) }
 }
+/** Writes a register if it still is as it was read. */
+const write = (context: FormsContext, payload: Payload, { id, revision }: Pick<Register, 'id' | 'revision'>, ledger: Ledger, req?: PayloadRequest): Promise<boolean> =>
+  updateIf(payload, context.slugs.places, { and: [{ id: { equals: id } }, { revision: { equals: revision } }, { home: { exists: false } }] },
+    { revision: revision + 1, ledger: seal(context, payload, shrink(payload, ledger)), totals: seal(context, payload, totalsOf(ledger)) }, req)
 
+/** Creates it, or leaves the one that is there. */
+async function ensure(context: FormsContext, payload: Payload, id: string, home?: string): Promise<Row> {
+  const there = await row(context, payload, id, undefined, { home: true, revision: true })
+  if (there) return there
+  const fresh = empty()
+  try {
+    await payload.create({ collection: context.slugs.places, data: { id, revision: 0, ...(home ? { home, ledger: {} } : { ledger: seal(context, payload, fresh), totals: seal(context, payload, totalsOf(fresh)) }) } as never, ...full, ...alone(payload) })
+  } catch (error) {
+    const now = await row(context, payload, id, undefined, { home: true, revision: true })
+    if (!now) throw error
+    return now
+  }
+  return { revision: 0, home, ledger: undefined }
+}
 /**
  * Makes sure there is a register. Not in a transaction: when two requests make
  * the same one, the database refuses the second, and a transaction wouldn't survive that.
+ *
+ * With `takes`, also notes that these documents have their places in it, from now on and for good. False when one of
+ * them has them elsewhere: it belonged to another tenant when people signed up for it.
  */
-export async function openRegister(context: FormsContext, payload: Payload, form: Id): Promise<void> {
-  if (await read(context, payload, form)) return
-  try {
-    await payload.create({ collection: context.slugs.places, data: { id: String(form), revision: 0, ledger: pack(context, payload, empty()) } as never, ...full, ...alone(payload) })
-  } catch (error) {
-    if (!(await read(context, payload, form))) throw error
-  }
+export async function openRegister(context: FormsContext, payload: Payload, form: Id, takes?: Takes | null): Promise<boolean> {
+  const { home } = await ensure(context, payload, String(form))
+  if (!home) return !takes || !Object.keys(takes).length
+  await ensure(context, payload, home)
+  for (const document of documentsIn(takes)) if ((await ensure(context, payload, document, home)).home !== home) return false
+  return true
 }
+const documentsIn = (takes?: Takes | null): Set<string> => new Set(Object.values(takes ?? {}).flat().map((pool) => pool.split('/').slice(0, 3).join('/')))
+/** Which of these documents have their places in another register than this one. */
+export async function elsewhere({ slugs }: FormsContext, payload: Payload, home: string, documents: readonly string[]): Promise<Set<string>> {
+  const { docs } = await payload.find({ collection: slugs.places, where: { and: [{ id: { in: [...documents] } }, { home: { not_equals: home } }] }, pagination: false, select: {}, ...full }) as unknown as { docs: { id: string }[] }
+  return new Set(docs.map(({ id }) => id))
+}
+
+/**
+ * Lets a form book in a shared register from now on, as part of publishing it. Says why not when that could give out
+ * places twice: they were counted elsewhere until now.
+ */
+export async function joinRegister(context: FormsContext, payload: Payload, form: Id, home: string, req: PayloadRequest): Promise<'taken' | 'elsewhere' | 'busy' | undefined> {
+  const own = await row(context, payload, String(form), req)
+  if (!own) {
+    await payload.create({ collection: context.slugs.places, data: { id: String(form), revision: 0, home, ledger: {} } as never, ...full, req })
+    return
+  }
+  if (own.home) return own.home === home ? undefined : 'elsewhere'
+  const { taken, waiting } = unpack(context, payload, String(form), own.ledger)
+  if (Object.keys(taken).length || Object.keys(waiting).length) return 'taken'
+  // Whoever books in it at this moment has to look again, and then finds the way to the shared one.
+  const moved = await updateIf(payload, context.slugs.places, { and: [{ id: { equals: String(form) } }, { revision: { equals: own.revision } }, { home: { exists: false } }] }, { revision: own.revision + 1, home, ledger: {}, totals: null }, req)
+  return moved ? undefined : 'busy'
+}
+/** Which shared register a form books in, if any. */
+export const homeOf = async (context: FormsContext, payload: Payload, form: Id, req?: PayloadRequest): Promise<string | undefined> =>
+  (await row(context, payload, String(form), req, { home: true }))?.home ?? undefined
+
 export const deleteRegister = async ({ slugs }: FormsContext, payload: Payload, form: Id, req?: PayloadRequest): Promise<void> => {
   await payload.db.deleteMany({ collection: slugs.places, where: { id: { equals: String(form) } }, ...(req && { req }) })
+}
+
+const lines = new WeakMap<object, Map<string, Promise<unknown>>>()
+/** Nobody waits longer than this for the one in front, in milliseconds. It may be stuck. */
+const TURN = 1000
+/**
+ * One after the other within this server. Only to save work: whoever comes second would have to read everything again.
+ * The register itself decides, also between servers, and it doesn't matter when someone goes ahead too early.
+ */
+async function inLine<Result>({ db }: Payload, id: string, work: () => Promise<Result>): Promise<Result> {
+  if (!lines.has(db)) lines.set(db, new Map())
+  const line = lines.get(db)!
+  const mine = (line.get(id) ?? Promise.resolve()).then(() => { const result = work(); return { result, over: Promise.race([result.catch(() => {}), new Promise((next) => setTimeout(next, TURN).unref())]) } })
+  const over = mine.then((started) => started.over)
+  line.set(id, over)
+  void over.then(() => { if (line.get(id) === over) line.delete(id) })
+  return (await mine).result
 }
 
 /**
  * Runs `decide` until its change to the register is the one that counts. Without a change, nothing is written.
  * With `once`, it goes on even if someone was faster: whoever only looks must never keep others from getting a place.
  */
-async function decideOnce<Result>(context: FormsContext, payload: Payload, form: Id, req: PayloadRequest | undefined, decide: (register: Register) => Promise<{ ledger?: Ledger; result: Result }>, { once = false } = {}): Promise<Result> {
+async function decideOnce<Result>(context: FormsContext, payload: Payload, find: () => Promise<Register | undefined>, req: PayloadRequest | undefined, decide: (register: Register) => Promise<{ ledger?: Ledger; result: Result }>, { once = false } = {}): Promise<Result> {
   const until = Date.now() + PATIENCE
-  for (let attempt = 0; attempt === 0 || Date.now() < until; attempt++) {
-    const register = await read(context, payload, form, req)
+  let line = ''
+  const attempt = async (): Promise<{ result: Result } | undefined> => {
+    const register = await find()
     if (!register) throw new Error('The register of this form is missing.')
+    line = register.id
     const { ledger, result } = await decide(register)
-    if (!ledger) return result
-    const { revision } = register
-    if (await updateIf(payload, context.slugs.places, { and: [{ id: { equals: String(form) } }, { revision: { equals: revision } }] }, { revision: revision + 1, ledger: pack(context, payload, ledger) }, req) || once) return result
+    return !ledger || await write(context, payload, register, ledger, req) || once ? { result } : undefined
+  }
+  for (let tries = 0; tries === 0 || Date.now() < until; tries++) {
+    // Someone in a transaction may already keep the next one waiting in the database.
+    const done = await (line && !req ? inLine(payload, line, attempt) : attempt())
+    if (done) return done.result
     // Someone was faster.
-    await pause(attempt)
+    await pause(tries)
   }
   throw new Error('Too many people want a place in this form at the same moment.')
 }
 
 /**
- * Counts responses the register doesn't know: those sent before the form could
+ * Counts responses of a form that the register doesn't know: those sent before the form could
  * be full. What it knows stays as it is, also when what is counted changed since.
  */
-async function countStored(context: FormsContext, payload: Payload, form: Id, latest: VersionDoc, before: Ledger, req?: PayloadRequest): Promise<Ledger | undefined> {
+async function countStored(context: FormsContext, payload: Payload, form: Id, latest: VersionDoc, shared: boolean, before: Ledger, req?: PayloadRequest): Promise<Ledger | undefined> {
   const published = Date.parse(latest.createdAt)
-  const changed = before.version !== String(latest.id)
+  const known = before.forms[form]
+  const changed = known?.version !== String(latest.id)
   // A response sent just before the limits were published can turn up a moment later.
-  if (!changed && before.counted > published + SETTLED) return
+  if (!changed && known.counted > published + SETTLED) return
   const now = Date.now()
   const { docs } = await payload.find({
-    collection: context.slugs.responses, pagination: false, trash: true, ...full, req, select: { answers: true, restricted: true, createdAt: true } as never,
+    collection: context.slugs.responses, pagination: false, trash: true, ...full, req, select: { ...ANSWERED, createdAt: true } as never,
     where: { and: [
       { form: { equals: form } }, { or: [{ state: { exists: false } }, { state: { equals: 'accepted' } }] }, { or: [{ booking: { exists: false } }, { booking: { equals: 'confirmed' } }] },
       // Someone who never paid, from before the form could be full.
@@ -150,27 +286,46 @@ async function countStored(context: FormsContext, payload: Payload, form: Id, la
   for (const response of docs as unknown as (Answered & { id: Id; createdAt: string })[]) {
     const { id, createdAt } = response
     if (before.waiting[id]) continue
-    const { amount, picks } = placesFor(latest.definition, readable(response), context.types)
-    const known = taken[id]
-    if (!known || stableStringify(known.picks) !== stableStringify(picks)) news = true
-    taken[id] = known ? { ...known, picks } : { amount, picks, at: Date.parse(createdAt) }
+    const { amount, pools } = wantedBy(context, form, latest, shared, response)
+    const entry = taken[id]
+    if (!entry || stableStringify(entry.pools) !== stableStringify(pools)) news = true
+    taken[id] = entry ? { ...entry, pools } : { form: String(form), amount, pools, at: Date.parse(createdAt) }
   }
-  return news ? { ...before, version: String(latest.id), counted: now, taken } : undefined
+  return news ? { ...before, forms: { ...before.forms, [form]: { version: String(latest.id), counted: now, list: latest.definition.places?.waitingList === true } }, taken } : undefined
 }
-interface Answered { answers: unknown; restricted?: string[] | null }
+interface Answered { answers: unknown; restricted?: string[] | null; takes?: Takes | null }
+const ANSWERED = { answers: true, restricted: true, takes: true }
 /** Without what only some people may see: how full a choice is would tell everyone about it. */
 const readable = ({ answers, restricted }: Answered): Answers =>
   (isRecord(answers) && !isEncrypted(answers) ? Object.fromEntries(Object.entries(answers).filter(([id]) => !restricted?.includes(id))) : {}) as Answers
 
-/** Removes entries whose response is gone or says something else. Deleting one does this right away, unless the server stopped halfway. */
-async function dropGone(context: FormsContext, payload: Payload, form: Id, before: Ledger, req?: PayloadRequest): Promise<Ledger | undefined> {
-  const old = (entry: Entry) => entry.at < Date.now() - SETTLED
-  if (![...Object.values(before.taken), ...Object.values(before.waiting)].some(old)) return
-  const { docs } = await payload.find({
-    collection: context.slugs.responses, pagination: false, trash: true, ...full, req, select: { state: true, booking: true } as never,
-    where: { and: [{ form: { equals: form } }, { or: [{ state: { exists: false } }, { state: { not_equals: 'cancelled' } }] }] },
-  })
-  const there = new Map((docs as unknown as { id: Id; state?: string | null; booking?: Booking | null }[]).map((doc) => [String(doc.id), doc]))
+interface Wanted { amount: number; pools: string[]; /** The pools again, by what visitors know them as. */ names: Map<string, string[]> }
+/** What a response takes, or would take. What it picked from a collection was written down when it was sent. */
+function wantedBy(context: FormsContext, form: Id, latest: VersionDoc, shared: boolean, response: Answered): Wanted {
+  const { amount, picks } = placesFor(latest.definition, readable(response), context.types)
+  const names = new Map([[FORM_POOL, [ownPool(shared, form, FORM_POOL)]]])
+  if (isEncrypted(response.takes)) throw new Error('What a response takes can’t be read with the current key.')
+  const takes = response.takes ?? {}
+  for (const pick of picks) if (!Object.hasOwn(takes, pick)) names.set(pick, [ownPool(shared, form, pick)])
+  for (const [pick, pools] of Object.entries(takes)) names.set(pick, pools)
+  // Two evenings of one course take one place in the course.
+  return { amount, pools: [...new Set([...names.values()].flat())], names }
+}
+
+/** Removes entries whose response is gone or says something else. Deleting one does this right away, unless the server stopped halfway. With `pools`, only looks at entries that take places there. */
+async function dropGone(context: FormsContext, payload: Payload, before: Ledger, pools?: ReadonlySet<string>, req?: PayloadRequest): Promise<Ledger | undefined> {
+  const old = (entry: Entry) => entry.at < Date.now() - SETTLED && (!pools || entry.pools.some((pool) => pools.has(pool)))
+  const ids = [...new Set([...Object.entries(before.taken), ...Object.entries(before.waiting)].filter(([, entry]) => old(entry)).map(([id]) => id))]
+  if (!ids.length) return
+  const there = new Map<string, { state?: string | null; booking?: Booking | null }>()
+  // Databases take only so many values at once.
+  for (let at = 0; at < ids.length; at += 500) {
+    const { docs } = await payload.find({
+      collection: context.slugs.responses, pagination: false, trash: true, ...full, req, select: { state: true, booking: true } as never,
+      where: { and: [{ id: { in: ids.slice(at, at + 500) } }, { or: [{ state: { exists: false } }, { state: { not_equals: 'cancelled' } }] }] },
+    })
+    for (const doc of docs as unknown as { id: Id; state?: string | null; booking?: Booking | null }[]) there.set(String(doc.id), doc)
+  }
   // While something happens to a response, what it says about its place may be behind.
   const keep = <Kind extends Entry>(entries: Record<string, Kind>, as: Booking) => Object.fromEntries(Object.entries(entries).filter(([id, entry]) => {
     const response = there.get(id)
@@ -186,51 +341,86 @@ async function dropGone(context: FormsContext, payload: Payload, form: Id, befor
   return gone(before.taken, taken) || gone(before.waiting, waiting) ? { ...before, taken, waiting } : undefined
 }
 
-/** What someone who comes now can't have: what is full, and what others already wait for. */
-function shortFor(latest: VersionDoc, ledger: Ledger, wanted: PlacesTaken): { short: string[]; left: Map<string, number> } {
-  const limits = placeLimits(latest.definition)
-  const left = placesLeft(limits, countPlaces(Object.values(ledger.taken)))
-  // A group that can't fit anymore, because there are fewer places now, must not hold up everyone behind it.
-  if (latest.definition.places?.waitingList) for (const { for: pools, ...group } of Object.values(ledger.waiting)) if (!tooFullFor(group, limits).length) for (const pool of pools) if (left.has(pool)) left.set(pool, 0)
-  return { short: tooFullFor(wanted, left), left }
+type Limits = ReadonlyMap<string, number | null>
+/** How many places each of these pools has. A document that is gone, or can't be read right now, has as many as it last had. */
+async function limitsFor(context: FormsContext, payload: Payload, form: Id, latest: VersionDoc, { shared, ledger }: Pick<Register, 'shared' | 'ledger'>, pools: readonly string[], req?: PayloadRequest): Promise<{ limits: Map<string, number | null>; /** Of documents, to write down. */ documents: Record<string, number | null> }> {
+  const limits = new Map<string, number | null>([...placeLimits(latest.definition)].map(([pool, max]) => [ownPool(shared, form, pool), max]))
+  const wanted = pools.filter((pool) => shared && pool.startsWith(DOC_POOL))
+  if (!wanted.length) return { limits, documents: {} }
+  const now = await limitsNow(context, payload, wanted, req)
+  for (const pool of wanted) {
+    // Nothing is known about it at all. That must not mean that there is no limit.
+    const max = now.has(pool) ? now.get(pool)! : Object.hasOwn(ledger.limits, pool) ? ledger.limits[pool]! : 0
+    limits.set(pool, max)
+  }
+  return { limits, documents: Object.fromEntries(now) }
+}
+const tooSmall = (amount: number, max: number | null | undefined) => max !== undefined && max !== null && max < amount
+/** How many are left, for each pool with a limit. Never below zero: a limit can be lowered after people signed up. */
+const leftIn = (limits: Limits, taken: Totals['taken']): Map<string, number> => new Map([...limits].flatMap(([pool, max]) => (max === null ? [] : [[pool, Math.max(0, max - (taken[pool] ?? 0))]])))
+/** The same for someone who comes now: they don't get what others already wait for. */
+function leftNow(limits: Limits, known: Ledger['limits'], { forms, taken, waiting }: Totals, form: Id, list: boolean): Map<string, number> {
+  const left = leftIn(limits, taken)
+  for (const { for: pools, ...group } of waiting) {
+    if (!(group.form === String(form) ? list : forms[group.form]?.list)) continue
+    // A group that can't fit anymore, because there are fewer places now, must not hold up everyone behind it.
+    if (group.pools.some((pool) => tooSmall(group.amount, limits.has(pool) ? limits.get(pool) : known[pool]))) continue
+    for (const pool of pools) if (left.has(pool)) left.set(pool, 0)
+  }
+  return left
+}
+const short = ({ amount, pools }: Pick<Wanted, 'amount' | 'pools'>, left: ReadonlyMap<string, number>) => pools.filter((pool) => (left.get(pool) ?? Infinity) < amount)
+/** What is too full, by the names that visitors know. */
+function sayFull({ names }: Wanted, pools: readonly string[], left: ReadonlyMap<string, number>): Full {
+  const found = [...names].filter(([, all]) => all.some((pool) => pools.includes(pool)))
+  return { full: found.map(([name]) => name), left: new Map([...names].flatMap(([name, all]) => { const least = Math.min(...all.map((pool) => left.get(pool) ?? Infinity)); return least === Infinity ? [] : [[name, least]] })) }
 }
 
 /** Gives a response its places, or puts it on the waiting list. Asked again about the same response, it says the same. */
 export async function takePlaces(context: FormsContext, payload: Payload, { form, id }: { form: Id; id: Id }, req?: PayloadRequest): Promise<Outcome> {
-  const limited = async () => { const latest = await latestVersion(context, payload, form, req); return latest && placeLimits(latest.definition).size ? latest : undefined }
-  const register = await read(context, payload, form, req)
-  if (!register) {
-    if (!(await limited())) return { booking: null }
+  const newest = () => latestVersion(context, payload, form, req)
+  const limited = (latest: VersionDoc | undefined) => Boolean(latest && placeLimits(latest.definition).size)
+  if (!(await row(context, payload, String(form), req, { home: true }))) {
+    if (!limited(await newest())) return { booking: null }
     // The limits came while this was sent. In a transaction, the next try finds the register.
     if (req) throw new Error('This form was just changed.')
     await openRegister(context, payload, form)
   }
-  const response = await payload.findByID({ collection: context.slugs.responses, id, ...full, req, select: { answers: true, restricted: true } as never }) as unknown as Answered
+  const response = await payload.findByID({ collection: context.slugs.responses, id, ...full, req, select: ANSWERED as never }) as unknown as Answered
   let tidied = false
-  return decideOnce<Outcome>(context, payload, form, req, async ({ ledger: before }) => {
+  return decideOnce<Outcome>(context, payload, () => read(context, payload, form, req), req, async (register) => {
+    const { shared, ledger: before } = register
     if (before.taken[id]) return { result: { booking: 'confirmed' } }
     if (before.waiting[id]) return { result: { booking: 'waiting' } }
-    const latest = await limited()
-    if (!latest) return { result: { booking: null } }
-    const counted = await countStored(context, payload, form, latest, before, req)
-    let ledger = counted ?? before
-    const wanted = placesFor(latest.definition, readable(response), context.types)
-    const never = tooFullFor(wanted, placeLimits(latest.definition))
-    if (never.length) return { result: { full: never, left: placeLimits(latest.definition), never: true } }
-    let { short, left } = shortFor(latest, ledger, wanted)
-    if (short.length && !tidied) {
+    const latest = await newest()
+    if (!latest || (!shared && !limited(latest))) return { result: { booking: null } }
+    // Whoever picks from a collection books where its places are, or not at all.
+    if (!shared && response.takes && Object.keys(response.takes).length) throw new Error('This form has no part in the register of its choices.')
+    let ledger = await countStored(context, payload, form, latest, shared, before, req) ?? before
+    const wanted = wantedBy(context, form, latest, shared, response)
+    const { limits, documents } = await limitsFor(context, payload, form, latest, register, wanted.pools, req)
+    if (Object.keys(documents).length) ledger = { ...ledger, limits: { ...ledger.limits, ...documents } }
+    const never = wanted.pools.filter((pool) => tooSmall(wanted.amount, limits.get(pool)))
+    if (never.length) return { result: { ...sayFull(wanted, never, leftIn(limits, {})), never: true } }
+    const list = latest.definition.places?.waitingList === true
+    let left = leftNow(limits, ledger.limits, totalsOf(ledger), form, list)
+    if (short(wanted, left).length && !tidied) {
       tidied = true
       // Nobody is sent away because of a request that never finished. In a transaction, there are none.
       if (!req) await settleStarted(context, payload)
-      const fresh = await dropGone(context, payload, form, ledger, req)
-      if (fresh) ({ short, left } = shortFor(latest, ledger = fresh, wanted))
+      const fresh = await dropGone(context, payload, ledger, new Set(short(wanted, left)), req)
+      if (fresh) left = leftNow(limits, (ledger = fresh).limits, totalsOf(ledger), form, list)
     }
-    const entry: Entry = { ...wanted, at: Date.now() }
-    if (!short.length) return { ledger: { ...ledger, taken: { ...ledger.taken, [id]: entry } }, result: { booking: 'confirmed' } }
-    if (latest.definition.places?.waitingList && Object.keys(ledger.waiting).length < LIMITS.places) {
-      return { ledger: { ...ledger, waiting: { ...ledger.waiting, [id]: { ...entry, for: short } } }, result: { booking: 'waiting' } }
+    const missing = short(wanted, left)
+    const entry: Entry = { form: String(form), amount: wanted.amount, pools: wanted.pools, at: Date.now() }
+    // Nothing here can be full, but it can become so later. Then this one counts.
+    if (!missing.length) return { ledger: { ...ledger, taken: { ...ledger.taken, [id]: entry } }, result: { booking: limited(latest) || wanted.pools.some((pool) => typeof limits.get(pool) === 'number') ? 'confirmed' : null } }
+    if (list && Object.keys(ledger.waiting).length < LIMITS.places) {
+      return { ledger: { ...ledger, waiting: { ...ledger.waiting, [id]: { ...entry, for: missing } } }, result: { booking: 'waiting' } }
     }
-    return { ...(ledger !== before && { ledger }), result: { full: short, left } }
+    const { forms, taken, waiting } = ledger
+    // What documents have now isn't worth a write of its own.
+    return { ...((forms !== before.forms || taken !== before.taken || waiting !== before.waiting) && { ledger }), result: sayFull(wanted, missing, left) }
   })
 }
 
@@ -240,8 +430,8 @@ export const placeFrom = async (context: FormsContext, payload: Payload, { form,
 
 /** Takes a response off the register, with its places. With `only`, a place from another attempt stays. With `wait`, it goes back to the waiting list if it came from there. */
 export async function givePlacesBack(context: FormsContext, payload: Payload, { form, id, only, wait }: { form: Id; id: Id; only?: { turn?: string }; wait?: boolean }, req?: PayloadRequest): Promise<void> {
-  if (!(await read(context, payload, form, req))) return
-  await decideOnce(context, payload, form, req, async ({ ledger }) => {
+  if (!(await row(context, payload, String(form), req, { home: true }))) return
+  await decideOnce(context, payload, () => read(context, payload, form, req), req, async ({ ledger }) => {
     const { [id]: found, ...others } = ledger.taken
     const taken = only && found && found.turn !== only.turn ? ledger.taken : others
     const { [id]: before, ...rest } = ledger.waiting
@@ -256,23 +446,30 @@ export async function givePlacesBack(context: FormsContext, payload: Payload, { 
  * Gives a place to someone who waits or whose place was canceled. `over` also
  * when it is full. A place that is still there from before now belongs to this
  * `turn`, so whoever was about to take it back leaves it.
+ *
+ * It doesn't matter whether a document still takes new people: a course whose
+ * sign-up is over can still have a place for the next one who waits.
  */
 export async function grantPlaces(context: FormsContext, payload: Payload, { form, id, turn, over = false }: { form: Id; id: Id; turn: string; over?: boolean }, req?: PayloadRequest): Promise<{ ok: boolean }> {
-  const response = await payload.findByID({ collection: context.slugs.responses, id, ...full, req, select: { answers: true, restricted: true } as never }) as unknown as Answered
-  return decideOnce<{ ok: boolean }>(context, payload, form, req, async ({ ledger: before }) => {
+  const response = await payload.findByID({ collection: context.slugs.responses, id, ...full, req, select: ANSWERED as never }) as unknown as Answered
+  return decideOnce<{ ok: boolean }>(context, payload, () => read(context, payload, form, req), req, async (register) => {
+    const { shared, ledger: before } = register
     const latest = await latestVersion(context, payload, form, req)
     if (!latest) return { result: { ok: true } }
-    const ledger = (placeLimits(latest.definition).size ? await countStored(context, payload, form, latest, before, req) : undefined) ?? before
+    let ledger = (shared || placeLimits(latest.definition).size ? await countStored(context, payload, form, latest, shared, before, req) : undefined) ?? before
     const { [id]: waited, ...waiting } = ledger.waiting
     const had = ledger.taken[id]
-    const wanted = had ?? { ...placesFor(latest.definition, readable(response), context.types), ...(waited && { amount: waited.amount }) }
+    const wanted = had ?? { ...wantedBy(context, form, latest, shared, response), ...(waited && { amount: waited.amount }) }
+    const { limits, documents } = await limitsFor(context, payload, form, latest, register, wanted.pools, req)
+    ledger = { ...ledger, limits: { ...ledger.limits, ...documents } }
     // The team decides who is next, so others who wait don't count.
-    const short = had ? [] : tooFullFor(wanted, placesLeft(placeLimits(latest.definition), countPlaces(Object.values(ledger.taken))))
-    if (short.length && !over) return { result: { ok: false } }
-    return { ledger: { ...ledger, waiting, taken: { ...ledger.taken, [id]: { amount: wanted.amount, picks: wanted.picks, at: Date.now(), turn, ...((waited ?? had?.waited) && { waited: waited ?? had?.waited }) } } }, result: { ok: true } }
+    const missing = had ? [] : short(wanted, leftIn(limits, totalsOf(ledger).taken))
+    if (missing.length && !over) return { result: { ok: false } }
+    return { ledger: { ...ledger, waiting, taken: { ...ledger.taken, [id]: { form: String(form), amount: wanted.amount, pools: wanted.pools, at: Date.now(), turn, ...((waited ?? had?.waited) && { waited: waited ?? had?.waited }) } } }, result: { ok: true } }
   })
 }
 
+/** By names that visitors know: `form`, and `question:choice` for a choice. */
 export interface PlacesNow { limits: Map<string, number>; taken: Map<string, number>; left: Map<string, number>; waiting: number; /** Full, or others wait for it. */ full: string[] }
 
 const lastTidied = new Map<string, number>()
@@ -285,10 +482,12 @@ const isTime = (key: string): boolean => {
 }
 /** How full a form is right now, or undefined when it can't be full. */
 export async function placesNow(context: FormsContext, payload: Payload, form: Id, latest: VersionDoc): Promise<PlacesNow | undefined> {
-  const limits = placeLimits(latest.definition)
-  if (!limits.size) return
+  const own = placeLimits(latest.definition)
+  const offers = offersIn(latest.definition)
+  if (!own.size && !offers) return
   await openRegister(context, payload, form)
-  if (context.options.payments && isTime(`${payload.config.serverURL}:${context.slugs.places}:${form}:paid`)) {
+  const about = `${payload.config.serverURL}:${context.slugs.places}:${form}`
+  if (context.options.payments && isTime(`${about}:paid`)) {
     // A place that nobody paid for is free again, also when the payment service couldn't say so. Whoever opens the form doesn't wait long for it.
     const work = settleOverdue(context, payload, { form, limit: 5 }).then(async (ready) => {
       const { background } = context.options.followUps ?? {}
@@ -298,19 +497,45 @@ export async function placesNow(context: FormsContext, payload: Payload, form: I
     }).catch((error: unknown) => { payload.logger.error({ msg: `[payload-forms] could not look after the payments of form ${form}: ${safeMessage(error)}` }) })
     await Promise.race([work, new Promise((done) => setTimeout(done, 3000).unref())])
   }
-  const ledger = await decideOnce(context, payload, form, undefined, async ({ ledger: before }) => {
-    let ledger = await countStored(context, payload, form, latest, before) ?? before
-    const key = `${payload.config.serverURL}:${context.slugs.places}:${form}`
-    // A full form gets no responses, so nobody else would notice an entry that a crash left behind.
-    if (shortFor(latest, ledger, { amount: 1, picks: [...limits.keys()] }).short.length && isTime(key)) {
-      await settleStarted(context, payload)
-      ledger = await dropGone(context, payload, form, ledger) ?? ledger
-    }
-    return { ...(ledger !== before && { ledger }), result: ledger }
-  }, { once: true })
-  const taken = countPlaces(Object.values(ledger.taken))
-  const { left } = shortFor(latest, ledger, { amount: 1, picks: [] })
-  return { limits, taken, left, waiting: Object.keys(ledger.waiting).length, full: [...left].flatMap(([pool, count]) => (count ? [] : [pool])) }
+  const home = await homeOf(context, payload, form)
+  const shared = home !== undefined
+  const limits = new Map<string, number | null>([...own].map(([pool, max]) => [ownPool(shared, form, pool), max]))
+  for (const [pool, max] of offers?.limits ?? []) limits.set(pool, max)
+  const list = latest.definition.places?.waitingList === true
+  const names = new Map<string, string[]>([...own.keys()].map((pool) => [pool, [ownPool(shared, form, pool)]]))
+  for (const [pick, pools] of offers?.picks ?? []) names.set(pick, pools)
+  // Only the sums, as long as they say everything.
+  const stored = await row(context, payload, home ?? String(form), undefined, { revision: true, totals: true })
+  let totals = stored?.totals ? unseal(context, payload, stored.totals) as Totals : undefined
+  const known = totals?.forms[form]
+  const settled = known?.version === String(latest.id) && known.counted > Date.parse(latest.createdAt) + SETTLED
+  let left = totals ? leftNow(limits, {}, totals, form, list) : undefined
+  // A full form gets no responses, so nobody else would notice an entry that a crash left behind.
+  const stuck = left && short({ amount: 1, pools: [...new Set([...names.values()].flat())] }, left)
+  const tidy = Boolean(stuck?.length) && isTime(about)
+  if (!totals || !left || !settled || tidy) {
+    const ledger = await decideOnce(context, payload, () => read(context, payload, form), undefined, async ({ ledger: before }) => {
+      let ledger = await countStored(context, payload, form, latest, shared, before) ?? before
+      if (tidy) {
+        await settleStarted(context, payload)
+        ledger = await dropGone(context, payload, ledger, new Set(stuck)) ?? ledger
+      }
+      return { ...(ledger !== before && { ledger }), result: ledger }
+    }, { once: true })
+    totals = totalsOf(ledger)
+    left = leftNow(limits, ledger.limits, totals, form, list)
+  }
+  const now: PlacesNow = { limits: new Map(), taken: new Map(), left: new Map(), waiting: totals.waiting.filter((group) => group.form === String(form)).reduce((sum, { count }) => sum + count, 0), full: [] }
+  for (const [name, pools] of names) {
+    // The evening can have room when the course has none. What is left of the tighter one counts.
+    const [tightest] = pools.filter((pool) => typeof limits.get(pool) === 'number').sort((a, b) => left.get(a)! - left.get(b)!)
+    if (tightest === undefined) continue
+    now.limits.set(name, limits.get(tightest)!)
+    now.taken.set(name, totals.taken[tightest] ?? 0)
+    now.left.set(name, left.get(tightest)!)
+    if (!left.get(tightest)) now.full.push(name)
+  }
+  return now
 }
 
 const TIDY = 50
@@ -319,18 +544,24 @@ const TIDY = 50
  * should see the right numbers for the others too. Sites with many such forms get to all of them in turns.
  */
 export async function tidyRegisters(context: FormsContext, payload: Payload): Promise<void> {
-  const { totalDocs } = await payload.count({ collection: context.slugs.places, overrideAccess: true })
+  // Those that only name another register have nothing of their own.
+  const where = { home: { exists: false } }
+  const { totalDocs } = await payload.count({ collection: context.slugs.places, where, overrideAccess: true })
   // Not by the clock: a task that runs every hour would always see the same ones.
   const page = 1 + Math.floor(Math.random() * Math.ceil(totalDocs / TIDY))
-  const { docs } = await payload.find({ collection: context.slugs.places, limit: TIDY, page, sort: 'id', select: {}, ...full })
+  const { docs } = await payload.find({ collection: context.slugs.places, where, limit: TIDY, page, sort: 'id', select: {}, ...full })
   for (const { id } of docs as { id: string }[]) {
+    const find = async (): Promise<Register | undefined> => {
+      const found = await row(context, payload, id)
+      return found && !found.home ? { id, shared: id.startsWith('shared/'), revision: found.revision, ledger: unpack(context, payload, id, found.ledger) } : undefined
+    }
     try {
-      await decideOnce(context, payload, id, undefined, async ({ ledger: before }) => {
-        const ledger = await dropGone(context, payload, toId(context, payload, id)!, before)
+      await decideOnce(context, payload, find, undefined, async ({ ledger: before }) => {
+        const ledger = await dropGone(context, payload, before)
         return { ...(ledger && { ledger }), result: undefined }
       }, { once: true })
     } catch (error) {
-      payload.logger.error({ msg: `[payload-forms] could not tidy the places of form ${id}: ${safeMessage(error)}` })
+      payload.logger.error({ msg: `[payload-forms] could not tidy the places in ${id}: ${safeMessage(error)}` })
     }
   }
 }
@@ -345,10 +576,13 @@ export const placesCollection = (slug: string): CollectionConfig => ({
   ...withoutAuthors,
   lockDocuments: false,
   fields: [
-    // The id of the form.
+    // The id of the form, of a shared register, or of a document whose places are in one.
     idField,
+    // The shared register that decides instead of this one. Then there is nothing else here.
+    { name: 'home', type: 'text' },
     // Goes up with every change.
     { name: 'revision', type: 'number', required: true },
     { name: 'ledger', type: 'json', required: true },
+    { name: 'totals', type: 'json' },
   ],
 })

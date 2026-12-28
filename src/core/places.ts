@@ -1,4 +1,4 @@
-import type { Answers, Choice, FormDefinition, LocalizedText, QuestionTypes } from './types.js'
+import type { Answers, Choice, FormDefinition, LocalizedText, Question, QuestionTypes } from './types.js'
 import { own } from './util.js'
 
 /*
@@ -43,6 +43,10 @@ export function placeLimits({ places, pages }: FormDefinition): Map<string, numb
   }
   return limits
 }
+
+/** The questions whose choices come from a collection of the site. */
+export const sourcedQuestions = ({ pages }: Pick<FormDefinition, 'pages'>): (Question & { settings: { choicesFrom: string } })[] =>
+  pages.flatMap(({ questions }) => questions.filter((question): question is Question & { settings: { choicesFrom: string } } => typeof question.settings?.choicesFrom === 'string'))
 
 /** What a response takes, from the answers the server has accepted. Also of choices without a limit: they can get one later. */
 export function placesFor(definition: FormDefinition, answers: Answers, types: QuestionTypes): PlacesTaken {
