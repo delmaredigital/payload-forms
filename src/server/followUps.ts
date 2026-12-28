@@ -197,7 +197,11 @@ async function run(context: FormsContext, payload: Payload, { id, form: formId, 
   const questions = readAnswers(version.definition, answers, types, answersLocale, followUp.type === 'email' ? yesNo : undefined).map((question) => ({ ...question, ...(Object.hasOwn(chosen, question.id) && { chosen: chosen[question.id]! }), ...(restricted.includes(question.id) && { restricted: true as const }) }))
   // Kept for the caller, which must not write any of it into an error message.
   const remember = (value: unknown): void => { if (typeof value === 'string') typed.push(value); else if (typeof value === 'object' && value) Object.values(value).forEach(remember) }
-  questions.forEach(({ answer, text }) => { remember(answer); remember(text) })
+  questions.forEach(({ answer, text, chosen: picked = {} }) => {
+    remember(answer); remember(text)
+    // The other languages too, and the document behind it.
+    for (const { label, document, choice } of Object.values(picked)) { remember(label); remember(String(document.value)); if (choice !== undefined) remember(String(choice)) }
+  })
 
   if (followUp.type === 'email') {
     const toVisitor = 'question' in followUp.to

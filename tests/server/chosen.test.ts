@@ -177,6 +177,26 @@ describe('later', () => {
     expect(questions.find((question: any) => question.id === 'course')).toMatchObject({ picks: [[one, 2], [two, 1]], labels: { [one]: { en: 'New name', de: 'Neuer Name' }, [two]: 'Deleted' } })
   })
 
+  it('an error never says what they picked, in any language or by its id', async () => {
+    const errors: string[] = []
+    vi.spyOn(site.payload.logger, 'error').mockImplementation(((entry: { msg: string }) => { errors.push(entry.msg) }) as never)
+    const made = await course({ title: 'Silent retreat', german: 'Stille Tage' })
+    const id = await form([{ id: 'a', type: 'action', action: 'crm', inputs: {} } as FollowUp])
+    const pick = await pickOf(id, made)
+    crm.mockImplementationOnce(async ({ response }) => {
+      const { label, document } = Object.values(response.questions[1]!.chosen!)[0]!
+      throw new Error(`refused ${JSON.stringify(label)} for ${document.value}, ${pick}`)
+    })
+    expect((await send(id, { [pick]: 'Silent retreat' }, { locale: 'en' })).body).toEqual({ ok: true })
+    const { docs: [delivery] } = await site.payload.find({ collection: 'form-deliveries', where: { form: { equals: id } }, ...full } as never) as unknown as { docs: { error: string }[] }
+    const said = [delivery!.error, ...errors].join()
+    expect(said).toContain('refused')
+    expect(said).not.toMatch(/Silent|Stille/)
+    expect(said).not.toContain(pick)
+    // Numbers of one or two digits say nothing, and taking them out would spoil every message.
+    if (String(made.id).length > 2) expect(said).not.toContain(String(made.id))
+  })
+
   it('a record links to the course itself, where the field is a relationship', async () => {
     const [made, other] = [await course({ title: 'Linked', evenings: [{ id: 'a', name: 'A' }, { id: 'b', name: 'B' }] }), await course({ title: 'Other' })]
     const made_ = ['course', 'courses', 'thing', 'title'].map((name) => ({ id: name, type: 'action', action: `to-${name}`, inputs: { [name]: 'course' } })) as unknown as FollowUp[]
