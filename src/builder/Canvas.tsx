@@ -68,7 +68,7 @@ export function Canvas() {
       <Frame design={definition.design && { ...definition.design, display: 'page' }} look={page} context={context} fonts={stacks}>
         {page.showWhen && <div><button type="button" className="pfb-tag" style={{ border: 0 }} onClick={() => select(page.id)}>{t('Page shows when {rule}', { rule: sayRule(page.showWhen, words) })}</button></div>}
         <StepView
-          step={{ page, questions }} values={{}} errors={{}} onAnswer={() => {}} context={context}
+          step={{ page, questions: ops.withPlaceholders(questions) }} values={{}} errors={{}} onAnswer={() => {}} context={context}
           wrap={(question, field) => (
             <div key={question.id} className="pfb-q" data-half={question.width === 'half'} data-on={question.id === selected} data-source={sources.has(question.id)}>
               {question.hidden && <div className="pfb-tag">{question.link ? t('Hidden from visitors. A link answers it.') : t('Hidden from visitors')}</div>}

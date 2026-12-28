@@ -6,7 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { Builder, type BuilderProps, type SaveResult } from '../../src/builder/Builder.js'
 import * as ops from '../../src/builder/ops.js'
 import type { Draft } from '../../src/builder/useDraft.js'
-import { defaultQuestionTypes as types, validateDefinition, type FormDefinition, type Question } from '../../src/core/index.js'
+import { defaultQuestionTypes as types, validateDefinition, type FollowUp, type FormDefinition, type Question } from '../../src/core/index.js'
 import { NEEDS_COPY } from '../../src/core/places.js'
 
 /* Choices that come from a collection of the site, in the builder. */
@@ -52,7 +52,7 @@ describe('choices from a collection', () => {
   it('say so when nothing is on offer, or when they can’t be looked up', async () => {
     open(form(sourced))
     await user.selectOptions(from(), 'Trips')
-    expect(await settings().findByText('Nothing. Visitors see that there is nothing to choose right now.')).toBeTruthy()
+    expect(await settings().findByText('No choices are available right now.')).toBeTruthy()
     await user.selectOptions(from(), 'Broken')
     expect(await settings().findByText(offer.broken.problem)).toBeTruthy()
     // Not the same as nothing.
@@ -60,6 +60,48 @@ describe('choices from a collection', () => {
     cleanup()
     open(form(sourced), { loadChoices: async () => undefined })
     expect(await settings().findByText('The choices couldn’t be looked up. Try again later.')).toBeTruthy()
+  })
+
+  it.each([['is gone from the site', async () => ({ trips: { choices: [] } })], ['can’t be asked', async () => { throw new Error('offline') }]])('never load forever when the collection %s', async (_, loadChoices) => {
+    open(form(sourced), { loadChoices: loadChoices as never })
+    await waitFor(() => expect(settings().queryByText('Loading…')).toBeNull())
+    expect(settings().getByText(/^(This site no longer offers|The choices couldn’t)/)).toBeTruthy()
+    // The test says why it can't show the question.
+    await user.click(screen.getByRole('button', { name: 'Test' }))
+    expect(within(screen.getByRole('main')).getByText(/^(This site no longer offers|The choices couldn’t)/)).toBeTruthy()
+  })
+
+  it('are in the design too', async () => {
+    open(form(sourced))
+    await settings().findByText('Pottery')
+    await user.click(screen.getByRole('button', { name: 'Design' }))
+    expect(within(screen.getByRole('main')).getByText('Pottery')).toBeTruthy()
+  })
+
+  it('only offer comparing once there is something to compare with', async () => {
+    const { save } = open(form({ ...sourced, settings: { choicesFrom: 'trips' } }, note()))
+    await settings().findByText('No choices are available right now.')
+    await user.click(screen.getByRole('button', { name: 'Edit “Note”' }))
+    await user.click(screen.getByRole('button', { name: 'Only when…' }))
+    expect([...screen.getByRole<HTMLSelectElement>('combobox', { name: 'Condition' }).options].map(({ value }) => value)).toEqual(['answered', 'notAnswered'])
+    await user.selectOptions(screen.getByRole('combobox', { name: 'Condition' }), 'is not answered')
+    await waitFor(() => expect(save.mock.lastCall![0].definition.pages[0]!.questions[1]!.showWhen!.conditions).toEqual([{ question: 'course', operator: 'notAnswered' }]), { timeout: 3000 })
+  })
+
+  it('have emails that compared the old choices set again, and one undo brings all of it back', async () => {
+    const followUps: FollowUp[] = [{ id: 'f', type: 'email', to: { addresses: ['team@example.com'] }, subject: 'New', message: 'Hello', when: { match: 'all', conditions: [{ question: 'course', operator: 'is', value: '1-x' }] } }]
+    const { save } = open(form(sourced, note('1-x')), { initial: { title: 'Sign-up', definition: form(sourced, note('1-x')), acceptingResponses: true, closesAt: null, template: false, followUps } })
+    await settings().findByText('Pottery')
+    await user.selectOptions(from(), 'Trips')
+    expect(screen.getByText('What happens after someone sends the form depends on this question. Check it under Settings.')).toBeTruthy()
+    // Still there, but not without its condition: then everyone would get it.
+    await waitFor(() => expect((save.mock.lastCall![0].followUps![0] as any).when.conditions).toEqual([{ question: 'course', operator: 'is' }]), { timeout: 3000 })
+    save.mockClear()
+    await user.click(screen.getByRole('button', { name: 'Publish' }))
+    expect(await screen.findByRole('list', { name: 'Fix these before publishing' })).toBeTruthy()
+    expect(save).not.toHaveBeenCalled()
+    await user.click(screen.getByRole('button', { name: 'Undo' }))
+    await waitFor(() => { const draft = save.mock.lastCall![0]; expect(draft.followUps).toEqual(followUps); expect(draft.definition).toEqual(form(sourced, note('1-x'))) }, { timeout: 3000 })
   })
 
   it('aren’t mentioned on a site without collections', () => {
@@ -93,6 +135,8 @@ describe('choices from a collection', () => {
     await user.click(screen.getByRole('button', { name: 'Test' }))
     expect(loadChoices.mock.calls.length).toBe(before + 1)
     expect(await screen.findByRole('radio', { name: 'Pottery' })).toBeTruthy()
+    await user.click(screen.getByRole('button', { name: 'Start over' }))
+    expect(loadChoices.mock.calls.length).toBe(before + 2)
   })
 
   it('offers to duplicate a form that can’t change to them anymore', async () => {
@@ -112,6 +156,19 @@ describe('changing where choices come from', () => {
     expect(next.pages[0]!.questions.map(({ showWhen }) => showWhen?.conditions.length)).toEqual([undefined, undefined, 1])
     const other = ops.setSource(form(sourced, note('1-x')), 'course', 'trips', [], types)
     expect(other.pages[0]!.questions[1]!.showWhen).toBeUndefined()
+  })
+  it('never leaves a price without its amounts unnoticed', () => {
+    const total: Question = { id: 'total', type: 'calculation', label: 'Total', settings: { start: 5, parts: [{ question: 'course', values: { a: 20 } }] } }
+    expect(validateDefinition(form(typed, total))).toEqual([])
+    const switched = ops.setSource(form(typed, total), 'course', 'courses', [], types)
+    expect(validateDefinition(switched).map(({ message }) => message)).toEqual(['The calculation has no value for any of the choices of a question.'])
+    // Nor when it is a list again.
+    expect(validateDefinition(ops.setSource(switched, 'course', undefined, ['x', 'y'], types))).toHaveLength(1)
+  })
+  it.each([typed, sourced])('takes comparisons with choices out when the question has none anymore', (question) => {
+    const id = question === typed ? 'a' : '1-x'
+    const next = ops.changeType(form(question, note(id)), 'course', 'shortText', types, [])
+    expect(next.pages[0]!.questions[1]!.showWhen).toBeUndefined()
   })
   it('stays when the question becomes another kind, and goes when it has no choices', () => {
     expect(ops.findQuestion(ops.changeType(form(sourced), 'course', 'checkboxes', types, ['x', 'y']), 'course')!.question.settings).toEqual({ choicesFrom: 'courses' })

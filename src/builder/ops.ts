@@ -1,6 +1,6 @@
 import {
   CALCULATION, canBeFull, canLink, createQuestionTypes, defaultQuestionTypes, isLinkName, linkedQuestions, OPERATORS, PAYMENT_CURRENCIES, paymentLimits, sourcedQuestions, sourcesOf,
-  type CalculationSettings, type Choice, type Condition, type FormDefinition, type LocalizedText, type Page, type Payment, type Places, type Question, type QuestionType, type QuestionTypes, type Rule,
+  type CalculationSettings, type Choice, type Condition, type FollowUp, type FormDefinition, type LocalizedText, type Page, type Payment, type Places, type Question, type QuestionType, type QuestionTypes, type Rule,
 } from '../core/index.js'
 import { pruneParts } from '../core/calculation.js'
 import { valueFits } from '../core/validate.js'
@@ -176,7 +176,8 @@ export function changeType(definition: FormDefinition, id: string, type: string,
   // They come from a collection, so there are none of its own.
   if (settings.choicesFrom !== undefined) delete (settings as Record<string, unknown>).choices
   const bothMissing = next.checkSettings?.(settings)
-  return prunePlaces(pruneRules(updateQuestion(definition, id, {
+  const asked = isChoice(question.type, types) && !isChoice(type, types) ? withoutComparisons(definition, id) : definition
+  return prunePlaces(pruneRules(updateQuestion(asked, id, {
     type, settings: Object.keys(settings).length && !bothMissing ? settings : Object.keys(fresh).length ? fresh : undefined,
     ...(next.kind === 'none' && { required: undefined, restricted: undefined }),
     ...(!canLink(next) && { link: undefined }),
@@ -286,9 +287,26 @@ export function setSource(definition: FormDefinition, id: string, source: string
   const before = findQuestion(definition, id)?.question.settings?.choicesFrom
   if (before === source) return definition
   const next = updateSettings(definition, id, source === undefined ? { choicesFrom: undefined, ...startQuestion('radio', '', choiceLabels).settings } : { choicesFrom: source, choices: undefined })
-  // A rule or a price about one of the choices from before means nothing now.
-  const about = (rule: Rule) => { const conditions = rule.conditions.filter(({ question, value }) => question !== id || value === undefined); return conditions.length ? { ...rule, conditions } : undefined }
-  return prunePlaces(pruneRules(mapRules(next, about), types, new Set([id])), types)
+  return prunePlaces(pruneRules(withoutComparisons(next, id), types, new Set([id])), types)
+}
+/** Takes out what rules compare with the answers of a question, which mean something else from now on. */
+const withoutComparisons = (definition: FormDefinition, id: string): FormDefinition => mapRules(definition, (rule) => {
+  const conditions = rule.conditions.filter(({ question, value }) => question !== id || value === undefined)
+  return conditions.length ? { ...rule, conditions } : undefined
+})
+const isChoice = (type: string | undefined, types: QuestionTypes) => ['choice', 'choices'].includes(types.get(type ?? '')?.kind ?? '')
+/**
+ * The follow-ups after a question got other answers, such as choices from another collection. What they compared has
+ * to be chosen again: with the old choice, an email might never go out, and without the condition, everyone would get it.
+ */
+export function askAgain(followUps: FollowUp[] | undefined, before: FormDefinition, after: FormDefinition, types: QuestionTypes): FollowUp[] | undefined {
+  const changed = new Set(listQuestions(before).filter(({ question }) => {
+    const now = findQuestion(after, question.id)?.question
+    return now && isChoice(question.type, types) && (!isChoice(now.type, types) || question.settings?.choicesFrom !== now.settings?.choicesFrom)
+  }).map(({ question }) => question.id))
+  const compares = ({ question, value }: Condition) => changed.has(question) && value !== undefined
+  if (!followUps?.some(({ when }) => when?.conditions.some(compares))) return followUps
+  return followUps.map((followUp) => (followUp.when?.conditions.some(compares) ? { ...followUp, when: { ...followUp.when, conditions: followUp.when.conditions.map((condition) => (compares(condition) ? patch(condition, { value: undefined }) : condition)) } } : followUp))
 }
 
 /** The form as it is now, with what the collections offer. Only to show it: these choices are never stored. */
@@ -301,6 +319,10 @@ export const withOffered = (definition: FormDefinition, offered: Readonly<Record
     return choices ? { ...question, settings: { ...question.settings, choices } } : question
   }) })),
 } : definition)
+
+/** The same with something in the place of choices that aren't known yet, so that nothing moves when they come. */
+export const withPlaceholders = (questions: readonly Question[]): Question[] => questions.map((question) => (question.settings?.choicesFrom !== undefined && !question.settings.choices
+  ? { ...question, settings: { ...question.settings, choices: ['1', '2', '3'].map((id) => ({ id, label: '…' })) } } : question))
 
 /* Places */
 

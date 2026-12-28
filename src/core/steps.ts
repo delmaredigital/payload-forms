@@ -10,6 +10,9 @@ export interface Step {
 
 const isContent = ({ type }: Question) => type === 'statement' || type === 'image' || type === 'video' || type === CALCULATION
 
+/** Its collection offers nothing right now, and nobody has to answer it. */
+const isIdle = ({ required, settings }: Question) => !required && settings?.choicesFrom !== undefined && Array.isArray(settings.choices) && !settings.choices.length
+
 /**
  * The steps a visitor goes through with their current answers. One question at
  * a time, headings and pictures stay with the question after them, and two
@@ -18,7 +21,7 @@ const isContent = ({ type }: Question) => type === 'statement' || type === 'imag
 export function getSteps(definition: FormDefinition, seen: Pick<Evaluation, 'pages' | 'questions'>): Step[] {
   return definition.pages.flatMap((page): Step[] => {
     if (!seen.pages.has(page.id)) return []
-    const questions = page.questions.filter(({ id, hidden }) => seen.questions.has(id) && !hidden)
+    const questions = page.questions.filter((question) => seen.questions.has(question.id) && !question.hidden && !isIdle(question))
     if (!questions.length) return []
     if (definition.design?.display !== 'question') return [{ page, questions }]
     const steps: Question[][] = []

@@ -36,6 +36,7 @@ const IN_SETTINGS = new Set(['followUps', 'places', 'payment'])
 const noOptions = {}
 const noSources: readonly { name: string; label: string }[] = []
 const FAILED = mark('The choices couldn’t be looked up. Try again later.')
+const REMOVED = mark('This site no longer offers this collection. Choose another one, or type a list.')
 const noExtensions: readonly AdminExtension[] = []
 
 /** What a site can add to the builder. Give the visitor's form the same types, components and fonts. */
@@ -125,6 +126,7 @@ export function Builder(props: BuilderProps) {
   const [asking, setAsking] = useState<'unpublish' | 'delete'>()
   const [full, setFull] = useState(false)
   const [device, setDevice] = useState('desktop')
+  /** Goes up with each test. */
   const [attempt, setAttempt] = useState(0)
   /** What the link says, while testing. */
   const [given, setGiven] = useState<Given>({})
@@ -145,16 +147,19 @@ export function Builder(props: BuilderProps) {
 
   /* Choices from a collection */
   const { loadChoices, sources = noSources } = props
-  const [offered, setOffered] = useState<Record<string, Offered>>({})
+  /** Undefined until something was answered, or nothing could be. */
+  const [found, setFound] = useState<Record<string, Offered> | 'failed'>()
+  const from = [...new Set(sourcedQuestions(definition).map(({ settings }) => settings.choicesFrom))].join()
+  const offered = useMemo<Record<string, Offered>>(() => (!found ? {} : { ...Object.fromEntries(from.split(',').map((name) => [name, { problem: found === 'failed' ? FAILED : REMOVED }])), ...(found !== 'failed' && found) }), [found, from])
   const filled = useMemo(() => ops.withOffered(definition, offered), [definition, offered])
-  const usesSources = sourcedQuestions(definition).length > 0
+  const usesSources = from !== ''
   // Again for each test: what is on offer changes all the time.
   useEffect(() => {
     if (!usesSources || !loadChoices) return
     let gone = false
-    void loadChoices().then((found) => { if (!gone) setOffered(found ?? Object.fromEntries(sources.map(({ name }) => [name, { problem: FAILED }]))) })
+    void loadChoices().catch(() => undefined).then((next) => { if (!gone) setFound(next ?? 'failed') })
     return () => { gone = true }
-  }, [usesSources, loadChoices, sources, mode === 'test'])
+  }, [usesSources, loadChoices, attempt])
 
   /* Saving */
   const failure = useRef('')
@@ -188,13 +193,19 @@ export function Builder(props: BuilderProps) {
   const stacks = useMemo(() => Object.fromEntries(Object.entries(fonts).map(([name, { stack }]) => [name, stack])), [fonts])
   const context = useMemo<FormContext>(() => ({ locale, fallbackLocale: defaultLocale, texts: createTexts(messages), messages, origin, types, components }), [locale, defaultLocale, messages, origin, types, components])
   // Newer than `definition` while several changes come before the next render. Each has to start from the one before it.
+  const [followUps, typesNow] = [useRef(draft.followUps), useRef(types)]
+  followUps.current = draft.followUps
+  typesNow.current = types
   const newest = useRef(definition)
   newest.current = definition
   const edit = useCallback<Editor['edit']>((update, tag) => {
     if (props.readOnly) return
-    const next = newest.current = update(newest.current)
-    change({ definition: next }, tag)
-  }, [change, props.readOnly])
+    const before = newest.current
+    const next = newest.current = update(before)
+    if (ops.askAgain(followUps.current, before, next, typesNow.current) !== followUps.current) setNotice(t('What happens after someone sends the form depends on this question. Check it under Settings.'))
+    // Together, so that one undo brings both back.
+    change((draft) => ({ definition: next, followUps: ops.askAgain(draft.followUps, before, next, typesNow.current) }), tag)
+  }, [change, props.readOnly, t])
   const editor = useMemo<Editor>(() => {
     const words = { definition: filled, types, locale, fallback: defaultLocale, t }
     return {
@@ -401,6 +412,7 @@ export function Builder(props: BuilderProps) {
               {mode === 'test' && (
                 <>
                 <div className="pfb-stage__tools" style={{ justifyContent: 'flex-end' }}><Segments label={t('Screen size')} value={device} options={devices(t)} onChange={setDevice} /></div>
+                {from.split(',').flatMap((name) => offered[name]?.problem ?? []).slice(0, 1).map((problem) => <p key={problem} role="alert" className="pfb-problem">{t.message(problem)}</p>)}
                 <Device device={device}>
                   <PayloadForm
                     key={`${attempt}:${JSON.stringify(given)}`} form={{ id: 'test', version: 1, definition: filled, checks: checksOf(draft.followUps, props.actions ?? []), ...(connection?.ready && { payment: { test: connection.test } }) }} answerChecks={answerChecks} locale={locale} fallbackLocale={defaultLocale} questionTypes={allTypes} components={components} fonts={stacks} messages={messages}

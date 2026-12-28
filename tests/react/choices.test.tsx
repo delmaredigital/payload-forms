@@ -115,6 +115,12 @@ describe('a visitor', () => {
     expect(screen.queryByRole('heading', { name: 'This is no longer available' })).toBeNull()
   })
 
+  it('isn’t shown an optional question that has nothing to choose, nor its empty page', () => {
+    render(<PayloadForm form={form([])} send={async () => changed} />)
+    expect(screen.queryByText('Course')).toBeNull()
+    expect(screen.getByRole('textbox', { name: 'Note' })).toBeTruthy()
+  })
+
   it.each(['radio', 'dropdown', 'checkboxes'])('sees that there is nothing to choose right now (%s)', async (type) => {
     render(<PayloadForm form={form([], { type, required: true })} send={async () => changed} />)
     expect(screen.getByText('There is nothing to choose right now. Please try again later.')).toBeTruthy()

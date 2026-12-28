@@ -15,7 +15,7 @@ function ValueInput({ condition, source, onChange }: { condition: Condition; sou
   const choices: Choice[] = [...offered, ...gone.map((id) => ({ id, label: source.settings?.choices ? t('No longer offered') : '…' }))]
   const name = (choice: Choice) => plain(choice.label, words.locale, words.fallback) || t('Untitled choice')
   if (takesList(condition.operator)) {
-    const picked = condition.value as string[]
+    const picked = (condition.value ?? []) as string[]
     return (
       <div role="group" aria-label={t('Choices')} className="pfb-rule__list">
         {choices.map((choice) => (
@@ -29,7 +29,7 @@ function ValueInput({ condition, source, onChange }: { condition: Condition; sou
     )
   }
   if (kind === 'choice' || kind === 'choices') {
-    return <Select aria-label={t('Choice')} value={String(condition.value ?? '')} options={choices.map((choice) => ({ value: choice.id, label: name(choice) }))} onChange={(value) => onChange({ ...condition, value })} />
+    return <Select aria-label={t('Choice')} value={String(condition.value ?? '')} options={[...(condition.value === undefined ? [{ value: '', label: t('Choose one') }] : []), ...choices.map((choice) => ({ value: choice.id, label: name(choice) }))]} onChange={(value) => { if (value) onChange({ ...condition, value }) }} />
   }
   if (kind === 'number') {
     return <input className="pfb-input" aria-label={t('Number')} type="number" step="any" value={typeof condition.value === 'number' ? condition.value : ''} onChange={(event) => onChange({ ...condition, value: Number.isFinite(event.target.valueAsNumber) ? event.target.valueAsNumber : undefined })} />
@@ -63,6 +63,8 @@ export function RuleFields({ rule, sources: earlier, onChange: set, label, sente
         const source = earlier.find((question) => question.id === condition.question)
         const kind = (source && types.get(source.type)?.kind) ?? 'none'
         const choices = (source?.settings?.choices ?? []) as Choice[]
+        // Without choices, there is nothing to compare with.
+        const comparable = (kind !== 'choice' && kind !== 'choices') || choices.length > 0
         return (
           <div key={index} className="pfb-rule" role="group" aria-label={t('Condition {number}', { number: index + 1 })}>
             <Select
@@ -71,12 +73,12 @@ export function RuleFields({ rule, sources: earlier, onChange: set, label, sente
             />
             {source && (
               <Select
-                aria-label={t('Condition')} value={condition.operator} options={operatorOrder[kind].map((operator) => ({ value: operator, label: sayOperator(operator, t) }))}
+                aria-label={t('Condition')} value={condition.operator} options={operatorOrder[kind].filter((operator) => !needsValue(operator) || comparable || operator === condition.operator).map((operator) => ({ value: operator, label: sayOperator(operator, t) }))}
                 onChange={(value) => {
                   const operator = value as Condition['operator']
                   const old = Array.isArray(condition.value) ? condition.value[0] : condition.value
                   const first = kind === 'choice' || kind === 'choices' ? old ?? choices[0]?.id : old
-                  setCondition(index, ops.patch({ question: condition.question, operator } as Condition, { value: !needsValue(operator) ? undefined : takesList(operator) ? [String(first)] : first }))
+                  setCondition(index, ops.patch({ question: condition.question, operator } as Condition, { value: !needsValue(operator) ? undefined : takesList(operator) ? (first === undefined ? undefined : [String(first)]) : first }))
                 }}
               />
             )}

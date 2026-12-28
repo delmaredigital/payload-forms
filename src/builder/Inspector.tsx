@@ -113,7 +113,7 @@ function ChoicesOf({ question }: { question: Question }) {
       {from === undefined ? <Choices question={question} /> : problem ? <p className="pfb-problem">{t.message(problem)}</p> : (
         <div>
           <div className="pfb-label">{t('On offer now')}</div>
-          {!choices ? <p className="pfb-hint">{t('Loading…')}</p> : choices.length ? <ul className="pfb-offered">{choices.map(({ id, label }) => <li key={id}>{plain(label, words.locale, words.fallback)}</li>)}</ul> : <p className="pfb-hint">{t('Nothing. Visitors see that there is nothing to choose right now.')}</p>}
+          {!choices ? <div className="pfb-offered pfb-offered--waiting"><span className="pfb-sr">{t('Loading…')}</span><i /><i /><i /></div> : choices.length ? <ul className="pfb-offered">{choices.map(({ id, label }) => <li key={id}>{plain(label, words.locale, words.fallback)}</li>)}</ul> : <p className="pfb-hint">{t('No choices are available right now.')}</p>}
           <p className="pfb-hint">{t('Names and places are changed in the collection. A waiting list is under Settings.')}</p>
         </div>
       )}
