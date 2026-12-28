@@ -644,6 +644,24 @@ describe('a register that a server with 0.1 has tidied', () => {
     expect(await send(third, [pick])).toMatchObject({ ok: false })
     expect(await decide((await responses(one))[0], 'confirmed')).toMatchObject({ booking: 'confirmed' })
   })
+
+  it('keeps the forms of those who are still in it', async () => {
+    const own = await build()
+    const made = await course({ title: 'Young', places: 1 }, own)
+    const [one, two] = [await form(signUp(waitingList), {}, own), await form(signUp(), {}, own)]
+    const pick = choiceId(made)
+    await send(one, [pick], {}, own); await send(one, [pick], {}, own)
+    // 0.1 only takes out who is older than ten minutes. It leaves the others as they are, and puts its version back.
+    const row = (await rows(own)).find(({ id }) => id === 'shared/main/')
+    await own.payload.db.updateOne({ collection: 'form-places', id: 'shared/main/', data: { revision: row.revision + 1, ledger: { ...row.ledger, version: '', counted: 0 } } } as never)
+    expect(await decide((await responses(one, own))[0], 'canceled', {}, own)).toMatchObject({ ok: true })
+    // Whoever waits comes first, by the rules of the form they came from.
+    expect((await offered(two, own)).places!.full).toContain(`course:${pick}`)
+    expect(await send(two, [pick], {}, own)).toMatchObject({ ok: false, answers: { course: { code: 'choiceFull' } } })
+    const { taken, waiting } = await ledger(own)
+    expect([...Object.values(taken), ...Object.values(waiting)].map((entry: any) => entry.form)).toEqual([String(one)])
+    expect(await decide((await responses(one, own))[1], 'confirmed', {}, own)).toMatchObject({ booking: 'confirmed' })
+  })
 })
 
 describe('a course without places', () => {

@@ -129,8 +129,9 @@ const UNKNOWN = ''
 function before020(form: string, ledger: Record<string, unknown>): Partial<Ledger> {
   if (ledger.version === undefined) return ledger
   const { version, counted, forms, limits, taken = {}, waiting = {} } = ledger as { version: string; counted: number; forms?: unknown; limits?: Ledger['limits']; taken?: Record<string, never>; waiting?: Record<string, never> }
-  type Old = Omit<Entry, 'form' | 'pools' | 'waited'> & { picks?: string[]; pools?: string[]; waited?: Old }
-  const now = ({ picks = [], pools = [FORM_POOL, ...picks], waited, ...entry }: Old): Entry => ({ ...entry, form, pools, ...(waited && { waited: now(waited) as Waiting }) })
+  // One that 0.2 wrote has a form already. In a shared register, `form` is the id of the register.
+  type Old = Omit<Entry, 'form' | 'pools' | 'waited'> & { form?: string; picks?: string[]; pools?: string[]; waited?: Old }
+  const now = ({ picks = [], pools = [FORM_POOL, ...picks], waited, ...entry }: Old): Entry => ({ form, ...entry, pools, ...(waited && { waited: now(waited) as Waiting }) })
   const all = (entries: Record<string, never>) => Object.fromEntries(Object.entries(entries).map(([id, entry]) => [id, now(entry)]))
   return { forms: forms ? Object.fromEntries(Object.keys(forms).map((id) => [id, { version: UNKNOWN, counted: 0 }])) : version ? { [form]: { version, counted } } : {}, ...(limits && { limits }), taken: all(taken), waiting: all(waiting) as Record<string, Waiting> }
 }
