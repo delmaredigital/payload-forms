@@ -259,6 +259,8 @@ export function createEndpoints(context: FormsContext): Endpoint[] {
           else if (!(await cancel(context, payload, created.id))) return await repeated() ?? refuse(req, 'unavailable')
           // The limit can be newer than what this request began with.
           if (done.refused === 'full') return refuseFull(req, ((await latestVersion(context, payload, form.id)) ?? latest).definition, done)
+          // Another copy of this request removed it. No answer is wrong, and trying again works.
+          if (done.refused === 'canceled') return refuse(req, 'unavailable')
           return refuse(req, 'invalidAnswers', Object.fromEntries(Object.keys(answers).filter((id) => fileQuestions.has(id)).map((id) => [id, { code: 'fileMissing' }])))
         }
         const wrong = await save({ req, form, response: { id: created.id, answers: structuredClone(answers), ...(Object.keys(chosen).length > 0 && { chosen: structuredClone(chosen) }), ...(locale && { locale }), ...((done.booking === 'confirmed' || done.booking === 'waiting') && { booking: done.booking }), ...(payment && { payment: { amount: payment.paymentAmount, currency: payment.paymentCurrency } }) } }, latest.extensions, own, starts)

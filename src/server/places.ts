@@ -424,8 +424,10 @@ export async function takePlaces(context: FormsContext, payload: Payload, { form
     const there = stored.taken[id]
     if (there) {
       // It was only counted, and has to ask now. Unless another request has accepted it since.
-      const open = there.free && (await payload.findByID({ collection: context.slugs.responses, id, disableErrors: true, ...full, req, select: { state: true } as never }) as unknown as Answered | null)?.state === 'open'
-      if (!open) return { result: { booking: 'confirmed' } }
+      const state = there.free && (await payload.findByID({ collection: context.slugs.responses, id, disableErrors: true, ...full, req, select: { state: true } as never }) as unknown as Answered | null)?.state
+      // Another request is about to look at the limits again. Nobody has decided anything about its place.
+      if (state === 'free') return { result: { booking: null, free: true } }
+      if (state !== 'open') return { result: { booking: 'confirmed' } }
       const { [id]: _, ...others } = stored.taken
       before = { ...stored, taken: others }
     }

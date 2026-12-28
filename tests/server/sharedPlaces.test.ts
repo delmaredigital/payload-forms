@@ -456,6 +456,56 @@ describe('a form that starts to share', () => {
     }
   })
 
+  it('gives one place once when a copy slept while the first request was free, counted, and had to ask again', async () => {
+    // In a transaction nobody sees the response yet, so some of this can't happen there. Then nobody waits for it.
+    const gate = () => { let open!: () => void; const passed = new Promise<void>((done) => { open = done; setTimeout(done, 1500) }); return { open, passed } }
+    vi.spyOn(site.payload, 'sendEmail').mockResolvedValue(undefined)
+    for (const next of [signUp({ places: { max: 1 } }), typed(1)]) {
+      const id = await form(typed(), { followUps: [{ id: 'f', type: 'email', to: { addresses: ['team@example.com'] }, subject: 'New', message: 'Hello', for: 'everyone' }] })
+      const body = { version: 1, key: key(), answers: { email: 'late@example.com' } }
+      const { db } = site.payload
+      const [create, update, findOne] = [db.create, db.updateOne, db.findOne]
+      const [asleep, wake, decided, reopened] = [gate(), gate(), gate(), gate()]
+      let [holdNext, limited, awake]: boolean[] = [false, false, false]
+      let [copy, other]: any[] = []
+      vi.spyOn(db, 'create').mockImplementation((async (args: any) => {
+        const stored = await create.call(db, args)
+        // The copy finds the response `open`, and sleeps before it looks at the register.
+        if (args.collection === 'form-responses' && !copy) { holdNext = true; copy = site.submit(id, body); await asleep.passed }
+        return stored
+      }) as never)
+      vi.spyOn(db, 'findOne').mockImplementation((async (args: any) => {
+        if (holdNext && args.collection === 'form-places') { holdNext = false; asleep.open(); await wake.passed }
+        return findOne.call(db, args)
+      }) as never)
+      vi.spyOn(db, 'updateOne').mockImplementation((async (args: any) => {
+        const state = args.collection === 'form-responses' ? args.data.state : undefined
+        if (state === 'free' && !limited) {
+          limited = true
+          await publish(id, next); other = await send(id)
+          const result = await update.call(db, args)
+          // Someone opens the form, which counts it. Then the copy goes on.
+          await getLiveForm(site.payload, id)
+          awake = true
+          wake.open()
+          return result
+        }
+        // The copy has decided something, and the first request reopens the response before that is written.
+        if (awake && (state === 'accepted' || state === 'free')) { decided.open(); await reopened.passed }
+        if (awake && state === 'open') { await decided.passed; const result = await update.call(db, args); reopened.open(); return result }
+        return update.call(db, args)
+      }) as never)
+      const late = (await site.submit(id, body)).body
+      const again = (await copy).body
+      vi.mocked(db.create).mockRestore(); vi.mocked(db.findOne).mockRestore(); vi.mocked(db.updateOne).mockRestore()
+      expect(other).toMatchObject({ booking: 'confirmed' })
+      expect([late, again]).toMatchObject([{ ok: false }, { ok: false }])
+      expect([late.error, again.error].filter((error) => !['full', 'unavailable'].includes(error)), JSON.stringify([late, again])).toEqual([])
+      expect(await confirmed([id])).toBe(1)
+      expect(await responses(id)).toHaveLength(1)
+    }
+  }, 30_000)
+
   it('puts someone on the waiting list whom a server left before the second look', async () => {
     const id = await form(typed())
     const version = ((await site.payload.find({ collection: 'form-versions', where: { form: { equals: id } }, ...full } as never)).docs[0] as any).id
