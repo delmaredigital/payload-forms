@@ -56,14 +56,31 @@ const rows = async (on = site) => (await on.payload.find({ collection: 'form-pla
 const ledger = async (on = site) => (await rows(on)).find(({ id }) => id === 'shared/main/').ledger
 const decide = async (response: any, booking: string, more: object = {}, on = site) => (await on.request('POST', `/form-responses/${response.id}/place`, { booking, ...more }, { as: on.tokens.editor })).body
 const later = (minutes: number) => vi.useFakeTimers({ toFake: ['Date'], now: Date.now() + minutes * 60_000 })
-/** Does something right before the first write that matches. */
+/**
+ * Publishes a form while someone's response is being stored, at the first moment the database lets it. On Postgres, a
+ * new response locks its form until the transaction ends. Payload 3 can publish the form all the same, but Payload 4
+ * waits for the lock, so a write that waits for the publishing would never end. There, it happens right after the
+ * transaction. Resolves to whether it does.
+ */
+async function whenUnlocked({ req }: any, act: () => Promise<unknown>, { db } = site.payload): Promise<boolean> {
+  const transaction = await req?.transactionID
+  if (!transaction || process.env.PAYLOAD_MAJOR !== '4') { await act(); return false }
+  const commit = db.commitTransaction
+  const spy = vi.spyOn(db, 'commitTransaction').mockImplementation((async (id: any) => {
+    await commit.call(db, id)
+    if (await id === transaction) { spy.mockRestore(); await act() }
+  }) as never)
+  return true
+}
+/** Does something right before the first write that matches, or after its transaction: see `whenUnlocked`. */
 function before(matches: (args: any) => boolean, act: () => Promise<unknown>, on = site) {
   const real = on.payload.db.updateOne
-  let done = false
+  let [done, after] = [false, false]
   vi.spyOn(on.payload.db, 'updateOne').mockImplementation((async (args: any) => {
-    if (!done && matches(args)) { done = true; await act() }
+    if (!done && matches(args)) { done = true; after = await whenUnlocked(args, act, on.payload) }
     return real.call(on.payload.db, args)
   }) as never)
+  return { wasAfter: () => after }
 }
 
 describe('a course in several forms', () => {
@@ -466,7 +483,7 @@ describe('a form that starts to share', () => {
       const { db } = site.payload
       const [create, update, findOne] = [db.create, db.updateOne, db.findOne]
       const [asleep, wake, decided, reopened] = [gate(), gate(), gate(), gate()]
-      let [holdNext, limited, awake]: boolean[] = [false, false, false]
+      let [holdNext, limited, awake, after]: boolean[] = [false, false, false, false]
       let [copy, other]: any[] = []
       vi.spyOn(db, 'create').mockImplementation((async (args: any) => {
         const stored = await create.call(db, args)
@@ -482,12 +499,17 @@ describe('a form that starts to share', () => {
         const state = args.collection === 'form-responses' ? args.data.state : undefined
         if (state === 'free' && !limited) {
           limited = true
-          await publish(id, next); other = await send(id)
+          const goOn = async () => {
+            // Someone opens the form, which counts it. Then the copy goes on.
+            await getLiveForm(site.payload, id)
+            awake = true
+            wake.open()
+          }
+          let written = false
+          after = await whenUnlocked(args, async () => { await publish(id, next); other = await send(id); if (written) await goOn() })
           const result = await update.call(db, args)
-          // Someone opens the form, which counts it. Then the copy goes on.
-          await getLiveForm(site.payload, id)
-          awake = true
-          wake.open()
+          written = true
+          if (!after) await goOn()
           return result
         }
         // The copy has decided something, and the first request reopens the response before that is written.
@@ -498,6 +520,17 @@ describe('a form that starts to share', () => {
       const late = (await site.submit(id, body)).body
       const again = (await copy).body
       vi.mocked(db.create).mockRestore(); vi.mocked(db.findOne).mockRestore(); vi.mocked(db.updateOne).mockRestore()
+      if (after) {
+        // Everybody could see it before the form had a limit, so it is counted. The copy goes on as soon as the
+        // transaction ends. If that is before the limit, nobody is told of a place, but both hear the same.
+        expect(other).toMatchObject({ ok: false, error: 'full' })
+        expect(late).toMatchObject({ ok: true })
+        expect(again).toEqual(late)
+        expect((await responses(id)).map(({ state }) => state ?? null)).toEqual([null])
+        // In the shared register, or the form's own.
+        expect((await rows()).flatMap(({ ledger }) => Object.values(ledger.taken ?? {})).filter((entry: any) => entry.form === String(id))).toHaveLength(1)
+        continue
+      }
       expect(other).toMatchObject({ booking: 'confirmed' })
       expect([late, again]).toMatchObject([{ ok: false }, { ok: false }])
       expect([late.error, again.error].filter((error) => !['full', 'unavailable'].includes(error)), JSON.stringify([late, again])).toEqual([])
@@ -525,7 +558,7 @@ describe('a form that starts to share', () => {
     const sendEmail = vi.spyOn(site.payload, 'sendEmail').mockResolvedValue(undefined)
     const id = await form(typed(), { followUps })
     let other: any
-    before(({ collection, data }) => collection === 'form-responses' && data.state === state, async () => {
+    const { wasAfter } = before(({ collection, data }) => collection === 'form-responses' && data.state === state, async () => {
       await publish(id, signUp({ places: { max: 1 } }))
       other = await send(id)
     })
@@ -534,7 +567,8 @@ describe('a form that starts to share', () => {
     // Whoever counted first has it, and the other one is told.
     expect([other, late].filter(({ ok }) => ok), JSON.stringify([other, late])).toHaveLength(1)
     expect([other, late].filter(({ error }) => error === 'full')).toHaveLength(1)
-    expect(late.ok).toBe(state === 'accepted')
+    // One that everybody could see before the limit came is counted.
+    expect(late.ok).toBe(state === 'accepted' || wasAfter())
     expect((await responses(id)).map(({ state }) => state ?? null)).toEqual([null])
     expect(Object.values((await ledger()).taken).filter((entry: any) => entry.form === String(id))).toHaveLength(1)
     expect(sendEmail).toHaveBeenCalledTimes(1)
