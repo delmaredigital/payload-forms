@@ -251,7 +251,40 @@ describe('what someone takes', () => {
   })
 })
 
+describe('someone who still has an older form open', () => {
+  const group = signUp({ places: { max: 5, countBy: 'people' } })
+  it('takes as many places as the form asks for now', async () => {
+    const id = await form(signUp({ places: { max: 5 } }))
+    await getLiveForm(site.payload, id)
+    await publish(id, group)
+    expect((await site.submit(id, { version: 1, answers: { email: 'a@example.com', people: 4 } })).body).toMatchObject({ booking: 'confirmed' })
+    expect(await send(id, [], { people: 2 })).toMatchObject({ ok: false })
+    expect(await send(id, [], { people: 1 })).toMatchObject({ booking: 'confirmed' })
+  })
+  it('doesn’t tell everyone how many they are, once only some people may see that', async () => {
+    const own = await build({ access: { readRestricted: () => true } })
+    const id = await form(group, {}, own)
+    const next = signUp({ places: { max: 5, showLeft: true } })
+    next.pages[0]!.questions[1]!.restricted = true
+    await publish(id, next, {}, own)
+    expect((await own.submit(id, { version: 1, answers: { email: 'a@example.com', people: 3 } })).body).toEqual({ ok: false, error: 'formChanged' })
+    expect((await own.submit(id, { version: 1, answers: { email: 'a@example.com' } })).body).toMatchObject({ booking: 'confirmed' })
+    expect((await getLiveForm(own.payload, id))!.places!.left).toMatchObject({ form: 4 })
+  })
+})
+
 describe('going over a limit', () => {
+  it('isn’t allowed because of another course that has the number of the one that is gone', async () => {
+    if (databaseName !== 'sqlite') return
+    const own = await createSite({ submissions: { rateLimit: false }, choiceSources: [source] }, { collections: [{ ...courses, access: { ...courses.access, update: ({ id }: any) => (id === undefined ? false : { title: { equals: 'Mine' } }) } }] })
+    const made = await course({ title: 'Not mine', places: 1 }, own)
+    const id = await form(signUp(waitingList), {}, own)
+    const [pick] = await ids(id, own)
+    await send(id, [pick!], {}, own); await send(id, [pick!], {}, own)
+    await own.payload.delete({ collection: 'courses', id: made.id, overrideAccess: true } as never)
+    expect((await course({ title: 'Mine', places: 1 }, own)).id).toBe(made.id)
+    expect(await decide((await responses(id, own))[1], 'confirmed', { over: true }, own)).toMatchObject({ error: 'overNotAllowed' })
+  })
   it('needs someone who may change the course, because it is for every form', async () => {
     let may: any = true
     const own = await createSite({ submissions: { rateLimit: false }, choiceSources: [source] }, { collections: [{ ...courses, access: { ...courses.access, update: () => may } }] })

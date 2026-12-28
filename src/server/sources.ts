@@ -152,10 +152,13 @@ export async function mayChange({ options }: FormsContext, req: PayloadRequest, 
     const rule = payload.collections[collection]?.config.access.update
     if (!rule || !options.choiceSources?.some((source) => source.collection === name)) return false
     const id = idIn(payload, name, key)
-    const allowed = await ask(rule, collection, { req, id })
+    const doc = await payload.findByID({ collection, id, disableErrors: true, ...everything, req } as never) as SourceDoc
+    // Another one can have its number since.
+    const there = Boolean(doc) && keyOf(doc) === key
+    const allowed = await ask(rule, collection, { req, ...(there && { id }) })
     if (!allowed) return false
     // When it is gone, nobody can say whether it meets a condition.
-    if (typeof allowed === 'object' && !(await payload.count({ collection, where: { and: [{ id: { equals: id } }, await exactly(req, collection, allowed)] }, req, overrideAccess: true })).totalDocs) return false
+    if (typeof allowed === 'object' && (!there || !(await payload.count({ collection, where: { and: [{ id: { equals: id } }, await exactly(req, collection, allowed)] }, req, overrideAccess: true })).totalDocs)) return false
   }
   return true
 }

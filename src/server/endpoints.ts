@@ -200,12 +200,14 @@ export function createEndpoints(context: FormsContext): Endpoint[] {
       const newest = (await latestVersion(context, payload, form.id) ?? latest).definition
       // Someone restricted it since this form was opened. How full the choice is would tell everyone about the answer, and not counting it would give out more places than there are.
       if (sourcedQuestions(version.definition).some(({ id }) => restricted.includes(id) && own(answers, id) !== undefined)) return refuse(req, 'formChanged')
+      const countBy = version.definition.places?.countBy
+      if (countBy !== undefined && restricted.includes(countBy) && own(answers, countBy) !== undefined) return refuse(req, 'formChanged')
       // What was picked from a collection counts from the start: it may get a limit later.
       const picks = offersIn(version.definition)?.picks
       const taken = Object.fromEntries(Object.entries(answers).flatMap(([question, answer]) => [answer].flat().flatMap((choice) => { const pick = typeof choice === 'string' ? poolOf(question, choice) : ''; const pools = picks?.get(pick); return pools ? [[pick, pools]] : [] })))
       const limited = placeLimits(newest).size > 0 || sourcedQuestions(newest).length > 0 || Object.keys(taken).length > 0
-      // As many as they were asked for, by the form they had open.
-      const takes: Takes | undefined = limited ? { amount: placesFor(version.definition, answers, types).amount, picks: taken } : undefined
+      // As many as they were asked for, by the form they had open or by the one there is now. An older form must not make a group count as one.
+      const takes: Takes | undefined = limited ? { amount: Math.max(...[version.definition, newest].map((definition) => placesFor(definition, Object.fromEntries(Object.entries(answers).filter(([id]) => !restricted.includes(id))), types).amount)), picks: taken } : undefined
       const todo: Todo = { files, ...(hidden && { restricted: hidden }), followUps: planFollowUps(version, seen) }
       const created: StartedResponse = { id: newId(), form: form.id, todo, state: files.length || todo.followUps.length || limited || payment ? 'open' : null, ...(payment && { payment: payment.payment, paymentRevision: payment.paymentRevision }) }
       // The response and what has to happen next are stored together, where the database has transactions.
