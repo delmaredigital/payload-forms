@@ -69,6 +69,8 @@ interface Ledger {
 }
 /** The sums of a ledger, in a field of their own: a form is opened far more often than sent, and everyone who has a place is a lot to read each time. */
 interface Totals {
+  /** Of the register they were added up from. */
+  revision?: number
   forms: Record<string, Known>
   limits: Ledger['limits']
   taken: Record<string, number>
@@ -116,14 +118,18 @@ function unpack(context: FormsContext, payload: Payload, id: string, stored: unk
   const ledger = isRecord(small) && typeof small.zipped === 'string' ? JSON.parse(inflateRawSync(Buffer.from(small.zipped, 'base64')).toString('utf8')) : small
   return { ...empty(), ...(isRecord(ledger) ? before020(id, structuredClone(ledger)) : {}) }
 }
-/** Until 0.2.0, a register was always of one form, and kept what a response picked. */
+/**
+ * Until 0.2.0, a register was always of one form, and kept what a response picked. While a site is being updated, a
+ * server with 0.1 can still write to one that 0.2 has written before. Then only some entries are old. It puts its
+ * `version` back, which 0.2 never does, and everything is counted again.
+ */
 function before020(form: string, ledger: Record<string, unknown>): Partial<Ledger> {
-  if (ledger.forms || ledger.version === undefined) return ledger
-  const { version, counted, taken = {}, waiting = {} } = ledger as { version: string; counted: number; taken?: Record<string, never>; waiting?: Record<string, never> }
-  type Old = Omit<Entry, 'form' | 'pools' | 'waited'> & { picks: string[]; waited?: Old }
-  const now = ({ picks, waited, ...entry }: Old): Entry => ({ ...entry, form, pools: [FORM_POOL, ...picks], ...(waited && { waited: now(waited) as Waiting }) })
+  if (ledger.version === undefined) return ledger
+  const { version, counted, forms, limits, taken = {}, waiting = {} } = ledger as { version: string; counted: number; forms?: unknown; limits?: Ledger['limits']; taken?: Record<string, never>; waiting?: Record<string, never> }
+  type Old = Omit<Entry, 'form' | 'pools' | 'waited'> & { picks?: string[]; pools?: string[]; waited?: Old }
+  const now = ({ picks = [], pools = [FORM_POOL, ...picks], waited, ...entry }: Old): Entry => ({ ...entry, form, pools, ...(waited && { waited: now(waited) as Waiting }) })
   const all = (entries: Record<string, never>) => Object.fromEntries(Object.entries(entries).map(([id, entry]) => [id, now(entry)]))
-  return { forms: version ? { [form]: { version, counted } } : {}, taken: all(taken), waiting: all(waiting) as Record<string, Waiting> }
+  return { forms: version && !forms ? { [form]: { version, counted } } : {}, ...(limits && { limits }), taken: all(taken), waiting: all(waiting) as Record<string, Waiting> }
 }
 
 function totalsOf({ forms, limits, taken, waiting }: Ledger): Totals {
@@ -158,7 +164,7 @@ async function read(context: FormsContext, payload: Payload, form: Id, req?: Pay
 /** Writes a register if it still is as it was read. */
 const write = (context: FormsContext, payload: Payload, { id, revision }: Pick<Register, 'id' | 'revision'>, ledger: Ledger, req?: PayloadRequest): Promise<boolean> =>
   updateIf(payload, context.slugs.places, { and: [{ id: { equals: id } }, { revision: { equals: revision } }, { home: { exists: false } }] },
-    { revision: revision + 1, ledger: seal(context, payload, shrink(payload, ledger)), totals: seal(context, payload, totalsOf(ledger)) }, req)
+    { revision: revision + 1, ledger: seal(context, payload, shrink(payload, ledger)), totals: seal(context, payload, { ...totalsOf(ledger), revision: revision + 1 }) }, req)
 
 /** Creates it, or leaves the one that is there. */
 async function ensure(context: FormsContext, payload: Payload, id: string, home?: string): Promise<Row> {
@@ -166,7 +172,7 @@ async function ensure(context: FormsContext, payload: Payload, id: string, home?
   if (there) return there
   const fresh = empty()
   try {
-    await payload.create({ collection: context.slugs.places, data: { id, revision: 0, ...(home ? { home, ledger: {} } : { ledger: seal(context, payload, fresh), totals: seal(context, payload, totalsOf(fresh)) }) } as never, ...full, ...alone(payload) })
+    await payload.create({ collection: context.slugs.places, data: { id, revision: 0, ...(home ? { home, ledger: {} } : { ledger: seal(context, payload, fresh), totals: seal(context, payload, { ...totalsOf(fresh), revision: 0 }) }) } as never, ...full, ...alone(payload) })
   } catch (error) {
     const now = await row(context, payload, id, undefined, { home: true, revision: true })
     if (!now) throw error
@@ -577,7 +583,9 @@ export async function placesNow(context: FormsContext, payload: Payload, form: I
   for (const [pick, { pools }] of offers?.picks ?? []) names.set(pick, pools)
   // Only the sums, as long as they say everything.
   const stored = await row(context, payload, home ?? String(form), undefined, { revision: true, totals: true })
-  let totals = stored?.totals ? unseal(context, payload, stored.totals) as Totals : undefined
+  const sums = stored?.totals ? unseal(context, payload, stored.totals) as Totals : undefined
+  // A server with 0.1 changes the ledger without its sums.
+  let totals = sums?.revision === stored?.revision ? sums : undefined
   const known = totals?.forms[form]
   const settled = known?.version === String(latest.id) && known.counted > Date.parse(latest.createdAt) + SETTLED
   let left = totals ? await leftNow(context, payload, form, latest, shared, limits, totals) : undefined

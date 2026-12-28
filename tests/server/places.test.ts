@@ -398,6 +398,35 @@ describe('when things go wrong halfway', () => {
     expect([Object.keys(now.taken), Object.keys(now.waiting)]).toEqual([[first.id], [second.id]])
   })
 
+  it('understands what a server with 0.1 wrote to it while the site was being updated', async () => {
+    const { id } = await site.createForm({ definition: course({ max: 4, countBy: 'people', waitingList: true }, 3) })
+    await send(id, { day: 'mon', people: 2 })
+    // Long after it was published, when nothing is counted again by itself.
+    later(20)
+    await getLiveForm(site.payload, id)
+    const read = async () => await site.payload.findByID({ collection: 'form-places', id: String(id), showHiddenFields: true, overrideAccess: true } as never) as any
+    const row = await read()
+    // As 0.1 stores it: entries without a form or pools, its own version next to what it doesn't know, and no sums.
+    const old = async (booking: string, people: number, more: object) => {
+      const doc = await site.payload.db.create({ collection: 'form-responses', data: { ...(await responses(id))[0] as object, id: newId(), key: key(), answers: { email: 'old@example.com', day: 'mon', people }, booking, takes: null } } as never) as any
+      return { [doc.id]: { amount: people, picks: ['day:mon'], at: Date.now(), ...more } }
+    }
+    const taken = { ...row.ledger.taken, ...await old('confirmed', 1, {}) }
+    const waiting = await old('waiting', 2, { for: ['form', 'day:mon'] })
+    await site.payload.db.updateOne({ collection: 'form-places', id: String(id), data: { revision: row.revision + 1, ledger: { ...row.ledger, version: 'x', counted: Date.now(), taken, waiting } } } as never)
+    // Said at once, not only after the next one signs up.
+    expect((await getLiveForm(site.payload, id))!.places!.full).toEqual(['form', 'day:mon'])
+    expect((await send(id, { day: 'tue' })).body).toEqual({ ok: true, booking: 'waiting' })
+    const [first, second, third] = await responses(id)
+    const place = (response: any, booking: string) => site.request('POST', `/form-responses/${response.id}/place`, { booking }, { as: site.tokens.editor })
+    expect((await place(second, 'canceled')).body).toMatchObject({ booking: 'canceled' })
+    expect((await place(first, 'canceled')).body).toMatchObject({ booking: 'canceled' })
+    expect((await place(third, 'confirmed')).body).toMatchObject({ booking: 'confirmed' })
+    const now = await ledger(id)
+    expect(now).not.toHaveProperty('version')
+    expect(Object.entries(now.taken).map(([one, { pools, amount }]: any) => [one, pools, amount])).toEqual([[(third as any).id, ['form', 'day:mon'], 2]])
+  })
+
   it('gets to every form, whenever the task runs', async () => {
     const own = await createSite()
     const ids: unknown[] = []
