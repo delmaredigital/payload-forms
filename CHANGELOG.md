@@ -1,5 +1,28 @@
 # Changelog
 
+## [0.2.0] - unreleased
+
+Before you update, read [Upgrade to 0.2](https://plugins.delmaredigital.com/docs/forms/upgrade-0-2). Postgres and SQLite need a migration.
+
+### Added
+
+- Questions can take their choices from a collection, such as courses. The form follows the collection by itself. A course's places and its waiting list are shared by all forms that offer it, and calculations and payments can use its price ([docs](https://plugins.delmaredigital.com/docs/forms/collections)).
+- `choiceSources` in the plugin options, and `choiceId` for links to a form with a course already chosen.
+- Responses keep what people picked from a collection, with its name, its price and the document, in `chosen`. Actions, webhooks and `save` get it too, and `createRecord` can link to the document.
+- Visitors read “This is no longer available” when a link leads to something that isn't offered anymore.
+
+### Changed
+
+- Someone who comes back to pay after their time was up, or whose money comes too late, no longer gets a place that others wait for.
+- A form can't be published anymore if its calculation uses a question with choices, and none of them has a value. Forms that are live go on.
+- `payClosedMessage` also fits a course that is no longer offered.
+
+### Fixed
+
+- A group that signed up before a form had a limit still counts as many people as it did.
+- A response that is on its way while a form gets its first limit only gets a place if there is one. Sites with `save` keep a small gap.
+- Changing a question with choices into another kind takes out rules that compared a choice, and asks again for the conditions of emails and actions.
+
 ## [0.1.5] - 2026-12-27
 
 ### Added

@@ -2,13 +2,14 @@
 import { useMemo, type ReactNode } from 'react'
 import { useLocale } from '@payloadcms/ui'
 import { after } from 'next/server.js'
-import { createRecord, deleteForms, formsPlugin, getLiveForm, webhook, fromFormBuilder, formBlock, getFormsInPage, resolveText, runFormTasks, type QuestionType } from '../../src/index.js'
+import { choiceId, createRecord, deleteForms, formsPlugin, getLiveForm, webhook, fromFormBuilder, formBlock, getFormsInPage, resolveText, runFormTasks, type QuestionType } from '../../src/index.js'
 import { stripePayments } from '../../src/stripe/index.js'
 import { FormBuilder } from '../../src/admin/index.js'
 import type { ExtensionCheck, ServerExtension } from '../../src/index.js'
 import { createAdminExtension, TextRow, type FormPanelProps } from '../../src/extend/index.js'
 import type { Theme } from '../../src/templates/index.js'
 import { PayloadForm, FormBlock, FormLoader, type FieldProps, type FormToShow } from '../../src/react/index.js'
+import type { SendBody } from '../../src/react/PayloadForm.js'
 import { createFormBlock, FormsProvider } from '../../src/puck/index.js'
 import { de } from '../../src/languages/de.js'
 import { deInformal } from '../../src/languages/de-informal.js'
@@ -141,3 +142,19 @@ export async function titleOf(id: string) {
 }
 declare const block: { blockType: 'form'; form?: (number | null) | { id: number; title: string } }
 export const shown = <FormBlock form={block.form} locale="de" />
+interface Course { id: number; title: string; createdAt: string; evenings: { id: string; title: string; places?: number; price?: number }[]; places?: number; price?: number }
+export const collections = formsPlugin({
+  choiceSources: [
+    { name: 'courses', label: 'Courses', collection: 'courses', where: () => ({ signUpUntil: { greater_than: new Date().toISOString() } }), sort: 'startsAt', places: (course) => course.places ?? null, price: (course) => course.price },
+    {
+      name: 'evenings', label: 'Course evenings', collection: 'courses', places: (course) => course.places ?? null, price: (course) => course.price,
+      choices: (course: Course) => course.evenings.map((evening) => ({ id: evening.id, label: `${course.title}, ${evening.title}`, places: evening.places ?? null, price: evening.price })),
+    },
+    { name: 'own', collection: 'courses', tenant: 'tenant', places: (course) => course.places ?? null },
+  ],
+})
+export const signUp = (course: Course) => <><a href={`/register?course=${choiceId(course)}`}>Sign up</a><a href={`/register?course=${choiceId(course, course.evenings[0]!.id)}`}>Monday</a></>
+export const ownForm = (key: string) => fetch(`/api/forms/${form.id}/submit`, {
+  method: 'POST', headers: { 'Content-Type': 'application/json' },
+  body: JSON.stringify({ version: form.version, key, answers: { course: '7-mb3x1k' }, shown: { course: { '7-mb3x1k': { label: 'Pottery', price: 45 } } } } satisfies SendBody),
+})

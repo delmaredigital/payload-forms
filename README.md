@@ -20,6 +20,7 @@ A visual form builder plugin for [Payload CMS](https://payloadcms.com). Editors 
 - **Insights:** how many people open, start and send a form, where they stop, and a summary of each question, without cookies
 - **Payments** with Stripe: a course, an event or a donation, with places kept while people pay
 - **Places and waiting lists**, for a whole form or for each choice
+- **Choices from your collections**, such as courses, with places that all forms share and prices that follow the collection
 - **Drafts from a description**, written by an AI model you bring
 - **Several languages** for your visitors and for the builder
 - **File uploads** that only your team can open
