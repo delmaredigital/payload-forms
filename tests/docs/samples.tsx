@@ -142,18 +142,31 @@ export async function titleOf(id: string) {
 }
 declare const block: { blockType: 'form'; form?: (number | null) | { id: number; title: string } }
 export const shown = <FormBlock form={block.form} locale="de" />
-interface Course { id: number; title: string; createdAt: string; evenings: { id: string; title: string; places?: number; price?: number }[]; places?: number; price?: number }
-export const collections = formsPlugin({
-  choiceSources: [
-    { name: 'courses', label: 'Courses', collection: 'courses', where: () => ({ signUpUntil: { greater_than: new Date().toISOString() } }), sort: 'startsAt', places: (course) => course.places ?? null, price: (course) => course.price },
-    {
-      name: 'evenings', label: 'Course evenings', collection: 'courses', places: (course) => course.places ?? null, price: (course) => course.price,
-      choices: (course: Course) => course.evenings.map((evening) => ({ id: evening.id, label: `${course.title}, ${evening.title}`, places: evening.places ?? null, price: evening.price })),
-    },
-    { name: 'own', collection: 'courses', tenant: 'tenant', places: (course) => course.places ?? null },
+export const Courses: CollectionConfig = {
+  slug: 'courses', admin: { useAsTitle: 'title' }, access: { read: () => true },
+  fields: [
+    { name: 'title', type: 'text', required: true }, { name: 'startsAt', type: 'date', required: true }, { name: 'signUpUntil', type: 'date', required: true },
+    { name: 'places', type: 'number', min: 0 }, { name: 'price', type: 'number', min: 0 },
   ],
+}
+interface Evening { id: string; title: string; places?: number | null; price?: number | null }
+interface Course { id: number; title: string; createdAt: string; startsAt: string; signUpUntil: string; places?: number | null; price?: number | null; evenings?: Evening[] | null }
+export const courses = formsPlugin({
+  formURL: '/forms/:id',
+  choiceSources: [{
+    name: 'courses', label: 'Courses', collection: 'courses', where: () => ({ signUpUntil: { greater_than: new Date().toISOString() } }), sort: 'startsAt',
+    places: (course: Course) => course.places ?? null, price: (course: Course) => course.price,
+  }],
 })
-export const signUp = (course: Course) => <><a href={`/register?course=${choiceId(course)}`}>Sign up</a><a href={`/register?course=${choiceId(course, course.evenings[0]!.id)}`}>Monday</a></>
+export const evenings = formsPlugin({
+  choiceSources: [{
+    name: 'evenings', label: 'Course evenings', collection: 'courses', where: () => ({ signUpUntil: { greater_than: new Date().toISOString() } }),
+    places: (course: Course) => course.places ?? null, price: (course: Course) => course.price,
+    choices: (course: Course) => (course.evenings ?? []).map((evening) => ({ id: evening.id, label: `${course.title}, ${evening.title}`, places: evening.places ?? null, price: evening.price })),
+  }],
+})
+export const ownCourses = formsPlugin({ choiceSources: [{ name: 'courses', collection: 'courses', tenant: 'tenant', places: (course: Course) => course.places ?? null }] })
+export const signUp = (course: Course) => <><a href={`/forms/3?course=${choiceId(course)}`}>Sign up</a><a href={`/forms/3?course=${choiceId(course, course.evenings![0]!.id)}`}>Monday</a></>
 export const ownForm = (key: string) => fetch(`/api/forms/${form.id}/submit`, {
   method: 'POST', headers: { 'Content-Type': 'application/json' },
   body: JSON.stringify({ version: form.version, key, answers: { course: '7-mb3x1k' }, shown: { course: { '7-mb3x1k': { label: 'Pottery', price: 45 } } } } satisfies SendBody),
