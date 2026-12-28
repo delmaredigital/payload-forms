@@ -131,6 +131,50 @@ describe('a course in several forms', () => {
     expect(await decide(first, 'confirmed')).toMatchObject({ ok: false, error: 'full' })
   })
 
+  it('isn’t held up by a group that no longer fits its own form, and says the same when opened and when sent', async () => {
+    const { id } = await course({ title: 'Group', places: 2 })
+    const group = (max: number) => signUp({ places: { max, countBy: 'people', waitingList: true } })
+    const [f, g] = [await form(group(5)), await form()]
+    const pick = (await ids(g)).find((one) => one.startsWith(String(id)))!
+    await send(g, [pick])
+    expect(await send(f, [pick], { people: 2 })).toMatchObject({ booking: 'waiting' })
+    const [first] = await responses(g)
+    await decide(first, 'canceled')
+    // They could have both places now, so nobody else gets one.
+    expect((await offered(g)).places!.full).toContain(`course:${pick}`)
+    expect(await send(g, [pick])).toMatchObject({ ok: false })
+    await publish(f, group(1))
+    expect((await offered(g)).places!.full).not.toContain(`course:${pick}`)
+    expect(await send(g, [pick])).toMatchObject({ booking: 'confirmed' })
+  })
+
+  it('isn’t held up by a group that also waits for a course which is too small for them now', async () => {
+    const [a, b] = [await course({ title: 'Wide', places: 2 }), await course({ title: 'Narrow', places: 2 })]
+    const [f, g] = [await form(signUp({ places: { max: 50, countBy: 'people', waitingList: true } })), await form()]
+    const all = await ids(g)
+    const [wide, narrow] = [a, b].map((made) => all.find((one) => one.startsWith(String(made.id)))!) as [string, string]
+    await send(g, [wide])
+    expect(await send(f, [wide, narrow], { people: 2 })).toMatchObject({ booking: 'waiting' })
+    await decide((await responses(g))[0], 'canceled')
+    expect(await send(g, [wide])).toMatchObject({ ok: false })
+    // Nobody has booked since, so the register doesn't know.
+    await change(b.id, { places: 1 })
+    expect((await offered(g)).places!.full).not.toContain(`course:${wide}`)
+    expect(await send(g, [wide])).toMatchObject({ booking: 'confirmed' })
+  })
+
+  it('isn’t held up by those who wait in a form that has no waiting list anymore', async () => {
+    const { id } = await course({ title: 'Given up', places: 1 })
+    const [f, g] = [await form(signUp(waitingList)), await form()]
+    const pick = (await ids(g)).find((one) => one.startsWith(String(id)))!
+    await send(g, [pick]); await send(f, [pick])
+    await decide((await responses(g))[0], 'canceled')
+    expect(await send(g, [pick])).toMatchObject({ ok: false })
+    await publish(f, signUp())
+    expect((await offered(g)).places!.full).not.toContain(`course:${pick}`)
+    expect(await send(g, [pick])).toMatchObject({ booking: 'confirmed' })
+  })
+
   it('gives the place back when a response is deleted, in any form', async () => {
     const { id } = await course({ title: 'Deleted', places: 1 })
     const [one, two] = [await form(), await form()]
@@ -268,6 +312,34 @@ describe('a course that takes no new people', () => {
 })
 
 describe('what a source says', () => {
+  it('counts who is already in an evening that gets a limit later', async () => {
+    let places: number | undefined
+    const own = await build({ choiceSources: [{ ...source, places: () => null, choices: (doc) => doc.evenings.map((evening: any) => ({ id: evening.id, label: evening.name, ...(places && { places }) })) }] })
+    await course({ evenings: [{ name: 'Monday' }] }, own)
+    const id = await form(signUp(), {}, own)
+    const [monday] = await ids(id, own)
+    await send(id, [monday!], {}, own); await send(id, [monday!], {}, own)
+    places = 2
+    expect(await send(id, [monday!], {}, own)).toMatchObject({ ok: false })
+    places = 3
+    expect(await send(id, [monday!], {}, own)).toMatchObject({ booking: 'confirmed' })
+  })
+
+  it.each([
+    ['two choices with one id', () => [{ id: 'a', label: 'A', places: 1 }, { id: 'a', label: 'B', places: 5 }], 'twice'],
+    ['two choices without one', () => [{ label: 'A' }, { label: 'B' }], 'twice'],
+    ['places for a choice without an id', () => ({ label: 'A', places: 1 }), 'needs an id'],
+    ['no text', () => ({ label: '' }), 'has no text'],
+    ['only empty texts', () => ({ label: { en: '', de: null } }), 'has no text'],
+    ['a text that is too long', () => ({ label: 'x'.repeat(2000) }), 'is longer than'],
+  ])('leaves out a document that gives %s, and says so in the log', async (_, choices, says) => {
+    const own = await build({ choiceSources: [{ ...source, choices: (doc) => (doc.title === 'Fine' ? { label: doc.title } : choices() as never) }] })
+    const said = vi.spyOn(own.payload.logger, 'error').mockImplementation(() => {})
+    await course({ title: 'Fine' }, own); await course({ title: 'Wrong' }, own)
+    expect((await offered(await form(signUp(), {}, own), own)).choices.map(({ label }) => label)).toEqual(['Fine'])
+    expect(JSON.stringify(said.mock.calls)).toContain(says)
+  })
+
   it('is only offered when it says how many places there are', async () => {
     // An empty number is null in SQL and missing on MongoDB. So a site says `doc.places ?? null` when that means no limit.
     const wrong = await build({ choiceSources: [{ ...source, places: (doc) => doc.seats }] })
@@ -352,7 +424,10 @@ describe('several tenants', () => {
     await send(a, [pick], {}, own)
     // Straight in the database, so that no hook can notice.
     await own.payload.db.updateOne({ collection: 'courses', id: made.id, data: { tenant: 'b' } } as never)
+    const said = vi.spyOn(own.payload.logger, 'error').mockImplementation(() => {})
     expect(await ids(b, own)).not.toContain(pick)
+    // Someone will look for the reason.
+    expect(JSON.stringify(said.mock.calls)).toContain(`courses/${pick}`)
     expect(await send(b, [pick], {}, own)).toMatchObject({ ok: false })
     expect(await ids(a, own)).not.toContain(pick)
     // One that nobody signed up for can move.

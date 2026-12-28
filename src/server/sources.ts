@@ -1,5 +1,6 @@
 import type { CollectionSlug, Payload, PayloadRequest, Where } from 'payload'
 import { LIMITS, poolOf, sourcedQuestions, type Choice, type FormDefinition, type LocalizedText } from '../core/index.js'
+import { checkText } from '../core/questionTypes.js'
 import { isId, isRecord } from '../core/util.js'
 import { exactly } from './exactly.js'
 import { PlainError, safeMessage } from './log.js'
@@ -25,7 +26,7 @@ export interface SourceChoice {
   /** For more than one choice per document, such as the evenings of a course: something that never changes, like the id of a row. */
   id?: Id
   label: LocalizedText
-  /** Places of this choice alone, next to those of the document. `null` for no limit. */
+  /** Places of this choice alone, next to those of the document. Needs an `id`. `null`, or leaving it out, for no limit. */
   places?: number | null
 }
 export interface ChoiceSource {
@@ -70,13 +71,22 @@ function describe(source: ChoiceSource, payload: Payload, doc: SourceDoc): Descr
   const pools = new Map([[whole, limit(source.places(doc), `The source “${source.name}”`)]])
   const title = payload.collections[source.collection as CollectionSlug]?.config.admin.useAsTitle ?? 'id'
   const found = source.choices ? source.choices(doc) : { label: isRecord(doc[title]) ? doc[title] as LocalizedText : String(doc[title] ?? '') }
+  const seen = new Set<string>()
   const choices = (Array.isArray(found) ? found as readonly SourceChoice[] : [found as SourceChoice]).map((choice) => {
     const id = choice.id === undefined ? key : `${key}_${choice.id}`
     if (!isId(id)) throw new Error(`The source “${source.name}” has a choice whose id has other characters than letters, numbers, - and _, or too many.`)
-    const own = 'places' in choice ? `${whole}/${choice.id ?? ''}` : undefined
-    if (own) pools.set(own, limit(choice.places, `A choice of the source “${source.name}”`))
+    // Rules ignore upper and lower case, so ids can't differ only by that.
+    if (seen.has(id.toLowerCase())) throw new Error(`The source “${source.name}” gives the choice “${id}” twice. With several choices, each needs an id of its own.`)
+    seen.add(id.toLowerCase())
+    // Without an id, it stands for the whole document, whose places the source says itself.
+    if (choice.id === undefined && 'places' in choice) throw new Error(`A choice of the source “${source.name}” needs an id to have places of its own.`)
+    // Counted from the start, because it can get a limit later.
+    const own = choice.id === undefined ? undefined : `${whole}/${choice.id}`
+    if (own) pools.set(own, 'places' in choice ? limit(choice.places, `A choice of the source “${source.name}”`) : null)
     // Languages without a text are null here.
-    const label = isRecord(choice.label) ? Object.fromEntries(Object.entries(choice.label).filter(([, text]) => typeof text === 'string' && text)) as Record<string, string> : choice.label
+    const label = isRecord(choice.label) ? Object.fromEntries(Object.entries(choice.label).filter(([, text]) => typeof text === 'string' && text.trim())) as Record<string, string> : choice.label
+    const problem = (isRecord(label) ? Object.keys(label).length : String(label ?? '').trim()) ? checkText(label, LIMITS.label) : 'has no text'
+    if (problem) throw new Error(`The choice “${id}” of the source “${source.name}” ${problem}.`)
     return { id, label, pools: [whole, ...(own ? [own] : [])] }
   })
   return { pools, choices }
@@ -188,6 +198,8 @@ export async function fillIn(context: FormsContext, payload: Payload, form: Form
     })
     const documents = described.map(({ pools }) => [...pools.keys()][0]!)
     const others = documents.length ? await elsewhere(documents) : new Set<string>()
+    // Whoever moved one of them will look for the reason.
+    if (others.size) payload.logger.error({ msg: `[payload-forms] form ${form.id} doesn’t offer ${[...others].map((document) => document.slice(DOC_POOL.length)).join(', ')}, because people signed up for it when it belonged to another tenant or inventory. Make a new document instead.` })
     const offered = described.filter((_, index) => !others.has(documents[index]!))
     for (const { pools } of offered) for (const [pool, max] of pools) offers.limits.set(pool, max)
     choices.set(name, offered.flatMap(({ choices: all }) => all.map(({ id, label }) => ({ id, label }))))

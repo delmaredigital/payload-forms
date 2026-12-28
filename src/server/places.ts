@@ -56,8 +56,6 @@ interface Known {
   version: string
   /** When its stored responses were last counted. */
   counted: number
-  /** Whether it has a waiting list. Without one, those who still wait hold up nobody. */
-  list: boolean
 }
 interface Ledger {
   forms: Record<string, Known>
@@ -70,6 +68,7 @@ interface Ledger {
 /** The sums of a ledger, in a field of their own: a form is opened far more often than sent, and everyone who has a place is a lot to read each time. */
 interface Totals {
   forms: Record<string, Known>
+  limits: Ledger['limits']
   taken: Record<string, number>
   waiting: (Pick<Waiting, 'form' | 'amount' | 'pools' | 'for'> & { count: number })[]
 }
@@ -122,10 +121,10 @@ function before020(form: string, ledger: Record<string, unknown>): Partial<Ledge
   type Old = Omit<Entry, 'form' | 'pools' | 'waited'> & { picks: string[]; waited?: Old }
   const now = ({ picks, waited, ...entry }: Old): Entry => ({ ...entry, form, pools: [FORM_POOL, ...picks], ...(waited && { waited: now(waited) as Waiting }) })
   const all = (entries: Record<string, never>) => Object.fromEntries(Object.entries(entries).map(([id, entry]) => [id, now(entry)]))
-  return { forms: version ? { [form]: { version, counted, list: true } } : {}, taken: all(taken), waiting: all(waiting) as Record<string, Waiting> }
+  return { forms: version ? { [form]: { version, counted } } : {}, taken: all(taken), waiting: all(waiting) as Record<string, Waiting> }
 }
 
-function totalsOf({ forms, taken, waiting }: Ledger): Totals {
+function totalsOf({ forms, limits, taken, waiting }: Ledger): Totals {
   const sums: Record<string, number> = {}
   for (const { amount, pools } of Object.values(taken)) for (const pool of pools) sums[pool] = (sums[pool] ?? 0) + amount
   const groups = new Map<string, Totals['waiting'][number]>()
@@ -135,7 +134,7 @@ function totalsOf({ forms, taken, waiting }: Ledger): Totals {
     if (group) group.count++
     else groups.set(key, { form, amount, pools, for: wanted, count: 1 })
   }
-  return { forms, taken: sums, waiting: [...groups.values()] }
+  return { forms, limits, taken: sums, waiting: [...groups.values()] }
 }
 
 /** The names of a form's own places. In a shared register, other forms have some too. */
@@ -291,7 +290,7 @@ async function countStored(context: FormsContext, payload: Payload, form: Id, la
     if (!entry || stableStringify(entry.pools) !== stableStringify(pools)) news = true
     taken[id] = entry ? { ...entry, pools } : { form: String(form), amount, pools, at: Date.parse(createdAt) }
   }
-  return news ? { ...before, forms: { ...before.forms, [form]: { version: String(latest.id), counted: now, list: latest.definition.places?.waitingList === true } }, taken } : undefined
+  return news ? { ...before, forms: { ...before.forms, [form]: { version: String(latest.id), counted: now } }, taken } : undefined
 }
 interface Answered { answers: unknown; restricted?: string[] | null; takes?: Takes | null }
 const ANSWERED = { answers: true, restricted: true, takes: true }
@@ -343,14 +342,14 @@ async function dropGone(context: FormsContext, payload: Payload, before: Ledger,
 
 type Limits = ReadonlyMap<string, number | null>
 /** How many places each of these pools has. A document that is gone, or can't be read right now, has as many as it last had. */
-async function limitsFor(context: FormsContext, payload: Payload, form: Id, latest: VersionDoc, { shared, ledger }: Pick<Register, 'shared' | 'ledger'>, pools: readonly string[], req?: PayloadRequest): Promise<{ limits: Map<string, number | null>; /** Of documents, to write down. */ documents: Record<string, number | null> }> {
+async function limitsFor(context: FormsContext, payload: Payload, form: Id, latest: VersionDoc, shared: boolean, last: Ledger['limits'], pools: readonly string[], req?: PayloadRequest): Promise<{ limits: Map<string, number | null>; /** Of documents, to write down. */ documents: Record<string, number | null> }> {
   const limits = new Map<string, number | null>([...placeLimits(latest.definition)].map(([pool, max]) => [ownPool(shared, form, pool), max]))
   const wanted = pools.filter((pool) => shared && pool.startsWith(DOC_POOL))
   if (!wanted.length) return { limits, documents: {} }
   const now = await limitsNow(context, payload, wanted, req)
   for (const pool of wanted) {
     // Nothing is known about it at all. That must not mean that there is no limit.
-    const max = now.has(pool) ? now.get(pool)! : Object.hasOwn(ledger.limits, pool) ? ledger.limits[pool]! : 0
+    const max = now.has(pool) ? now.get(pool)! : Object.hasOwn(last, pool) ? last[pool]! : 0
     limits.set(pool, max)
   }
   return { limits, documents: Object.fromEntries(now) }
@@ -358,14 +357,23 @@ async function limitsFor(context: FormsContext, payload: Payload, form: Id, late
 const tooSmall = (amount: number, max: number | null | undefined) => max !== undefined && max !== null && max < amount
 /** How many are left, for each pool with a limit. Never below zero: a limit can be lowered after people signed up. */
 const leftIn = (limits: Limits, taken: Totals['taken']): Map<string, number> => new Map([...limits].flatMap(([pool, max]) => (max === null ? [] : [[pool, Math.max(0, max - (taken[pool] ?? 0))]])))
-/** The same for someone who comes now: they don't get what others already wait for. */
-function leftNow(limits: Limits, known: Ledger['limits'], { forms, taken, waiting }: Totals, form: Id, list: boolean): Map<string, number> {
+/**
+ * The same for someone who comes now: they don't get what others already wait for. In a shared register, those can wait
+ * in another form. Whether they still can get it depends on that form and on everything else they picked, as it is now.
+ */
+async function leftNow(context: FormsContext, payload: Payload, form: Id, latest: VersionDoc, shared: boolean, limits: Limits, { limits: last, taken, waiting }: Totals, req?: PayloadRequest): Promise<Map<string, number>> {
   const left = leftIn(limits, taken)
-  for (const { for: pools, ...group } of waiting) {
-    if (!(group.form === String(form) ? list : forms[group.form]?.list)) continue
+  const forms = new Map<string, VersionDoc | undefined>([[String(form), latest]])
+  // Only those in front of something that isn't full anyway.
+  for (const { form: other, amount, pools, for: wanted } of waiting.filter((group) => group.for.some((pool) => left.get(pool)))) {
+    if (!forms.has(other)) forms.set(other, await latestVersion(context, payload, other, req))
+    const theirs = forms.get(other)
+    // Without a waiting list, those who still wait hold up nobody.
+    if (!theirs?.definition.places?.waitingList) continue
+    const { limits: now } = await limitsFor(context, payload, other, theirs, shared, last, pools, req)
     // A group that can't fit anymore, because there are fewer places now, must not hold up everyone behind it.
-    if (group.pools.some((pool) => tooSmall(group.amount, limits.has(pool) ? limits.get(pool) : known[pool]))) continue
-    for (const pool of pools) if (left.has(pool)) left.set(pool, 0)
+    if (pools.some((pool) => tooSmall(amount, now.get(pool)))) continue
+    for (const pool of wanted) if (left.has(pool)) left.set(pool, 0)
   }
   return left
 }
@@ -398,18 +406,18 @@ export async function takePlaces(context: FormsContext, payload: Payload, { form
     if (!shared && response.takes && Object.keys(response.takes).length) throw new Error('This form has no part in the register of its choices.')
     let ledger = await countStored(context, payload, form, latest, shared, before, req) ?? before
     const wanted = wantedBy(context, form, latest, shared, response)
-    const { limits, documents } = await limitsFor(context, payload, form, latest, register, wanted.pools, req)
+    const { limits, documents } = await limitsFor(context, payload, form, latest, shared, ledger.limits, wanted.pools, req)
     if (Object.keys(documents).length) ledger = { ...ledger, limits: { ...ledger.limits, ...documents } }
     const never = wanted.pools.filter((pool) => tooSmall(wanted.amount, limits.get(pool)))
     if (never.length) return { result: { ...sayFull(wanted, never, leftIn(limits, {})), never: true } }
     const list = latest.definition.places?.waitingList === true
-    let left = leftNow(limits, ledger.limits, totalsOf(ledger), form, list)
+    let left = await leftNow(context, payload, form, latest, shared, limits, totalsOf(ledger), req)
     if (short(wanted, left).length && !tidied) {
       tidied = true
       // Nobody is sent away because of a request that never finished. In a transaction, there are none.
       if (!req) await settleStarted(context, payload)
       const fresh = await dropGone(context, payload, ledger, new Set(short(wanted, left)), req)
-      if (fresh) left = leftNow(limits, (ledger = fresh).limits, totalsOf(ledger), form, list)
+      if (fresh) left = await leftNow(context, payload, form, latest, shared, limits, totalsOf(ledger = fresh), req)
     }
     const missing = short(wanted, left)
     const entry: Entry = { form: String(form), amount: wanted.amount, pools: wanted.pools, at: Date.now() }
@@ -460,7 +468,7 @@ export async function grantPlaces(context: FormsContext, payload: Payload, { for
     const { [id]: waited, ...waiting } = ledger.waiting
     const had = ledger.taken[id]
     const wanted = had ?? { ...wantedBy(context, form, latest, shared, response), ...(waited && { amount: waited.amount }) }
-    const { limits, documents } = await limitsFor(context, payload, form, latest, register, wanted.pools, req)
+    const { limits, documents } = await limitsFor(context, payload, form, latest, shared, ledger.limits, wanted.pools, req)
     ledger = { ...ledger, limits: { ...ledger.limits, ...documents } }
     // The team decides who is next, so others who wait don't count.
     const missing = had ? [] : short(wanted, leftIn(limits, totalsOf(ledger).taken))
@@ -501,7 +509,6 @@ export async function placesNow(context: FormsContext, payload: Payload, form: I
   const shared = home !== undefined
   const limits = new Map<string, number | null>([...own].map(([pool, max]) => [ownPool(shared, form, pool), max]))
   for (const [pool, max] of offers?.limits ?? []) limits.set(pool, max)
-  const list = latest.definition.places?.waitingList === true
   const names = new Map<string, string[]>([...own.keys()].map((pool) => [pool, [ownPool(shared, form, pool)]]))
   for (const [pick, pools] of offers?.picks ?? []) names.set(pick, pools)
   // Only the sums, as long as they say everything.
@@ -509,7 +516,7 @@ export async function placesNow(context: FormsContext, payload: Payload, form: I
   let totals = stored?.totals ? unseal(context, payload, stored.totals) as Totals : undefined
   const known = totals?.forms[form]
   const settled = known?.version === String(latest.id) && known.counted > Date.parse(latest.createdAt) + SETTLED
-  let left = totals ? leftNow(limits, {}, totals, form, list) : undefined
+  let left = totals ? await leftNow(context, payload, form, latest, shared, limits, totals) : undefined
   // A full form gets no responses, so nobody else would notice an entry that a crash left behind.
   const stuck = left && short({ amount: 1, pools: [...new Set([...names.values()].flat())] }, left)
   const tidy = Boolean(stuck?.length) && isTime(about)
@@ -523,7 +530,7 @@ export async function placesNow(context: FormsContext, payload: Payload, form: I
       return { ...(ledger !== before && { ledger }), result: ledger }
     }, { once: true })
     totals = totalsOf(ledger)
-    left = leftNow(limits, ledger.limits, totals, form, list)
+    left = await leftNow(context, payload, form, latest, shared, limits, totals)
   }
   const now: PlacesNow = { limits: new Map(), taken: new Map(), left: new Map(), waiting: totals.waiting.filter((group) => group.form === String(form)).reduce((sum, { count }) => sum + count, 0), full: [] }
   for (const [name, pools] of names) {
