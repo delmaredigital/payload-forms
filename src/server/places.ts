@@ -118,10 +118,13 @@ function unpack(context: FormsContext, payload: Payload, id: string, stored: unk
   const ledger = isRecord(small) && typeof small.zipped === 'string' ? JSON.parse(inflateRawSync(Buffer.from(small.zipped, 'base64')).toString('utf8')) : small
   return { ...empty(), ...(isRecord(ledger) ? before020(id, structuredClone(ledger)) : {}) }
 }
+/** Of a form whose people have to be counted again before anyone gets a place in this register. */
+const UNKNOWN = ''
 /**
  * Until 0.2.0, a register was always of one form, and kept what a response picked. While a site is being updated, a
  * server with 0.1 can still write to one that 0.2 has written before. Then only some entries are old. It puts its
- * `version` back, which 0.2 never does, and everything is counted again.
+ * `version` back, which 0.2 never does, and everything is counted again. Of a shared register, 0.1 even takes everyone
+ * out who is older than a few minutes, because it finds no form with that id.
  */
 function before020(form: string, ledger: Record<string, unknown>): Partial<Ledger> {
   if (ledger.version === undefined) return ledger
@@ -129,7 +132,7 @@ function before020(form: string, ledger: Record<string, unknown>): Partial<Ledge
   type Old = Omit<Entry, 'form' | 'pools' | 'waited'> & { picks?: string[]; pools?: string[]; waited?: Old }
   const now = ({ picks = [], pools = [FORM_POOL, ...picks], waited, ...entry }: Old): Entry => ({ ...entry, form, pools, ...(waited && { waited: now(waited) as Waiting }) })
   const all = (entries: Record<string, never>) => Object.fromEntries(Object.entries(entries).map(([id, entry]) => [id, now(entry)]))
-  return { forms: version && !forms ? { [form]: { version, counted } } : {}, ...(limits && { limits }), taken: all(taken), waiting: all(waiting) as Record<string, Waiting> }
+  return { forms: forms ? Object.fromEntries(Object.keys(forms).map((id) => [id, { version: UNKNOWN, counted: 0 }])) : version ? { [form]: { version, counted } } : {}, ...(limits && { limits }), taken: all(taken), waiting: all(waiting) as Record<string, Waiting> }
 }
 
 function totalsOf({ forms, limits, taken, waiting }: Ledger): Totals {
@@ -281,28 +284,48 @@ async function countStored(context: FormsContext, payload: Payload, form: Id, la
   // A response sent just before the limits were published can turn up a moment later.
   if (!changed && known.counted > published + SETTLED) return
   const now = Date.now()
+  // Then those who wait can be missing too.
+  const lost = known?.version === UNKNOWN
   const { docs } = await payload.find({
-    collection: context.slugs.responses, pagination: false, trash: true, ...full, req, select: { ...ANSWERED, createdAt: true } as never,
+    collection: context.slugs.responses, pagination: false, trash: true, ...full, req, select: { ...ANSWERED, booking: true, createdAt: true } as never,
     where: { and: [
-      { form: { equals: form } }, { or: [{ state: { exists: false } }, { state: { in: ['accepted', 'free'] } }] }, { or: [{ booking: { exists: false } }, { booking: { equals: 'confirmed' } }] },
+      { form: { equals: form } }, { or: [{ state: { exists: false } }, { state: { in: ['accepted', 'free'] } }] }, { or: [{ booking: { exists: false } }, { booking: { in: ['confirmed', ...(lost ? ['waiting'] : [])] } }] },
       // Someone who never paid, from before the form could be full.
       ...(context.options.payments ? [{ or: [{ paymentHold: { exists: false } }, { paymentHold: { not_equals: 'ended' } }] }] : []),
       ...(changed ? [] : [{ createdAt: { greater_than: new Date(published - SETTLED).toISOString() } }]),
     ] },
   })
-  const taken = { ...before.taken }
+  const [taken, waiting] = [{ ...before.taken }, { ...before.waiting }]
   // Writing without need would make everyone who wants a place look again.
   let news = changed || now > published + SETTLED
-  for (const response of docs as unknown as (Answered & { id: Id; createdAt: string })[]) {
+  for (const response of docs as unknown as (Answered & { id: Id; booking?: Booking | null; createdAt: string })[]) {
     const { id, createdAt } = response
     if (before.waiting[id]) continue
     const { amount, pools } = wantedBy(context, form, latest, shared, response, true)
+    if (response.booking === 'waiting') {
+      // What was too full for them is no longer known, so they wait for all of it. Someone who is getting a place right now has one.
+      if (!taken[id]) waiting[id] = { form: String(form), amount, pools, for: pools, at: Date.parse(createdAt) }
+      continue
+    }
     const entry = taken[id]
     if (!entry || stableStringify(entry.pools) !== stableStringify(pools)) news = true
     const { free: _, ...known } = entry ?? { form: String(form), amount, at: Date.parse(createdAt) }
     taken[id] = { ...known, pools, ...(response.state === 'free' && (!entry || entry.free) && { free: true }) }
   }
-  return news ? { ...before, forms: { ...before.forms, [form]: { version: String(latest.id), counted: now } }, taken } : undefined
+  return news ? { ...before, forms: { ...before.forms, [form]: { version: String(latest.id), counted: now } }, taken, waiting } : undefined
+}
+/** The same for this form, and for all others in the register that have to be counted again. */
+async function countForms(context: FormsContext, payload: Payload, form: Id, latest: VersionDoc, shared: boolean, before: Ledger, req?: PayloadRequest): Promise<Ledger | undefined> {
+  let ledger = await countStored(context, payload, form, latest, shared, before, req)
+  for (const [other, { version }] of Object.entries(before.forms)) {
+    if (version !== UNKNOWN || other === String(form)) continue
+    const id = toId(context, payload, other)
+    const theirs = id === undefined ? undefined : await latestVersion(context, payload, id, req)
+    if (theirs) ledger = await countStored(context, payload, id!, theirs, shared, ledger ?? before, req) ?? ledger
+    // It was deleted, with everyone in it.
+    else { const { [other]: _, ...forms } = (ledger ?? before).forms; ledger = { ...(ledger ?? before), forms } }
+  }
+  return ledger
 }
 interface Answered { state?: string | null; answers: unknown; restricted?: string[] | null; takes?: Takes | null }
 const ANSWERED = { state: true, answers: true, restricted: true, takes: true }
@@ -442,11 +465,12 @@ export async function takePlaces(context: FormsContext, payload: Payload, { form
     if (!latest || (!shared && !limited(latest))) return { result: { booking: null, free: true } }
     // Whoever picks from a collection books where its places are, or not at all.
     if (!shared && documentsIn(response.takes).size) throw new Error('This form has no part in the register of its choices.')
-    let ledger = await countStored(context, payload, form, latest, shared, before, req) ?? before
+    let ledger = await countForms(context, payload, form, latest, shared, before, req) ?? before
     const wanted = wantedBy(context, form, latest, shared, response, true)
     const { limits, now: documents } = await limitsFor(context, payload, form, latest, shared, ledger.limits, wanted.pools, req)
     if (Object.keys(documents).length) ledger = { ...ledger, limits: { ...ledger.limits, ...documents } }
-    const never = wanted.pools.filter((pool) => tooSmall(wanted.amount, limits.get(pool)))
+    // A course without places can still get some. Until then, it is full.
+    const never = wanted.pools.filter((pool) => limits.get(pool) !== 0 && tooSmall(wanted.amount, limits.get(pool)))
     if (never.length) return { ...(before !== stored && { ledger }), result: { ...sayFull(wanted, never, leftIn(limits, {})), never: true } }
     const list = latest.definition.places?.waitingList === true
     let left = await leftNow(context, payload, form, latest, shared, limits, totalsOf(ledger), req)
@@ -461,7 +485,7 @@ export async function takePlaces(context: FormsContext, payload: Payload, { form
     const entry: Entry = { form: String(form), amount: wanted.amount, pools: wanted.pools, at: Date.now() }
     // Nothing here can be full, but it can become so later. Then this one counts.
     if (!missing.length) return { ledger: { ...ledger, taken: { ...ledger.taken, [id]: entry } }, result: { booking: limited(latest) || wanted.pools.some((pool) => typeof limits.get(pool) === 'number') ? 'confirmed' : null } }
-    if (list && Object.keys(ledger.waiting).length < LIMITS.places) {
+    if (list && Object.values(ledger.waiting).filter((entry) => entry.form === String(form)).length < LIMITS.places) {
       return { ledger: { ...ledger, waiting: { ...ledger.waiting, [id]: { ...entry, for: missing } } }, result: { booking: 'waiting' } }
     }
     const { forms, taken, waiting } = ledger
@@ -520,7 +544,7 @@ export async function grantPlaces(context: FormsContext, payload: Payload, { for
     const { shared, ledger: before } = register
     const latest = await latestVersion(context, payload, form, req)
     if (!latest) return { result: { ok: true } }
-    let ledger = (shared || placeLimits(latest.definition).size ? await countStored(context, payload, form, latest, shared, before, req) : undefined) ?? before
+    let ledger = (shared || placeLimits(latest.definition).size ? await countForms(context, payload, form, latest, shared, before, req) : undefined) ?? before
     const { [id]: waited, ...waiting } = ledger.waiting
     const had = ledger.taken[id]
     const wanted = had ?? { ...wantedBy(context, form, latest, shared, response), ...(waited && { amount: waited.amount }) }
@@ -594,7 +618,7 @@ export async function placesNow(context: FormsContext, payload: Payload, form: I
   const tidy = Boolean(stuck?.length) && isTime(about)
   if (!totals || !left || !settled || tidy) {
     const ledger = await decideOnce(context, payload, () => read(context, payload, form), undefined, async ({ ledger: before }) => {
-      let ledger = await countStored(context, payload, form, latest, shared, before) ?? before
+      let ledger = await countForms(context, payload, form, latest, shared, before) ?? before
       if (tidy) {
         await settleStarted(context, payload)
         ledger = await dropGone(context, payload, ledger, new Set(stuck)) ?? ledger

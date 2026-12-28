@@ -33,7 +33,7 @@ export async function latestVersion({ slugs }: FormsContext, payload: Payload, f
 }
 
 export type FormLookup =
-  | { form: FormInfo; latest: VersionDoc; closed: boolean; /** It is only closed because it can't take payments right now. That passes. */ paused?: boolean; /** For forms that ask for money. */ payment?: { test: boolean } }
+  | { form: FormInfo; latest: VersionDoc; closed: boolean; /** It is only closed because it can't take payments, or its choices can't be looked up, right now. That passes. */ paused?: boolean; /** For forms that ask for money. */ payment?: { test: boolean } }
   | undefined
 
 /**
@@ -68,9 +68,9 @@ export async function findLive(context: FormsContext, payload: Payload, rawId: u
   // Better closed than full of people who think they have signed up.
   const broke = typeof account === 'string' && account
   if (broke) payload.logger.error({ msg: `[payload-forms] form ${form.id} is closed, because it asks for a payment: ${sayNotReady(broke)}` })
-  const shut = !filled || form._status !== 'published' || missing.length > 0 || old.length > 0 || wrong.length > 0 || Boolean(context.options.disabled) || form.acceptingResponses === false
+  const shut = form._status !== 'published' || missing.length > 0 || old.length > 0 || wrong.length > 0 || Boolean(context.options.disabled) || form.acceptingResponses === false
     || Boolean(form.closesAt && Date.parse(form.closesAt) <= Date.now())
-  return { form: info, latest, closed: shut || Boolean(broke), ...(broke && !shut && { paused: true }), ...(typeof account === 'object' && { payment: { test: account.connection.test } }) }
+  return { form: info, latest, closed: shut || !filled || Boolean(broke), ...((broke || !filled) && !shut && { paused: true }), ...(typeof account === 'object' && { payment: { test: account.connection.test } }) }
 }
 
 /** A definition from the builder with the choices this form would offer now, before it is published. */

@@ -389,6 +389,8 @@ async function follow(context: FormsContext, payload: Payload, doc: PaymentDoc):
 
 /** Gets a place back that was let go. */
 async function retake(context: FormsContext, payload: Payload, doc: PaymentDoc, to: Hold | null): Promise<'full' | Id[] | undefined> {
+  // The team put it in the trash, so it gets no place by itself. Someone has to look at the money.
+  if (doc.deletedAt) return 'full'
   if (!doc.booking) {
     if (!(await isLimited(context, payload, doc.form))) { await change(context, payload, doc, { paymentHold: to }); return [] }
     // The form can be full since then, so it has to ask like everyone else.
@@ -559,7 +561,7 @@ async function startOver(context: FormsContext, payload: Payload, doc: PaymentDo
 export interface Startable {
   /** Whether the form still takes responses. A page that is open can be used either way. */
   mayStart: boolean
-  /** The form is open, but the site can't take payments, or this visitor may not answer it, right now. They get no new page either, but what they were promised stays. */
+  /** The form is open, but the site can't take payments or look up its choices, or this visitor may not answer it, right now. They get no new page either, but what they were promised stays. */
   paused?: boolean
   /** What the form offers now. Nobody starts to pay for a course that is no longer offered. */
   offers?: Offers
@@ -586,7 +588,7 @@ export async function pay(context: FormsContext, payload: Payload, id: Id, { may
     // If the deletion goes through, there is nothing left to pay for in a moment.
     if (Date.now() - (attempt.leaving ?? 0) < LEAVING) { await pause(tries); continue }
     // They hear that they can try again later, like when the service can't be reached.
-    if (paused && (attempt.over || !attempt.session)) throw new Error('No new payment page for now: either the site can’t take payments, or `access.respond` refuses this visitor.')
+    if (paused && (attempt.over || !attempt.session)) throw new Error('No new payment page for now: either the site can’t take payments, the choices of the form can’t be looked up, or `access.respond` refuses this visitor.')
     if (attempt.over || !attempt.number) {
       if (!mayStart) return { ...status, closed: true }
       // Written down before anything is asked for. Who comes at the same moment goes on with this one.

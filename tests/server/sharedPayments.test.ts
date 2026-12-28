@@ -12,8 +12,9 @@ const courses: CollectionConfig = {
   slug: 'courses', admin: { useAsTitle: 'title' }, access: { read: () => true, update: ({ req }) => req.user?.collection === 'users' && mayEdit },
   fields: [{ name: 'title', type: 'text' }, { name: 'open', type: 'checkbox', defaultValue: true }, { name: 'places', type: 'number' }],
 }
-const source: ChoiceSource = { name: 'courses', collection: 'courses', where: () => ({ open: { equals: true } }), sort: 'title', places: (course) => course.places ?? null }
+const source: ChoiceSource = { name: 'courses', collection: 'courses', where: () => { if (away) throw new Error('away'); return { open: { equals: true } } }, sort: 'title', places: (course) => course.places ?? null }
 let mayEdit = true
+let away = false
 let stripe: FakeStripe
 let site: Site
 const mail = vi.fn(async (_: any) => undefined)
@@ -26,7 +27,7 @@ beforeAll(async () => {
   for (const level of ['error', 'warn'] as const) site.payload.logger[level] = ((entry: { msg: string }) => { errors.push(entry.msg) }) as never
 })
 afterAll(() => stripe.close())
-afterEach(() => { vi.useRealTimers(); mail.mockClear(); errors.length = 0; mayEdit = true; stripe.listen(undefined) })
+afterEach(() => { vi.useRealTimers(); mail.mockClear(); errors.length = 0; mayEdit = true; away = false; stripe.trouble.length = 0; stripe.listen(undefined) })
 
 const online = () => stripe.listen(async (event) => {
   const { status } = await site.request('POST', '/forms/payments/webhook', undefined, { raw: event.body, headers: { 'stripe-signature': event.signature } })
@@ -117,6 +118,20 @@ describe('a course that costs something', () => {
     // The team decides who is next.
     expect((await place(response, 'confirmed')).body).toMatchObject({ booking: 'confirmed' })
     expect(mail).toHaveBeenCalledTimes(1)
+  })
+
+  it('keeps its place for someone who couldn’t get to Stripe yet, also when the collection can’t be read for a moment', async () => {
+    await course('Away')
+    const paid = await form(PAID)
+    stripe.trouble.push('fail', 'fail')
+    const { payment } = await send(paid, 'Away')
+    expect(payment.url).toBeUndefined()
+    away = true
+    const { status } = await site.request('POST', `/forms/${paid}/payment`, { token: payment.token, pay: true })
+    away = false
+    expect(status).toBe(503)
+    expect((await all(paid))[0]).toMatchObject({ booking: 'confirmed', paymentHold: 'held' })
+    expect((await ask(paid, payment.token, { pay: true })).url).toBeTruthy()
   })
 
   it('takes no new payment once it isn’t offered anymore, but one that is open still works', async () => {

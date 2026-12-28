@@ -269,9 +269,15 @@ export async function lookUp(context: FormsContext, payload: Payload, form: Form
   // Whoever moved one of them will look for the reason.
   if (others.size) payload.logger.error({ msg: `[payload-forms] form ${form.id} doesn’t offer ${[...others].map((document) => document.slice(DOC_POOL.length)).join(', ')}, because people signed up for it when it belonged to another tenant or inventory. Make a new document instead.` })
   const found: Found = { choices: [], offers: new Map(), limits: new Map() }
+  // With ids that people write themselves, “pottery” with the choice “advanced” is called like another document “pottery_advanced”.
+  const counts = new Map<string, number>()
+  for (const { choices } of described) for (const { id } of choices) counts.set(id.toLowerCase(), (counts.get(id.toLowerCase()) ?? 0) + 1)
+  const twice = [...counts].filter(([, count]) => count > 1).map(([id]) => id)
+  if (twice.length) payload.logger.error({ msg: `[payload-forms] the source “${name}” doesn’t offer ${twice.map((id) => `“${id}”`).join(', ')}, because several of its documents have a choice with this id.` })
   for (const { choices, document, pools } of described.filter((_, index) => !others.has(documents[index]!))) {
     for (const [pool, max] of pools) found.limits.set(pool, max)
     for (const { id, label, price, wrong, pools: taken, own } of choices) {
+      if (twice.includes(id.toLowerCase())) continue
       if (wrong !== undefined) payload.logger.error({ msg: `[payload-forms] can’t use the price of “${id}” in the source “${name}”: ${wrong}. Forms that calculate with it don’t offer it.` })
       found.choices.push({ id, label, ...(price !== undefined && { price }) })
       found.offers.set(id, { pools: taken, document, ...(own !== undefined && { choice: own }) })

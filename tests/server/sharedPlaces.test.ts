@@ -624,6 +624,40 @@ describe('a form that starts to share', () => {
   })
 })
 
+describe('a register that a server with 0.1 has tidied', () => {
+  it('counts the people of all its forms again, and those who wait', async () => {
+    await site.payload.delete({ collection: 'courses', where: { title: { equals: 'Tidied' } }, overrideAccess: true } as never)
+    const made = await course({ title: 'Tidied', places: 1 })
+    const [one, two] = [await form(signUp(waitingList)), await form()]
+    const pick = choiceId(made)
+    await send(two, [pick]); await send(one, [pick])
+    later(20)
+    await getLiveForm(site.payload, one as never)
+    const row = (await rows()).find(({ id }) => id === 'shared/main/')
+    // It looks for the responses of a form called “shared/main/”, finds none, and takes everyone out.
+    await site.payload.db.updateOne({ collection: 'form-places', id: 'shared/main/', data: { revision: row.revision + 1, ledger: { ...row.ledger, version: '', counted: 0, taken: {}, waiting: {} } } } as never)
+    const third = await form()
+    expect((await offered(third)).places!.full).toContain(`course:${pick}`)
+    expect(await send(third, [pick])).toMatchObject({ ok: false, answers: { course: { code: 'choiceFull' } } })
+    // Whoever waited still comes first.
+    expect(await decide((await responses(two))[0], 'canceled')).toMatchObject({ ok: true })
+    expect(await send(third, [pick])).toMatchObject({ ok: false })
+    expect(await decide((await responses(one))[0], 'confirmed')).toMatchObject({ booking: 'confirmed' })
+  })
+})
+
+describe('a course without places', () => {
+  it('lets people wait, because it can get some', async () => {
+    const made = await course({ title: 'Not yet', places: 0 })
+    const [lists, plain] = [await form(signUp(waitingList)), await form()]
+    const pick = choiceId(made)
+    expect(await send(lists, [pick])).toMatchObject({ ok: true, booking: 'waiting' })
+    expect(await send(plain, [pick])).toMatchObject({ ok: false, answers: { course: { code: 'choiceFull' } } })
+    await change(made.id, { places: 1 })
+    expect(await decide((await responses(lists))[0], 'confirmed')).toMatchObject({ booking: 'confirmed' })
+  })
+})
+
 describe('a course that takes no new people', () => {
   async function busy(more: object = {}) {
     const made = await course({ title: 'Closing', places: 1, ...more })
@@ -663,6 +697,18 @@ describe('a course that takes no new people', () => {
     expect(pick).not.toBe(old)
     expect(await send(id, [pick])).toMatchObject({ booking: 'confirmed' })
     expect(await send(id, [old])).toMatchObject({ ok: false })
+  })
+})
+
+describe('two documents whose choices have the same id', () => {
+  it('are both left out, because nobody could tell them apart', async () => {
+    const slugged: CollectionConfig = { slug: 'slugged', admin: { useAsTitle: 'title' }, access: { read: () => true }, fields: [{ name: 'id', type: 'text', required: true }, { name: 'title', type: 'text' }, { name: 'parts', type: 'json' }] }
+    const own = await createSite({ submissions: { rateLimit: false }, choiceSources: [{ name: 'courses', collection: 'slugged', sort: 'title', places: () => 1, choices: (doc) => (doc.parts ? doc.parts.map((id: string) => ({ id, label: `${doc.title} ${id}` })) : { label: doc.title }) }] }, { collections: [slugged] })
+    const logged: string[] = []
+    own.payload.logger.error = ((entry: { msg: string }) => { logged.push(entry.msg) }) as never
+    for (const data of [{ id: 'pottery', title: 'Pottery', parts: ['advanced', 'basic'] }, { id: 'pottery_advanced', title: 'Advanced week' }]) await own.payload.create({ collection: 'slugged', data, ...full } as never)
+    expect(await ids(await form(signUp(), {}, own), own)).toEqual(['pottery_basic'])
+    expect(logged.join()).toContain('“pottery_advanced”')
   })
 })
 
@@ -791,6 +837,14 @@ describe('the builder', () => {
     expect(JSON.stringify(body)).not.toContain(choiceId(closed))
     expect((await site.request('GET', `/forms/${id}/choices`)).status).toBe(404)
     expect((await choices(id, site.tokens.customer)).status).toBe(404)
+  })
+
+  it('is only for those who build forms, also where everyone may read them', async () => {
+    const own = await build({ choiceSources: [{ ...source, price: () => 98765 }], overrides: { forms: (forms) => ({ ...forms, access: { ...forms.access, read: () => true } }) } })
+    await course({}, own)
+    const id = await form(typed(), {}, own)
+    expect((await choices(id, own.tokens.customer, own)).status).toBe(404)
+    expect(JSON.stringify((await choices(id, own.tokens.editor, own)).body)).toContain('98765')
   })
 
   it('hears which source can’t be looked up, without the reason', async () => {

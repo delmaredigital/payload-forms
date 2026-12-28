@@ -17,6 +17,7 @@ import { newId } from './ids.js'
 import { finishDeletions } from './deletions.js'
 import { alone, startSteps } from './mongo.js'
 import { belongsTo, checkPayment, clearRefused, keepOrphan, noteRefused, pay, PAYMENT_LABELS, paymentStatus, payingLink, readToken, readyFor, RETURN, returnPage, sayNotReady, settleOverdue, settlePayment, startPayment, stopPaying, tokenOf, warningsFor, type PaymentStatus, type Startable } from './payments.js'
+import { mayReadLike } from './access.js'
 import { ask } from './payloads.js'
 import { goneIn, pickedIn } from './chosen.js'
 import { mayChange, offersIn } from './sources.js'
@@ -434,13 +435,14 @@ export function createEndpoints(context: FormsContext): Endpoint[] {
     return error instanceof PlainError ? error.message : 'The choices couldn’t be looked up. Ask your developer to look at the log.'
   }
 
-  /** What each source offers this form right now, for the builder. Nothing that visitors couldn't see. */
+  /** What each source offers this form right now, for the builder. Also prices, which visitors only get where the form calculates with them. */
   const choices: Endpoint = {
     path: '/:id/choices', method: 'get',
     handler: async (req) => {
       const { payload } = req
       const form = await formOf(req, toId(context, payload, req.routeParams?.id))
-      if (!form) return refuse(req, 'notFound')
+      // A site can let everyone read its forms. Only those who build them get this.
+      if (!form || !(await mayReadLike(context, req, form.id))) return refuse(req, 'notFound')
       const found: Record<string, OfferedChoices> = {}
       for (const { name } of options.choiceSources ?? []) {
         try {

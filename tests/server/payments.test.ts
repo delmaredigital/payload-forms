@@ -734,6 +734,19 @@ describe('places', () => {
     expect(confirmed).toHaveLength(3)
   }, 20_000)
 
+  it('aren’t given to a response in the trash whose money comes late, and the payment is stored', async () => {
+    const own = await paidSite({ overrides: { responses: (responses) => ({ ...responses, trash: true }) } })
+    const { id } = await own.createForm({ definition: course({ amount: 25 }, { max: 3 }) })
+    const { payment } = (await send(id, {}, {}, own)).body
+    const before = await one(id, own)
+    await own.payload.db.updateOne({ collection: 'form-responses', where: { id: { equals: before.id } }, data: { booking: 'canceled', paymentHold: 'ended', deletedAt: new Date().toISOString() } } as never)
+    await stripe.pay(sessionIn(payment.url))
+    expect((await hook(stripe.events.at(-1)!, own)).status).toBe(200)
+    const { docs } = await own.payload.find({ collection: 'form-responses', where: { form: { equals: id } }, trash: true, showHiddenFields: true, overrideAccess: true } as never) as any
+    expect(docs[0]).toMatchObject({ payment: 'paid', booking: 'canceled' })
+    expect(docs[0].state ?? null).toBeNull()
+  })
+
   it('go to who waits before someone who comes back to pay', async () => {
     const { id } = await site.createForm({ definition: course({ amount: 25 }, { max: 1, waitingList: true }) })
     online()
