@@ -523,7 +523,7 @@ function statusOf(doc: PaymentDoc): PaymentStatus {
 }
 export async function paymentStatus(context: FormsContext, payload: Payload, id: Id): Promise<PaymentStatus | undefined> {
   const doc = await read(context, payload, id)
-  return doc?.payment && doc.state !== 'cancelled' && doc.state !== 'open' ? statusOf(doc) : undefined
+  return doc?.payment && !['cancelled', 'open', 'free'].includes(doc.state ?? '') ? statusOf(doc) : undefined
 }
 
 /** Asks for the payment page of the current attempt. The same request always gives the same page. */

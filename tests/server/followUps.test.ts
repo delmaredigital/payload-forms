@@ -305,11 +305,10 @@ describe('when the database fails halfway', () => {
     }) as never)
     const { id } = await site.createForm({ followUps: [email()] })
     const body = { key: key(), answers: { email: 'ada@example.com' } }
-    // With transactions, nothing is stored. Without, it is, and the visitor must not send it twice.
-    expect((await site.submit(id, body)).status).toBe(transactions ? 503 : 200)
+    // It is stored, so the visitor must not send it twice.
+    expect((await site.submit(id, body)).status).toBe(200)
     spy.mockRestore()
-    expect(await stored(id)).toBe(transactions ? 0 : 1)
-    if (transactions) expect((await site.submit(id, body)).status).toBe(200)
+    expect(await stored(id)).toBe(1)
     later(3)
     await runFormTasks(site.payload, { limit: 1 })
     expect(await stored(id)).toBe(1)
@@ -317,13 +316,13 @@ describe('when the database fails halfway', () => {
     expect(mail).toHaveBeenCalledOnce()
   })
 
-  /** What happens to the first write that accepts a response. */
-  async function whileAccepting(what: (write: () => Promise<unknown>) => Promise<unknown>, act: () => Promise<unknown>) {
+  /** What happens to the first write that gives a response this state. It is `free` before it is `accepted`: see `StartedResponse`. */
+  async function whileAccepting(what: (write: () => Promise<unknown>) => Promise<unknown>, act: () => Promise<unknown>, state = 'free') {
     const real = site.payload.db.updateOne
     let done = false
     const spy = vi.spyOn(site.payload.db, 'updateOne').mockImplementation(((args: any) => {
       const write = () => real.call(site.payload.db, args)
-      if (done || args.data.state !== 'accepted') return write()
+      if (done || args.data.state !== state) return write()
       done = true
       return what(write)
     }) as never)
@@ -352,6 +351,15 @@ describe('when the database fails halfway', () => {
     })
     expect(await stored(id)).toBe(transactions ? 0 : 1)
     expect(mail).toHaveBeenCalledTimes(transactions ? 0 : 1)
+  })
+
+  it.each([false, true])('goes on by itself once a response is stored, when accepting it fails (written: %s)', async (written) => {
+    const { id } = await site.createForm({ followUps: [email()] })
+    await whileAccepting(async (write) => { if (written) await write(); throw new Error('connection lost') }, async () => {
+      expect((await site.submit(id, { answers: { email: 'ada@example.com' } })).status).toBe(200)
+    }, 'accepted')
+    expect(await stored(id)).toBe(1)
+    expect(mail).toHaveBeenCalledOnce()
   })
 
   it('confirms two copies that arrive together, and does everything once', async () => {

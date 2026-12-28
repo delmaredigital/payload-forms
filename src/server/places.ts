@@ -75,8 +75,8 @@ interface Totals {
 interface Register { id: string; shared: boolean; revision: number; ledger: Ledger }
 
 export type Booking = 'confirmed' | 'waiting' | 'canceled'
-/** `null` for a form that can't be full. */
-export type Outcome = { booking: 'confirmed' | 'waiting' | null } | Full
+/** `null` when nothing it takes can be full. With `free`, no register knows of it: nothing limited the form a moment ago. */
+export type Outcome = { booking: 'confirmed' | 'waiting' | null; free?: true } | Full
 /** By the names that visitors know, see `PlacesNow`. `never` when it wouldn't even fit if nobody else came. */
 export interface Full { full: string[]; left: ReadonlyMap<string, number>; never?: boolean }
 /** What a response takes, written down when it was sent: what the form asks can change before it gets a place, and so can the choices. */
@@ -276,7 +276,7 @@ async function countStored(context: FormsContext, payload: Payload, form: Id, la
   const { docs } = await payload.find({
     collection: context.slugs.responses, pagination: false, trash: true, ...full, req, select: { ...ANSWERED, createdAt: true } as never,
     where: { and: [
-      { form: { equals: form } }, { or: [{ state: { exists: false } }, { state: { equals: 'accepted' } }] }, { or: [{ booking: { exists: false } }, { booking: { equals: 'confirmed' } }] },
+      { form: { equals: form } }, { or: [{ state: { exists: false } }, { state: { in: ['accepted', 'free'] } }] }, { or: [{ booking: { exists: false } }, { booking: { equals: 'confirmed' } }] },
       // Someone who never paid, from before the form could be full.
       ...(context.options.payments ? [{ or: [{ paymentHold: { exists: false } }, { paymentHold: { not_equals: 'ended' } }] }] : []),
       ...(changed ? [] : [{ createdAt: { greater_than: new Date(published - SETTLED).toISOString() } }]),
@@ -288,7 +288,7 @@ async function countStored(context: FormsContext, payload: Payload, form: Id, la
   for (const response of docs as unknown as (Answered & { id: Id; createdAt: string })[]) {
     const { id, createdAt } = response
     if (before.waiting[id]) continue
-    const { amount, pools } = wantedBy(context, form, latest, shared, response)
+    const { amount, pools } = wantedBy(context, form, latest, shared, response, true)
     const entry = taken[id]
     if (!entry || stableStringify(entry.pools) !== stableStringify(pools)) news = true
     taken[id] = entry ? { ...entry, pools } : { form: String(form), amount, pools, at: Date.parse(createdAt) }
@@ -302,8 +302,13 @@ const readable = ({ answers, restricted }: Answered): Answers =>
   (isRecord(answers) && !isEncrypted(answers) ? Object.fromEntries(Object.entries(answers).filter(([id]) => !restricted?.includes(id))) : {}) as Answers
 
 interface Wanted { amount: number; pools: string[]; /** The pools again, by what visitors know them as. */ names: Map<string, string[]> }
-/** What a response takes, or would take. What it picked from a collection was written down when it was sent. */
-function wantedBy(context: FormsContext, form: Id, latest: VersionDoc, shared: boolean, response: Answered): Wanted {
+/**
+ * What a response takes, or would take. What it picked from a collection was written down when it was sent.
+ *
+ * The `first` time, it takes as many places as it was asked for, by the form it was sent with or by the one there is
+ * now: an older form must not make a group count as one. From then on it stays as many.
+ */
+function wantedBy(context: FormsContext, form: Id, latest: VersionDoc, shared: boolean, response: Answered, first = false): Wanted {
   if (isEncrypted(response.takes)) throw new Error('What a response takes can’t be read with the current key.')
   const { amount, picks } = placesFor(latest.definition, readable(response), context.types)
   const takes = response.takes?.picks ?? {}
@@ -311,7 +316,7 @@ function wantedBy(context: FormsContext, form: Id, latest: VersionDoc, shared: b
   for (const pick of picks) if (!Object.hasOwn(takes, pick)) names.set(pick, [ownPool(shared, form, pick)])
   for (const [pick, pools] of Object.entries(takes)) names.set(pick, pools)
   // Two evenings of one course take one place in the course.
-  return { amount: response.takes?.amount ?? amount, pools: [...new Set([...names.values()].flat())], names }
+  return { amount: first ? Math.max(response.takes?.amount ?? 1, amount) : response.takes?.amount ?? amount, pools: [...new Set([...names.values()].flat())], names }
 }
 
 /** Removes entries whose response is gone or says something else. Deleting one does this right away, unless the server stopped halfway. With `pools`, only looks at entries that take places there. */
@@ -403,7 +408,7 @@ export async function takePlaces(context: FormsContext, payload: Payload, { form
   const newest = () => latestVersion(context, payload, form, req)
   const limited = (latest: VersionDoc | undefined) => Boolean(latest && placeLimits(latest.definition).size)
   if (!(await row(context, payload, String(form), req, { home: true }))) {
-    if (!limited(await newest())) return { booking: null }
+    if (!limited(await newest())) return { booking: null, free: true }
     // The limits came while this was sent. In a transaction, the next try finds the register.
     if (req) throw new Error('This form was just changed.')
     await openRegister(context, payload, form)
@@ -415,11 +420,11 @@ export async function takePlaces(context: FormsContext, payload: Payload, { form
     if (before.taken[id]) return { result: { booking: 'confirmed' } }
     if (before.waiting[id]) return { result: { booking: 'waiting' } }
     const latest = await newest()
-    if (!latest || (!shared && !limited(latest))) return { result: { booking: null } }
+    if (!latest || (!shared && !limited(latest))) return { result: { booking: null, free: true } }
     // Whoever picks from a collection books where its places are, or not at all.
     if (!shared && documentsIn(response.takes).size) throw new Error('This form has no part in the register of its choices.')
     let ledger = await countStored(context, payload, form, latest, shared, before, req) ?? before
-    const wanted = wantedBy(context, form, latest, shared, response)
+    const wanted = wantedBy(context, form, latest, shared, response, true)
     const { limits, now: documents } = await limitsFor(context, payload, form, latest, shared, ledger.limits, wanted.pools, req)
     if (Object.keys(documents).length) ledger = { ...ledger, limits: { ...ledger.limits, ...documents } }
     const never = wanted.pools.filter((pool) => tooSmall(wanted.amount, limits.get(pool)))
@@ -444,6 +449,22 @@ export async function takePlaces(context: FormsContext, payload: Payload, { form
     // What documents have now isn't worth a write of its own.
     return { ...((forms !== before.forms || taken !== before.taken || waiting !== before.waiting) && { ledger }), result: sayFull(wanted, missing, left) }
   })
+}
+
+/** Whether a register decides who gets into this form. */
+export async function isLimited(context: FormsContext, payload: Payload, form: Id): Promise<boolean> {
+  const latest = await latestVersion(context, payload, form)
+  return Boolean(latest && placeLimits(latest.definition).size) || await homeOf(context, payload, form) !== undefined
+}
+
+/** What to keep with a response that loses its place: how many it had. The register forgets it, and what the form asks can change until it gets one again. */
+export async function keepAmount(context: FormsContext, payload: Payload, { form, id }: { form: Id; id: Id }, req?: PayloadRequest): Promise<{ takes?: unknown }> {
+  const ledger = (await read(context, payload, form, req))?.ledger
+  const entry = ledger?.taken[id] ?? ledger?.waiting[id]
+  if (!entry) return {}
+  // Also of one in the trash: putting it there is what cancels its place.
+  const { takes } = (await payload.findByID({ collection: context.slugs.responses, id, trash: true, disableErrors: true, ...full, req, select: ANSWERED as never }) ?? {}) as unknown as Partial<Answered>
+  return takes?.amount === entry.amount || isEncrypted(takes) ? {} : { takes: seal(context, payload, { picks: {}, ...takes, amount: entry.amount }) }
 }
 
 /** Which attempt a response has its place from, to take back that one only. */

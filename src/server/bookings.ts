@@ -2,7 +2,7 @@ import { commitTransaction, killTransaction, type Payload, type PayloadRequest }
 import { newId } from './ids.js'
 import { startSteps } from './mongo.js'
 import type { FormsContext } from './options.js'
-import { givePlacesBack, grantPlaces, openRegister, placeFrom, type Booking, type Over } from './places.js'
+import { givePlacesBack, grantPlaces, keepAmount, openRegister, placeFrom, type Booking, type Over } from './places.js'
 import { complete, dueNow, lookAgain, settleGrant, type StartedResponse } from './responses.js'
 import { updateIf } from './updateIf.js'
 
@@ -55,7 +55,7 @@ export async function changeBooking(context: FormsContext, payload: Payload, id:
         return { ok: true, booking, ready: [] }
       }
       // First the response, so that nobody who counts them gives it its place again.
-      if (!(await write({ booking: 'canceled', ...paymentHold }))) return changed
+      if (!(await write({ booking: 'canceled', ...paymentHold, ...await keepAmount(context, payload, { form, id }, inside) }))) return changed
       const only = await placeFrom(context, payload, { form, id }, inside)
       // Someone may be giving it a new place already. Then the old one is theirs.
       const after = await lookAgain(context, payload, id, inside)

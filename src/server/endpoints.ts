@@ -20,7 +20,7 @@ import { belongsTo, checkPayment, clearRefused, keepOrphan, noteRefused, pay, PA
 import { ask } from './payloads.js'
 import { mayChange, offersIn } from './sources.js'
 import { openRegister, placesNow, type Booking, type Full, type Takes } from './places.js'
-import { admitLate, cancel, complete, digestOf, findStarted, lookAgain, settleStarted, type Completed, type StartedResponse, type Todo } from './responses.js'
+import { cancel, complete, digestOf, findStarted, lookAgain, settleStarted, type Completed, type StartedResponse, type Todo } from './responses.js'
 import { createMemoryStore } from './rateLimit.js'
 import { inTurn } from './turns.js'
 import { assertTogether, forSaving, savesTogether, Starts } from './together.js'
@@ -206,10 +206,11 @@ export function createEndpoints(context: FormsContext): Endpoint[] {
       const picks = offersIn(version.definition)?.picks
       const taken = Object.fromEntries(Object.entries(answers).flatMap(([question, answer]) => [answer].flat().flatMap((choice) => { const pick = typeof choice === 'string' ? poolOf(question, choice) : ''; const pools = picks?.get(pick); return pools ? [[pick, pools]] : [] })))
       const limited = placeLimits(newest).size > 0 || sourcedQuestions(newest).length > 0 || Object.keys(taken).length > 0
-      // As many as they were asked for, by the form they had open or by the one there is now. An older form must not make a group count as one.
-      const takes: Takes | undefined = limited ? { amount: Math.max(...[version.definition, newest].map((definition) => placesFor(definition, Object.fromEntries(Object.entries(answers).filter(([id]) => !restricted.includes(id))), types).amount)), picks: taken } : undefined
+      // By the form they had open. The register looks at the one there is by then. Also without limits, because the form can get some.
+      const { amount } = placesFor(version.definition, Object.fromEntries(Object.entries(answers).filter(([id]) => !restricted.includes(id))), types)
+      const takes: Takes | undefined = limited || amount > 1 ? { amount, picks: taken } : undefined
       const todo: Todo = { files, ...(hidden && { restricted: hidden }), followUps: planFollowUps(version, seen) }
-      const created: StartedResponse = { id: newId(), form: form.id, todo, state: files.length || todo.followUps.length || limited || payment ? 'open' : null, ...(payment && { payment: payment.payment, paymentRevision: payment.paymentRevision }) }
+      const created: StartedResponse = { id: newId(), form: form.id, todo, state: files.length || todo.followUps.length || limited || payment ? 'open' : savesTogether(options) ? null : 'free', ...(payment && { payment: payment.payment, paymentRevision: payment.paymentRevision }) }
       // The response and what has to happen next are stored together, where the database has transactions.
       const starts = new Starts(payload)
       const store = async (): Promise<Response | { done: Exclude<Completed, { refused: unknown }>; day: string }> => {
@@ -229,13 +230,14 @@ export function createEndpoints(context: FormsContext): Endpoint[] {
             // Nobody may create responses directly. This is the checked way in.
             overrideAccess: true, req, ...alone(payload),
           })
-          const done = await complete(context, payload, created, own ? { req } : {})
+          const done = await complete(context, payload, created, own ? { req, final: savesTogether(options) } : {})
           if ('refused' in done) {
             // Full, or someone sent the same file with other answers a moment ago.
             if (own) await killTransaction(req)
             // Another copy of this request may have been luckier.
             else if (!(await cancel(context, payload, created.id))) return await repeated() ?? refuse(req, 'unavailable')
-            if (done.refused === 'full') return refuseFull(req, latest.definition, done)
+            // The limit can be newer than what this request began with.
+            if (done.refused === 'full') return refuseFull(req, ((await latestVersion(context, payload, form.id)) ?? latest).definition, done)
             return refuse(req, 'invalidAnswers', Object.fromEntries(Object.keys(answers).filter((id) => fileQuestions.has(id)).map((id) => [id, { code: 'fileMissing' }])))
           }
           const wrong = await save({ req, form, response: { id: created.id, answers: structuredClone(answers), ...(locale && { locale }), ...((done.booking === 'confirmed' || done.booking === 'waiting') && { booking: done.booking }), ...(payment && { payment: { amount: payment.paymentAmount, currency: payment.paymentCurrency } }) } }, latest.extensions, own, starts)
@@ -246,10 +248,11 @@ export function createEndpoints(context: FormsContext): Endpoint[] {
           }
           if (own) await commitTransaction(req)
           const day = String(stored.createdAt).slice(0, 10)
-          // It went in without a look at any register. What a site saved with it can't be undone anymore.
-          const late = created.state || savesTogether(options) ? undefined : await admitLate(context, payload, created)
-          if (late && 'refused' in late) return late.refused === 'full' ? refuseFull(req, ((await latestVersion(context, payload, form.id)) ?? latest).definition, late) : refuse(req, 'unavailable')
-          return { done: late ?? done, day }
+          if (!done.unfinished) return { done, day }
+          const finished = await complete(context, payload, { ...created, state: 'free' })
+          if (!('refused' in finished)) return { done: finished, day }
+          if (!(await cancel(context, payload, created.id))) return await repeated() ?? refuse(req, 'unavailable')
+          return finished.refused === 'full' ? refuseFull(req, ((await latestVersion(context, payload, form.id)) ?? latest).definition, finished) : refuse(req, 'unavailable')
         } catch (error) {
           if (own) await killTransaction(req)
           if (own && await starts.again(error)) {

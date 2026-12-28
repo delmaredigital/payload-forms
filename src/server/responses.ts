@@ -1,7 +1,6 @@
 import { createHmac, hkdfSync } from 'node:crypto'
 import type { Payload, PayloadRequest, Where } from 'payload'
 import { isPaid } from '../core/payment.js'
-import { placeLimits, sourcedQuestions } from '../core/places.js'
 import { stableStringify } from '../core/util.js'
 import { attachFiles } from './files.js'
 import { writeFollowUps, type PlannedFollowUp } from './followUps.js'
@@ -9,8 +8,7 @@ import { safeMessage } from './log.js'
 import { alone } from './mongo.js'
 import type { FormsContext } from './options.js'
 import { newId } from './ids.js'
-import { latestVersion } from './live.js'
-import { givePlacesBack, openRegister, placeFrom, takePlaces, type Booking, type Full } from './places.js'
+import { givePlacesBack, isLimited, openRegister, placeFrom, takePlaces, type Booking, type Full } from './places.js'
 import { updateIf } from './updateIf.js'
 
 type Id = number | string
@@ -22,6 +20,10 @@ export interface Todo { files: Id[]; restricted?: Id[]; followUps: PlannedFollow
  * there on always completed, or `cancelled`, and removed. Visitors are only told
  * that it worked when it is accepted. Empty means there is nothing left to do.
  *
+ * It is `free` when nothing limited the form a moment ago. It counts from then
+ * on, but the form can have got a limit just before. So it is accepted only
+ * after another look, and otherwise asks for a place like everyone else.
+ *
  * It is `granting` while someone from the team gives it a place. Then the
  * register decides: with a place from this `turn` it is accepted, and otherwise
  * it stays what it was.
@@ -30,7 +32,7 @@ export interface StartedResponse {
   id: Id; form: Id; booking?: Booking | null
   /** The decision that `todo` belongs to. Someone who is late can't clear what a newer one has to do. */
   turn?: string | null
-  digest?: string | null; state?: 'open' | 'accepted' | 'cancelled' | 'granting' | null; todo?: Todo | null
+  digest?: string | null; state?: 'open' | 'free' | 'accepted' | 'cancelled' | 'granting' | null; todo?: Todo | null
   /** What happens once someone who waits gets a place, or has paid. */
   later?: PlannedFollowUp[] | null
   /** How the payment stands, on sites that take them. See `payments.ts`. */
@@ -40,7 +42,7 @@ export interface StartedResponse {
 /** Responses that stay. Nobody should act on one that may still be taken back. */
 export const ACCEPTED: Where = { or: [{ state: { exists: false } }, { state: { in: ['accepted', 'granting'] } }] }
 /** The follow-ups that are ready now, or why a response can't be accepted. */
-export type Completed = { ready: Id[]; booking?: Booking | null } | { refused: 'files' | 'canceled' } | ({ refused: 'full' } & Full)
+export type Completed = { ready: Id[]; booking?: Booking | null; unfinished?: true } | { refused: 'files' | 'canceled' } | ({ refused: 'full' } & Full)
 
 /**
  * Recognizes the same answers sent again with the same key. It covers the form
@@ -83,33 +85,61 @@ export function dueNow(planned: readonly PlannedFollowUp[], { booking, payment }
  * Accepts a stored response and does what is left to do. It may be repeated,
  * also by several servers at once. It refuses when one of its files belongs to
  * another response, when there is no place left, or when it was cancelled.
+ *
+ * In a transaction, a form that nothing limits leaves it `unfinished`: call this
+ * again after the transaction. With `final`, it is accepted all the same,
+ * because the site has saved something with it that can't be undone.
  */
-export async function complete(context: FormsContext, payload: Payload, started: StartedResponse, { req, wait }: { req?: PayloadRequest; wait?: number } = {}): Promise<Completed> {
+export async function complete(context: FormsContext, payload: Payload, started: StartedResponse, { req, wait, final = false }: { req?: PayloadRequest; wait?: number; final?: boolean } = {}): Promise<Completed> {
   const { responses } = context.slugs
   const { id, form } = started
   let now = started
-  if (now.state === 'open') {
+  while (now.state === 'open' || now.state === 'free') {
+    const { state } = now
     const todo = now.todo ?? { files: [], followUps: [] }
-    if (!(await attachFiles(context, payload, id, todo, req))) return { refused: 'files' }
-    const outcome = await takePlaces(context, payload, { form, id }, req)
-    if ('full' in outcome) return { refused: 'full', ...outcome }
-    const { booking } = outcome
-    const followUps = dueNow(todo.followUps, { booking, payment: now.payment })
-    const accepted = { state: 'accepted', turn: newId(), booking, todo: { ...todo, followUps: followUps.now }, later: followUps.later.length ? followUps.later : null, ...(now.payment && (booking === 'waiting' ? { paymentCheckAt: null } : { paymentHold: 'held' })) } as const
-    let problem: unknown
-    const mine = await updateIf(payload, responses, { and: [{ id: { equals: id } }, { state: { equals: 'open' } }] }, accepted, req).catch((error: unknown) => {
-      // A transaction is broken now.
-      if (req) throw error
-      problem = error
-    })
-    if (mine) now = { ...now, ...accepted }
-    else {
-      // Someone else decided, or it worked and only the database's answer got lost. What is stored counts.
+    let booking: Booking | null = null
+    /** What follows, if it still is as it was. False when someone else decided in the meantime. */
+    const next = async (data: Partial<StartedResponse> & Record<string, unknown>): Promise<boolean> => {
+      let problem: unknown
+      if (await updateIf(payload, responses, { and: [{ id: { equals: id } }, { state: { equals: state } }] }, data, req).catch((error: unknown) => {
+        // A transaction is broken now.
+        if (req) throw error
+        problem = error
+      })) { now = { ...now, ...data }; return true }
+      // It can have worked, with only the database's answer lost. What is stored counts.
       const stored = await lookAgain(context, payload, id, req)
-      if (!stored || stored.state === 'cancelled') return { refused: 'canceled' }
-      if (stored.state === 'open') throw problem ?? new Error('The response could not be accepted.')
-      now = stored
+      if (stored?.state === state && problem) throw problem
+      now = stored ?? { ...now, state: 'cancelled' }
+      return false
     }
+    if (state === 'free') {
+      // What others do now shows only after the transaction.
+      if (req) return { ready: [], unfinished: true }
+      // It is stored for everyone to see. Whoever limits the form after this look counts it, and whoever did before had no way to know of it.
+      if (await isLimited(context, payload, form)) {
+        if (!(await next({ state: 'open' }))) continue
+        await openRegister(context, payload, form)
+        // Someone may have counted it already, without asking whether there was a place.
+        await givePlacesBack(context, payload, { form, id })
+        continue
+      }
+    } else {
+      if (!(await attachFiles(context, payload, id, todo, req))) return { refused: 'files' }
+      const outcome = await takePlaces(context, payload, { form, id }, req)
+      if ('full' in outcome) return { refused: 'full', ...outcome }
+      if (outcome.free && !final) {
+        await next({ state: 'free' })
+        continue
+      }
+      booking = outcome.booking
+    }
+    // Nothing else to do, so one write is enough.
+    if (state === 'free' && !todo.followUps.length && !now.payment) {
+      if (await next({ state: null, todo: null })) return { ready: [], booking }
+      continue
+    }
+    const followUps = dueNow(todo.followUps, { booking, payment: now.payment })
+    await next({ state: 'accepted', turn: newId(), booking, todo: { ...todo, followUps: followUps.now }, later: followUps.later.length ? followUps.later : null, ...(now.payment && (booking === 'waiting' ? { paymentCheckAt: null } : { paymentHold: 'held' })) })
   }
   const { state, todo, turn, booking } = now
   if (state === 'cancelled') return { refused: 'canceled' }
@@ -153,22 +183,6 @@ export async function settleGrant(context: FormsContext, payload: Payload, { id,
   return 'ready' in done ? done.ready : []
 }
 
-/**
- * For a response that was stored as complete, because its form couldn't be full. Someone can have published a limit
- * while it was on its way. Then it has to ask for a place like everyone else, or it could be one too many. Undefined
- * when there is still no limit.
- */
-export async function admitLate(context: FormsContext, payload: Payload, { id, form }: StartedResponse): Promise<Completed | undefined> {
-  const latest = await latestVersion(context, payload, form)
-  if (!latest || !(placeLimits(latest.definition).size || sourcedQuestions(latest.definition).length)) return
-  const open: Pick<StartedResponse, 'state' | 'todo'> = { state: 'open', todo: { files: [], followUps: [] } }
-  if (!(await updateIf(payload, context.slugs.responses, { and: [{ id: { equals: id } }, { state: { exists: false } }] }, open))) return
-  await openRegister(context, payload, form)
-  const done = await complete(context, payload, { id, form, ...open })
-  if ('refused' in done) await cancel(context, payload, id)
-  return done
-}
-
 /** Removes a response that can't be accepted. False when it already was. */
 export async function cancel(context: FormsContext, payload: Payload, id: Id): Promise<boolean> {
   const { slugs, options } = context
@@ -198,13 +212,15 @@ export async function settleStarted(context: FormsContext, payload: Payload): Pr
     collection: context.slugs.responses, depth: 0, limit: 20, pagination: false, showHiddenFields: true, overrideAccess: true,
     select: { form: true, state: true, todo: true, booking: true, turn: true, ...forPayments(context) } as never,
     // Until then, the request may still be at it.
-    where: { or: [{ and: [{ state: { in: ['accepted', 'cancelled', 'granting'] } }, before(2)] }, { and: [{ state: { equals: 'open' } }, before(10)] }] },
+    where: { or: [{ and: [{ state: { in: ['accepted', 'cancelled', 'granting'] } }, before(2)] }, { and: [{ state: { in: ['open', 'free'] } }, before(10)] }] },
   })
   for (const doc of docs as unknown as StartedResponse[]) {
     try {
       // `deliverDue` comes next and takes care of the follow-ups.
       if (doc.state === 'accepted') await complete(context, payload, doc, { wait: 0 })
       else if (doc.state === 'granting') await settleGrant(context, payload, doc)
+      // It counts already, so it stays if it can.
+      else if (doc.state === 'free') { if ('refused' in await complete(context, payload, doc, { wait: 0 })) await cancel(context, payload, doc.id) }
       else await cancel(context, payload, doc.id)
     } catch (error) {
       payload.logger.error({ msg: `[payload-forms] could not settle response ${doc.id}: ${safeMessage(error)}` })
