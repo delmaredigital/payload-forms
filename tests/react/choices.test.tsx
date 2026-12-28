@@ -115,6 +115,23 @@ describe('a visitor', () => {
     expect(screen.queryByRole('heading', { name: 'This is no longer available' })).toBeNull()
   })
 
+  it('looks again when the price has changed, and sees the new total before sending', async () => {
+    const user = userEvent.setup()
+    const send = vi.fn(async (_: SendBody): Promise<SendResult> => ({ ok: true })).mockResolvedValueOnce({ ok: false, error: 'formChanged', answers: { course: { code: 'choiceChanged' } } })
+    const priced = (price: number) => { const one = form([pottery], { type: 'radio' }); one.definition.pages[0]!.questions.push({ id: 'total', type: 'calculation', label: 'Total', settings: { currency: 'EUR', parts: [{ question: 'course', values: { 1: price } }] } }); one.definition.pages.pop(); return one }
+    render(<PayloadForm form={priced(20)} send={send} />)
+    await user.click(screen.getByRole('radio', { name: 'Pottery' }))
+    expect(screen.getByText('€20.00')).toBeTruthy()
+    live(priced(25))
+    await user.click(button('Send'))
+    expect(send.mock.lastCall![0]).toMatchObject({ shown: { course: { 1: { label: 'Pottery', price: 20 } } } })
+    expect(await screen.findByText('This has changed since you opened the form. Check it, then send again.')).toBeTruthy()
+    expect(screen.getByText('€25.00')).toBeTruthy()
+    await user.click(button('Send'))
+    expect(await screen.findByRole('heading', { name: 'Thank you' })).toBeTruthy()
+    expect(send.mock.lastCall![0]).toMatchObject({ shown: { course: { 1: { price: 25 } } } })
+  })
+
   it('isn’t shown an optional question that has nothing to choose, nor its empty page', () => {
     render(<PayloadForm form={form([])} send={async () => changed} />)
     expect(screen.queryByText('Course')).toBeNull()

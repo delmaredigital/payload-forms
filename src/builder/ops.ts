@@ -1,8 +1,9 @@
 import {
-  CALCULATION, canBeFull, canLink, createQuestionTypes, defaultQuestionTypes, isLinkName, linkedQuestions, OPERATORS, PAYMENT_CURRENCIES, paymentLimits, sourcedQuestions, sourcesOf,
+  CALCULATION, canBeFull, canLink, createQuestionTypes, defaultQuestionTypes, isLinkName, linkedQuestions, OPERATORS, PAYMENT_CURRENCIES, paymentLimits, sourcesOf,
   type CalculationSettings, type Choice, type Condition, type FollowUp, type FormDefinition, type LocalizedText, type Page, type Payment, type Places, type Question, type QuestionType, type QuestionTypes, type Rule,
 } from '../core/index.js'
 import { pruneParts } from '../core/calculation.js'
+import { fillOffers, type Offered } from '../core/offers.js'
 import { valueFits } from '../core/validate.js'
 import { mark } from './translate.js'
 
@@ -309,16 +310,8 @@ export function askAgain(followUps: FollowUp[] | undefined, before: FormDefiniti
   return followUps.map((followUp) => (followUp.when?.conditions.some(compares) ? { ...followUp, when: { ...followUp.when, conditions: followUp.when.conditions.map((condition) => (compares(condition) ? patch(condition, { value: undefined }) : condition)) } } : followUp))
 }
 
-/** The form as it is now, with what the collections offer. Only to show it: these choices are never stored. */
-export const withOffered = (definition: FormDefinition, offered: Readonly<Record<string, { choices?: Choice[] }>>): FormDefinition => (sourcedQuestions(definition).length ? {
-  ...definition,
-  pages: definition.pages.map((page) => ({ ...page, questions: page.questions.map((question) => {
-    const from = question.settings?.choicesFrom
-    // Not known (yet) isn't the same as nothing.
-    const choices = typeof from === 'string' ? offered[from]?.choices : undefined
-    return choices ? { ...question, settings: { ...question.settings, choices } } : question
-  }) })),
-} : definition)
+/** The form as it is now, with what the collections offer. Only to show it: neither these choices nor their prices are ever stored. */
+export const withOffered = (definition: FormDefinition, offered: Readonly<Record<string, { choices?: readonly Offered[] }>>): FormDefinition => fillOffers(definition, (name) => offered[name]?.choices)
 
 /** The same with something in the place of choices that aren't known yet, so that nothing moves when they come. */
 export const withPlaceholders = (questions: readonly Question[]): Question[] => questions.map((question) => (question.settings?.choicesFrom !== undefined && !question.settings.choices

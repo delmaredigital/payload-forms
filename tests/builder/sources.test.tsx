@@ -104,6 +104,21 @@ describe('choices from a collection', () => {
     await waitFor(() => { const draft = save.mock.lastCall![0]; expect(draft.followUps).toEqual(followUps); expect(draft.definition).toEqual(form(sourced, note('1-x'))) }, { timeout: 3000 })
   })
 
+  it('count with their price in the collection, which isn’t stored with the form', async () => {
+    const total: Question = { id: 'total', type: 'calculation', label: 'Total', settings: { currency: 'EUR', parts: [{ question: 'course' }] } }
+    const { save } = open(form(sourced, total), { loadChoices: async () => ({ courses: { choices: [{ id: '1-x', label: 'Pottery', price: 20 }, { id: '2-x', label: 'Cooking' }] } }) })
+    await settings().findByText('Pottery')
+    await user.click(screen.getByRole('button', { name: 'Edit “Total”' }))
+    expect(settings().getByText('Each choice counts with its price in the collection.')).toBeTruthy()
+    expect(settings().getByText('No price yet, so visitors can’t choose it here: Cooking')).toBeTruthy()
+    await user.click(settings().getByRole('checkbox', { name: 'Half the width' }))
+    await waitFor(() => expect(save.mock.lastCall![0].definition.pages[0]!.questions[1]).toEqual({ ...total, width: 'half' }), { timeout: 3000 })
+    await user.click(screen.getByRole('button', { name: 'Test' }))
+    await user.click(await screen.findByRole('radio', { name: 'Pottery' }))
+    expect(within(screen.getByRole('main')).getByText('€20.00')).toBeTruthy()
+    expect(screen.queryByRole('radio', { name: 'Cooking' })).toBeNull()
+  })
+
   it('aren’t mentioned on a site without collections', () => {
     open(form(typed), { sources: undefined })
     expect(screen.queryByRole('combobox', { name: 'Choices come from' })).toBeNull()
@@ -161,9 +176,11 @@ describe('changing where choices come from', () => {
     const total: Question = { id: 'total', type: 'calculation', label: 'Total', settings: { start: 5, parts: [{ question: 'course', values: { a: 20 } }] } }
     expect(validateDefinition(form(typed, total))).toEqual([])
     const switched = ops.setSource(form(typed, total), 'course', 'courses', [], types)
-    expect(validateDefinition(switched).map(({ message }) => message)).toEqual(['The calculation has no value for any of the choices of a question.'])
-    // Nor when it is a list again.
-    expect(validateDefinition(ops.setSource(switched, 'course', undefined, ['x', 'y'], types))).toHaveLength(1)
+    // Their prices are in the collection now, and none of the old ones is left.
+    expect(ops.findQuestion(switched, 'total')!.question.settings).toEqual({ start: 5, parts: [{ question: 'course' }] })
+    expect(validateDefinition(switched)).toEqual([])
+    // As a list again, someone has to say what each one costs.
+    expect(validateDefinition(ops.setSource(switched, 'course', undefined, ['x', 'y'], types)).map(({ message }) => message)).toEqual(['The calculation has no value for any of the choices of a question.'])
   })
   it.each([typed, sourced])('takes comparisons with choices out when the question has none anymore', (question) => {
     const id = question === typed ? 'a' : '1-x'

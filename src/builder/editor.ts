@@ -1,5 +1,5 @@
 import { createContext, useContext, type ComponentType } from 'react'
-import type { Choice, FormDefinition, FormImage, LocalizedText, QuestionTypes } from '../core/index.js'
+import type { FormDefinition, FormImage, LocalizedText, QuestionTypes } from '../core/index.js'
 import type { FormContext } from '../react/fields.js'
 import type { AdminExtension } from '../extend/types.js'
 import type { Words } from './meta.js'
@@ -9,7 +9,7 @@ import type { Moved } from './ops.js'
 export type Selection = string | 'welcome' | 'confirmation'
 
 /** What a collection offers, or why that can't be said. */
-export interface Offered { choices?: Choice[]; problem?: string }
+export interface Offered { choices?: { id: string; label: LocalizedText; price?: number }[]; problem?: string }
 
 /** How a question type of your own appears in the builder. */
 export interface TypeOptions {

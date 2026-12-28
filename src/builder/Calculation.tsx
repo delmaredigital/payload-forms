@@ -1,11 +1,26 @@
 import { canCalculate, MAX_PARTS, resolveText, type CalculationPart, type CalculationSettings as Settings, type Choice, type Question } from '../core/index.js'
 import { useEditor } from './editor.js'
-import { nameOf } from './meta.js'
+import { nameOf, plain } from './meta.js'
 import * as ops from './ops.js'
 import { useT } from './translate.js'
 import { IconButton, NumberRow, SelectRow, TextRow } from './ui.js'
 
 const CURRENCIES = ['USD', 'EUR', 'GBP', 'CAD', 'AUD', 'NZD', 'CHF', 'SEK', 'NOK', 'DKK', 'PLN', 'JPY', 'INR', 'BRL', 'MXN', 'ZAR']
+
+/** The prices of choices from a collection, which are changed there. */
+function PricesOf({ from }: { from: string }) {
+  const t = useT()
+  const { offered, words } = useEditor()
+  const { choices, problem } = offered[from] ?? {}
+  const free = choices?.filter(({ price }) => price === undefined).map(({ label }) => plain(label, words.locale, words.fallback))
+  return (
+    <>
+      <p className="pfb-hint">{t('Each choice counts with its price in the collection.')}</p>
+      {problem && <p className="pfb-problem">{t.message(problem)}</p>}
+      {free && free.length > 0 && <p className="pfb-problem">{t('No price yet, so visitors can’t choose it here: {names}', { names: free.join(', ') })}</p>}
+    </>
+  )
+}
 
 /** What a calculation adds up, one question after the other. */
 export function CalculationPanel({ question }: { question: Question }) {
@@ -26,6 +41,7 @@ export function CalculationPanel({ question }: { question: Question }) {
         const source = earlier.find(({ id }) => id === part.question)
         const kind = source && types.get(source.type)?.kind
         const choices = kind === 'choice' || kind === 'choices' ? (source!.settings?.choices ?? []) as Choice[] : undefined
+        const from = source?.settings?.choicesFrom as string | undefined
         const name = source ? nameOf(source, words) : ''
         const multipliers = numbers.filter(({ id }) => id !== part.question)
         return (
@@ -38,7 +54,8 @@ export function CalculationPanel({ question }: { question: Question }) {
               />
               <IconButton icon="close" label={name ? t('Remove {name}', { name }) : t('Remove part {number}', { number: index + 1 })} onClick={() => set({ parts: parts.toSpliced(index, 1) })} />
             </div>
-            {choices?.map((choice, at) => (
+            {from !== undefined && <PricesOf from={from} />}
+            {from === undefined && choices?.map((choice, at) => (
               <label key={choice.id} className="pfb-worth">
                 <span>{resolveText(choice.label, words.locale, words.fallback) || t('Choice {number}', { number: at + 1 })}</span>
                 <input

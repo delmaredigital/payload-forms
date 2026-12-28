@@ -38,6 +38,7 @@ export default buildConfig({
     { slug: 'courses', admin: { useAsTitle: 'title' }, access: { read: () => true, update: ({ req }) => Boolean(req.user) && { title: { not_equals: 'Someone else’s course' } } }, fields: [
       { name: 'title', type: 'text', required: true },
       { name: 'places', type: 'number', min: 0 },
+      { name: 'price', type: 'number' },
       { name: 'open', type: 'checkbox', defaultValue: true, label: 'Takes sign-ups' },
     ] },
   ],
@@ -45,7 +46,7 @@ export default buildConfig({
     formURL: '/form/:id',
     payments: secretKey ? stripePayments({ secretKey, webhookSecret }) : stripePayments({ secretKey: 'sk_test_dev', webhookSecret: 'whsec_sk_test_dev', apiURL: `http://127.0.0.1:${FAKE_STRIPE_PORT}` }),
     extensions: [people({ admin: '/extensions/people/admin#PeopleAdmin' })],
-    choiceSources: [{ name: 'courses', label: 'Courses', collection: 'courses', where: () => ({ open: { equals: true } }), sort: 'title', places: (course) => course.places ?? null }],
+    choiceSources: [{ name: 'courses', label: 'Courses', collection: 'courses', where: () => ({ open: { equals: true } }), sort: 'title', places: (course) => course.places ?? null, price: (course) => course.price }],
     uploads: { staticDir: path.join(dir, '.data/files') },
     // Stands in for a model, so the draft box can be tried without an account. It always writes the same form.
     drafts: { generate: async () => {

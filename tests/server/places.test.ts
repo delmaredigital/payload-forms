@@ -143,7 +143,8 @@ describe('places', () => {
     const secret = await createSite({ responses: { encrypt: true } })
     const { id } = await secret.createForm({ definition: course({ max: 2 }, 1) })
     await send(id, { day: 'mon' }, {}, secret)
-    expect(JSON.stringify(await ledger(id, secret))).not.toContain('mon')
+    // As it would be written there: random letters can say “mon” too.
+    expect(JSON.stringify(await ledger(id, secret))).not.toMatch(/:mon\b|"mon"/)
     expect((await send(id, { day: 'mon' }, {}, secret)).body.answers).toEqual({ day: { code: 'choiceFull' } })
     expect((await send(id, { day: 'tue' }, {}, secret)).status).toBe(200)
     expect((await secret.request('GET', '/form-places', undefined, { as: secret.tokens.editor })).status).toBe(403)

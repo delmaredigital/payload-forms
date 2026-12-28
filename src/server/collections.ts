@@ -18,7 +18,7 @@ import { clearDeletion, finishDeletions, noteDeletion } from './deletions.js'
 import { inTransaction, isConflict, sayConflict } from './mongo.js'
 import { formPage, keepWhilePaying, paymentFields, readyFor, sayNotReady, stopInTrash } from './payments.js'
 import { deleteRegister, givePlacesBack, joinRegister, placesCollection } from './places.js'
-import { sharedHome } from './sources.js'
+import { missingPrice, sharedHome } from './sources.js'
 import { safeMessage } from './log.js'
 import { ACCEPTED, lookAgain } from './responses.js'
 import { onlyChanges, serverOnly } from './updates.js'
@@ -85,8 +85,12 @@ export function createCollections(context: FormsContext): CollectionConfig[] {
             if (!options.access?.readRestricted && restrictedIn(value as FormDefinition).length) return 'This site doesn’t say who may see restricted answers. Ask your developer to set `access.readRestricted`.'
             // Whoever closes a form must not be stopped because it can't take payments. Payload also checks when someone unpublishes.
             const closed = data?._status === 'draft' || data?.acceptingResponses === false || Boolean(data?.closesAt && Date.parse(String(data.closesAt)) <= Date.now())
-            if (!(value as FormDefinition).payment || closed) return true
-            const ready = await readyFor(context, req.payload, { id: id ?? '', title: String(data?.title ?? ''), doc: { ...data, ...(id !== undefined && { id }) } }, { fresh: true })
+            if (closed) return true
+            const form = { id: id ?? '', title: String(data?.title ?? ''), doc: { ...data, ...(id !== undefined && { id }) } }
+            const free = await missingPrice(context, req.payload, form, value as FormDefinition)
+            if (free) return free
+            if (!(value as FormDefinition).payment) return true
+            const ready = await readyFor(context, req.payload, form, { fresh: true })
             return typeof ready === 'string' ? sayNotReady(ready) : true
           }
           const more = issues.length > 5 ? ` And ${issues.length - 5} more.` : ''

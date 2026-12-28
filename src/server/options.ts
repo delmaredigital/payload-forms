@@ -1,5 +1,6 @@
 import type { Access, CollectionConfig, CollectionSlug, Payload, PayloadRequest, Where } from 'payload'
-import type { ActionInfo, AnswerCheck, AnswerError, Answers, Choice, Chosen, FormDefinition, QuestionType, QuestionTypes } from '../core/index.js'
+import type { ActionInfo, AnswerCheck, AnswerError, Answers, Chosen, FormDefinition, QuestionType, QuestionTypes } from '../core/index.js'
+import type { Offered } from '../core/offers.js'
 import type { FormAction } from './actions.js'
 import type { ServerExtension } from './extensions.js'
 import type { DraftOptions } from './drafts.js'
@@ -225,7 +226,7 @@ export interface LiveForm {
 }
 
 /** What a source offers right now, or why that can't be said. */
-export type OfferedChoices = { choices: Choice[]; problem?: undefined } | { problem: string; choices?: undefined }
+export type OfferedChoices = { choices: Offered[]; problem?: undefined } | { problem: string; choices?: undefined }
 
 /** What the builder needs to know, passed through the admin's client config. */
 export interface BuilderSettings {

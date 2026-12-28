@@ -112,10 +112,12 @@ export function calculationProblems(settings: CalculationSettings, restricted: b
     const by = times === undefined ? undefined : earlier.get(times)
     if (!source || (times !== undefined && !by)) { problems.add('The calculation uses a question that does not come before it.'); continue }
     if (!canCalculate(source.type.kind) || (by && by.type.kind !== 'number')) { problems.add('The calculation uses a question it can’t calculate with.'); continue }
+    // Its prices come with its choices.
+    const priced = source.settings.choicesFrom !== undefined
     const choices = new Set((Array.isArray(source.settings.choices) ? source.settings.choices as Choice[] : []).map((choice) => choice?.id))
     if (Object.keys(values).some((id) => !choices.has(id))) problems.add('The calculation has a value for a choice that is gone.')
     // It would count as nothing, and nobody would notice that the price is too low.
-    else if (['choice', 'choices'].includes(source.type.kind) && !Object.keys(values).length) problems.add('The calculation has no value for any of the choices of a question.')
+    else if (!priced && ['choice', 'choices'].includes(source.type.kind) && !Object.keys(values).length) problems.add('The calculation has no value for any of the choices of a question.')
     // The result can say what the answer was.
     if (!restricted && (source.restricted || by?.restricted)) problems.add('The calculation uses an answer that only some people may see, so the same has to go for the result.')
   }

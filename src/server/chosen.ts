@@ -1,4 +1,6 @@
-import { isLabel, isShown, picksIn, poolOf, sourcedQuestions, type AnswerError, type Answers, type Choice, type Chosen, type Evaluation, type FormDefinition, type QuestionTypes } from '../core/index.js'
+import { isShown, picksIn, poolOf, sourcedQuestions, type AnswerError, type Answers, type Choice, type Chosen, type Evaluation, type FormDefinition, type QuestionTypes } from '../core/index.js'
+import { isSame } from '../core/chosen.js'
+import { priceOf } from '../core/offers.js'
 import { isId, isRecord, own } from '../core/util.js'
 import { offersIn } from './sources.js'
 
@@ -18,7 +20,7 @@ export function goneIn(definition: FormDefinition, { questions }: Pick<Evaluatio
 export interface Picked { chosen: Chosen; /** The places of each pick, by `question:choice`. */ picks: Record<string, string[]> }
 /**
  * What these answers picked, in the server's own words. `shown` is what the browser says the visitor saw. When it
- * isn't what a choice is called now, in the language they saw, they have to look again.
+ * isn't what a choice is called or costs now, in the language they saw, they have to look again.
  */
 export function pickedIn(definition: FormDefinition, answers: Answers, shown: unknown): Picked | { changed: Record<string, AnswerError> } | 'badRequest' {
   const offered = offersIn(definition)?.picks
@@ -31,10 +33,11 @@ export function pickedIn(definition: FormDefinition, answers: Answers, shown: un
       if (label === undefined || !offer) { changed[id] = { code: 'choiceGone' }; break }
       const one = isRecord(said) ? own(said, pick) : undefined
       if (!isShown(one)) return 'badRequest'
-      if (!isLabel(label, one)) changed[id] = { code: 'choiceChanged' }
+      if (!isSame(definition, id, pick, label, one)) changed[id] = { code: 'choiceChanged' }
       const { pools, document, choice } = offer
+      const price = priceOf(definition, id, pick)
       picks[poolOf(id, pick)] = pools
-      chosen[id] = { ...chosen[id], [pick]: { label, document, ...(choice !== undefined && { choice }) } }
+      chosen[id] = { ...chosen[id], [pick]: { label, document, ...(choice !== undefined && { choice }), ...(price !== undefined && { price }) } }
     }
   }
   return Object.keys(changed).length ? { changed } : { chosen, picks }

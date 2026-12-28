@@ -1,6 +1,7 @@
 import type { CollectionSlug, Payload, PayloadRequest, Where } from 'payload'
 import { elsewhere, homeOf, type PlacesNow } from './places.js'
-import { fillIn, sharedHome } from './sources.js'
+import { fillIn, lookUp, sharedHome } from './sources.js'
+import type { Offered } from '../core/offers.js'
 import { checksOf, misfits, missingTypes, outdated, sourcedQuestions, type FormDefinition } from '../core/index.js'
 import { isCounted } from './counts.js'
 import { maxFileBytes } from './files.js'
@@ -76,6 +77,12 @@ export async function findLive(context: FormsContext, payload: Payload, rawId: u
 export async function offeredTo(context: FormsContext, payload: Payload, form: FormInfo, definition: FormDefinition): Promise<FormDefinition> {
   const home = sharedHome(context, definition, form.doc)
   return home === undefined ? definition : fillIn(context, payload, form, definition, (documents) => elsewhere(context, payload, home, documents))
+}
+
+/** What one source offers this form now, with prices. */
+export async function offeredBy(context: FormsContext, payload: Payload, form: FormInfo, source: string): Promise<Offered[]> {
+  const home = sharedHome(context, { pages: [{ id: 'p', questions: [{ id: 'q', type: 'radio', label: source, settings: { choicesFrom: source } }] }] }, form.doc)!
+  return (await lookUp(context, payload, form, source, (documents) => elsewhere(context, payload, home, documents))).choices
 }
 
 /** The same version with the choices that come from a collection, as they are now. */

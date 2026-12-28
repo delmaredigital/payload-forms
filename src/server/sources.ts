@@ -1,6 +1,7 @@
 import type { CollectionSlug, Payload, PayloadRequest, Where } from 'payload'
-import { LIMITS, poolOf, sourcedQuestions, type Choice, type FormDefinition, type LocalizedText } from '../core/index.js'
+import { LIMITS, poolOf, resolveText, sourcedQuestions, type Choice, type FormDefinition, type LocalizedText } from '../core/index.js'
 import { checkText } from '../core/questionTypes.js'
+import { calculatedIn, fillOffers, type Offered } from '../core/offers.js'
 import { isId, isRecord } from '../core/util.js'
 import { exactly } from './exactly.js'
 import { PlainError, safeMessage } from './log.js'
@@ -29,6 +30,8 @@ export interface SourceChoice {
   label: LocalizedText
   /** Places of this choice alone, next to those of the document. Needs an `id`. `null`, or leaving it out, for no limit. */
   places?: number | null
+  /** What it costs, for forms that calculate with it. Default: what `price` of the source says. */
+  price?: number | null
 }
 export interface ChoiceSource {
   /** Stored in forms, so don't change it later. */
@@ -45,6 +48,11 @@ export interface ChoiceSource {
   inventory?: string
   /** How many places the whole document has. `null` for no limit. Leaving it out is an error, so a forgotten field can't mean that. */
   places: (doc: SourceDoc) => number | null
+  /**
+   * What the document costs, for forms that calculate with it. In the currency of those forms. Someone picks only what
+   * has a price there, so a forgotten one never means that it is free. Say `0` for that.
+   */
+  price?: (doc: SourceDoc) => number | null | undefined
   /** What people pick. Default: one choice with the document's title. */
   choices?: (doc: SourceDoc) => SourceChoice | readonly SourceChoice[]
 }
@@ -72,10 +80,15 @@ function idIn(payload: Payload, collection: string, key: string): Id {
   return type === 'number' ? Number.parseInt(key, 10) : key
 }
 
-interface Described { /** How many places each pool has, `null` for no limit. */ pools: Map<string, number | null>; choices: (Choice & { pools: string[]; /** As the source gave it, for one of several. */ own?: Id })[] }
+interface Described { /** How many places each pool has, `null` for no limit. */ pools: Map<string, number | null>; choices: (Offered & { pools: string[]; /** As the source gave it, for one of several. */ own?: Id })[] }
 function limit(value: unknown, what: string): number | null {
   if (value === null || (Number.isInteger(value) && (value as number) >= 0)) return value as number | null
   throw new Error(`${what} has to say how many places there are: a whole number, or null for no limit.`)
+}
+function priceIn(value: unknown, what: string): { price?: number } {
+  if (value === null || value === undefined) return {}
+  if (typeof value === 'number' && Number.isFinite(value) && Math.abs(value) <= 1e9) return { price: value }
+  throw new Error(`${what} has a price that isn’t a number.`)
 }
 /** What a document offers, as the site's functions of one source say. */
 function describe(source: ChoiceSource, payload: Payload, doc: SourceDoc): Described {
@@ -100,7 +113,7 @@ function describe(source: ChoiceSource, payload: Payload, doc: SourceDoc): Descr
     const label = isRecord(choice.label) ? Object.fromEntries(Object.entries(choice.label).filter(([, text]) => typeof text === 'string' && text.trim())) as Record<string, string> : choice.label
     const problem = (isRecord(label) ? Object.keys(label).length : String(label ?? '').trim()) ? checkText(label, LIMITS.label) : 'has no text'
     if (problem) throw new Error(`The choice “${id}” of the source “${source.name}” ${problem}.`)
-    return { id, label, pools: [whole, ...(own ? [own] : [])], ...(choice.id !== undefined && { own: choice.id }) }
+    return { id, label, ...priceIn(choice.price ?? source.price?.(doc), `The choice “${id}” of the source “${source.name}”`), pools: [whole, ...(own ? [own] : [])], ...(choice.id !== undefined && { own: choice.id }) }
   })
   return { pools, choices }
 }
@@ -232,37 +245,67 @@ async function documentsOf(context: FormsContext, payload: Payload, source: Choi
   })
 }
 
+type Elsewhere = (documents: string[]) => Promise<ReadonlySet<string>>
+interface Found { choices: Offered[]; offers: Map<string, Offer>; limits: Map<string, number | null> }
 /**
- * The definition with its choices filled in, as visitors get it. `elsewhere` says which of these documents have their
- * places in another register, because they belonged to someone else before. They aren't offered.
+ * What a source offers this form now, with prices. `elsewhere` says which of these documents have their places in
+ * another register, because they belonged to someone else before. They aren't offered.
  */
-export async function fillIn(context: FormsContext, payload: Payload, form: FormInfo, definition: FormDefinition, elsewhere: (documents: string[]) => Promise<ReadonlySet<string>>): Promise<FormDefinition> {
+export async function lookUp(context: FormsContext, payload: Payload, form: FormInfo, name: string, elsewhere: Elsewhere): Promise<Found> {
+  const source = context.options.choiceSources?.find((one) => one.name === name)
+  if (!source) throw new PlainError(`This site no longer has the source “${name}” for choices.`)
+  const described = (await documentsOf(context, payload, source, form)).flatMap((doc) => {
+    try { return [{ ...describe(source, payload, doc), document: { relationTo: source.collection, value: doc.id as Id }, pools: placesOf(context, payload, source.collection, doc) }] } catch (error) {
+      payload.logger.error({ msg: `[payload-forms] a document of the source “${name}” isn’t offered: ${safeMessage(error)}` })
+      return []
+    }
+  })
+  const documents = described.map(({ pools }) => [...pools.keys()][0]!)
+  const others = documents.length ? await elsewhere(documents) : new Set<string>()
+  // Whoever moved one of them will look for the reason.
+  if (others.size) payload.logger.error({ msg: `[payload-forms] form ${form.id} doesn’t offer ${[...others].map((document) => document.slice(DOC_POOL.length)).join(', ')}, because people signed up for it when it belonged to another tenant or inventory. Make a new document instead.` })
+  const found: Found = { choices: [], offers: new Map(), limits: new Map() }
+  for (const { choices, document, pools } of described.filter((_, index) => !others.has(documents[index]!))) {
+    for (const [pool, max] of pools) found.limits.set(pool, max)
+    for (const { id, label, price, pools: taken, own } of choices) {
+      found.choices.push({ id, label, ...(price !== undefined && { price }) })
+      found.offers.set(id, { pools: taken, document, ...(own !== undefined && { choice: own }) })
+    }
+  }
+  return found
+}
+
+/** The definition with its choices and prices filled in, as visitors get it. */
+export async function fillIn(context: FormsContext, payload: Payload, form: FormInfo, definition: FormDefinition, elsewhere: Elsewhere): Promise<FormDefinition> {
   const questions = sourcedQuestions(definition)
   if (!questions.length) return definition
-  const offers: Offers = { picks: new Map(), limits: new Map() }
-  const choices = new Map<string, Choice[]>()
+  const calculated = calculatedIn(definition)
+  const found = new Map<string, Found>()
   for (const name of new Set(questions.map(({ settings }) => settings.choicesFrom))) {
-    const source = context.options.choiceSources?.find((one) => one.name === name)
-    if (!source) throw new PlainError(`This site no longer has the source “${name}” for choices.`)
-    const described = (await documentsOf(context, payload, source, form)).flatMap((doc) => {
-      try { return [{ ...describe(source, payload, doc), document: { relationTo: source.collection, value: doc.id as Id }, pools: placesOf(context, payload, source.collection, doc) }] } catch (error) {
-        payload.logger.error({ msg: `[payload-forms] a document of the source “${name}” isn’t offered: ${safeMessage(error)}` })
-        return []
-      }
-    })
-    const documents = described.map(({ pools }) => [...pools.keys()][0]!)
-    const others = documents.length ? await elsewhere(documents) : new Set<string>()
-    // Whoever moved one of them will look for the reason.
-    if (others.size) payload.logger.error({ msg: `[payload-forms] form ${form.id} doesn’t offer ${[...others].map((document) => document.slice(DOC_POOL.length)).join(', ')}, because people signed up for it when it belonged to another tenant or inventory. Make a new document instead.` })
-    const offered = described.filter((_, index) => !others.has(documents[index]!))
-    for (const { pools } of offered) for (const [pool, max] of pools) offers.limits.set(pool, max)
-    choices.set(name, offered.flatMap(({ choices: all }) => all.map(({ id, label }) => ({ id, label }))))
-    for (const question of questions) if (question.settings.choicesFrom === name) for (const { choices: all, document } of offered) for (const { id, pools, own } of all) offers.picks.set(poolOf(question.id, id), { pools, document, ...(own !== undefined && { choice: own }) })
+    const one = await lookUp(context, payload, form, name, elsewhere)
+    found.set(name, one)
+    const free = one.choices.filter(({ price }) => price === undefined).map(({ id }) => id)
+    if (free.length && questions.some(({ id, settings }) => settings.choicesFrom === name && calculated.has(id))) payload.logger.error({ msg: `[payload-forms] form ${form.id} doesn’t offer ${free.join(', ')} of the source “${name}”, because it calculates with the price, and there is none.` })
   }
-  const filled: FormDefinition = { ...definition, pages: definition.pages.map((page) => ({ ...page, questions: page.questions.map((question) => {
-    const from = question.settings?.choicesFrom
-    return typeof from === 'string' ? { ...question, settings: { ...question.settings, choices: choices.get(from) ?? [] } } : question
-  }) })) }
-  offersOf.set(filled, offers)
+  const filled = fillOffers(definition, (name) => found.get(name)?.choices)
+  offersOf.set(filled, {
+    picks: new Map(sourcedQuestions(filled).flatMap(({ id, settings }) => (settings as unknown as { choices: Choice[] }).choices.map((choice) => [poolOf(id, choice.id), found.get(settings.choicesFrom)!.offers.get(choice.id)!] as const))),
+    limits: new Map([...found.values()].flatMap(({ limits }) => [...limits])),
+  })
   return filled
+}
+
+/** Why this form can't be published: it calculates with something that has no price. What can't be looked up now is said to visitors instead. */
+export async function missingPrice(context: FormsContext, payload: Payload, form: FormInfo, definition: FormDefinition): Promise<string | undefined> {
+  const calculated = calculatedIn(definition)
+  for (const name of new Set(sourcedQuestions(definition).filter(({ id }) => calculated.has(id)).map(({ settings }) => settings.choicesFrom))) {
+    const source = context.options.choiceSources?.find((one) => one.name === name)
+    const docs = source ? await documentsOf(context, payload, source, form).catch(() => []) : []
+    for (const doc of docs) {
+      let free: Offered | undefined
+      try { free = describe(source!, payload, doc).choices.find(({ price }) => price === undefined) } catch { /* It isn't offered. The log says why when someone opens the form. */ }
+      if (free) return `“${resolveText(free.label)}” has no price, and this form calculates with it. Add a price there, or take the question out of the calculation.`
+    }
+  }
+  return undefined
 }

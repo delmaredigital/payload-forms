@@ -1,7 +1,7 @@
 import { commitTransaction, headersWithCors, initTransaction, killTransaction, type Endpoint, type Payload, type PayloadRequest, type Where } from 'payload'
 import { canBeFull, checkAnswers, checkFile, checksOf, evaluateForm, extensionData, fileType, FORM_POOL, getSteps, misfits, missingTypes, outdated, placeLimits, placesFor, poolOf, readAnswers, readStages, openBehindPrice, paymentDue, PAYMENT_STATES, priceBasis, ruleHolds, sayStage, validateDefinition, validateFollowUps, sourcedQuestions, withChosen, type AnswerError, type Choice, type Evaluation, type FileSettings, type FormDefinition } from '../core/index.js'
 import { isRecord, own } from '../core/util.js'
-import { findFor, findLive, followUpsOf, forVisitors, latestVersion, toId, toIdOf, type FormLookup, type VersionDoc, offeredTo, withChoices } from './live.js'
+import { findFor, findLive, followUpsOf, forVisitors, latestVersion, toId, toIdOf, type FormLookup, type VersionDoc, offeredBy, offeredTo, withChoices } from './live.js'
 import type { FormInfo, FormsContext, OfferedChoices, SaveArgs, VerifyArgs } from './options.js'
 import { art } from './art.js'
 import { createDraftEndpoint } from './drafts.js'
@@ -444,8 +444,7 @@ export function createEndpoints(context: FormsContext): Endpoint[] {
       const found: Record<string, OfferedChoices> = {}
       for (const { name } of options.choiceSources ?? []) {
         try {
-          const definition = await offeredTo(context, payload, form, { pages: [{ id: 'p', questions: [{ id: 'q', type: 'radio', label: name, settings: { choicesFrom: name } }] }] })
-          found[name] = { choices: definition.pages[0]!.questions[0]!.settings!.choices as Choice[] }
+          found[name] = { choices: await offeredBy(context, payload, form, name) }
         } catch (error) {
           found[name] = { problem: sayLookup(payload, form, error) }
         }

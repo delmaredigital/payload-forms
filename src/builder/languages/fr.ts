@@ -579,6 +579,8 @@ export const fr: Dictionary = {
     'Choices come from': 'Les choix viennent de',
     'A list you type here': 'une liste que vous saisissez ici',
     'Choose one': 'Choisissez',
+    'Each choice counts with its price in the collection.': 'Chaque choix compte avec son prix dans la collection.',
+    'No price yet, so visitors can’t choose it here: {names}': 'Pas encore de prix, donc impossible à choisir ici : {names}',
     'On offer now': 'Proposé en ce moment',
     'No choices are available right now.': 'Aucun choix n’est disponible pour le moment.',
     'This site no longer offers this collection. Choose another one, or type a list.': 'Ce site ne propose plus cette collection. Choisissez-en une autre ou saisissez une liste.',
@@ -889,6 +891,7 @@ export const fr: Dictionary = {
     'People already have a place in this form, or wait for one, so its choices can’t come from a collection anymore. Duplicate the form, then change the copy.': 'Des personnes ont déjà une place dans ce formulaire ou en attendent une. Ses choix ne peuvent donc plus venir d’une collection. Dupliquez le formulaire, puis modifiez la copie.',
     'The places of this form are counted for someone else, so it can’t move. Duplicate the form instead.': 'Les places de ce formulaire sont comptées pour quelqu’un d’autre, il ne peut donc pas être déplacé. Dupliquez-le plutôt.',
     'This site no longer has the source “{name}” for choices.': 'Ce site n’a plus la source « {name} » pour les choix.',
+    '“{name}” has no price, and this form calculates with it. Add a price there, or take the question out of the calculation.': '« {name} » n’a pas de prix et ce formulaire calcule avec. Ajoutez-y un prix ou retirez la question du calcul.',
     'Choose whose form this is first. Its choices depend on that.': 'Choisissez d’abord à qui appartient ce formulaire. Ses choix en dépendent.',
     'These questions take their choices from collections that this site keeps apart. Use a form for each of them.': 'Les choix de ces questions viennent de collections que ce site garde séparées. Utilisez un formulaire pour chacune.',
     // Design
