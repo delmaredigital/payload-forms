@@ -17,7 +17,7 @@ function PricesOf({ from }: { from: string }) {
     <>
       <p className="pfb-hint">{t('Each choice counts with its price in the collection.')}</p>
       {problem && <p className="pfb-problem">{t.message(problem)}</p>}
-      {free && free.length > 0 && <p className="pfb-problem">{t('No price yet, so visitors can’t choose it here: {names}', { names: free.join(', ') })}</p>}
+      {free && free.length > 0 && <p className="pfb-problem">{t('No usable price, so visitors can’t choose it here: {names}', { names: free.join(', ') })}</p>}
     </>
   )
 }

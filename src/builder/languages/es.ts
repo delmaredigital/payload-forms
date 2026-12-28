@@ -579,7 +579,7 @@ export const es: Dictionary = {
     'A list you type here': 'una lista que escribe aquí',
     'Choose one': 'Elija una opción',
     'Each choice counts with its price in the collection.': 'Cada opción cuenta con su precio en la colección.',
-    'No price yet, so visitors can’t choose it here: {names}': 'Aún sin precio, por eso los visitantes no pueden elegirlo aquí: {names}',
+    'No usable price, so visitors can’t choose it here: {names}': 'Sin precio válido, por eso los visitantes no pueden elegirlo aquí: {names}',
     'On offer now': 'Disponible ahora',
     'No choices are available right now.': 'Ahora mismo no hay opciones disponibles.',
     'This site no longer offers this collection. Choose another one, or type a list.': 'Este sitio ya no ofrece esta colección. Elija otra o escriba una lista.',
@@ -890,7 +890,7 @@ export const es: Dictionary = {
     'People already have a place in this form, or wait for one, so its choices can’t come from a collection anymore. Duplicate the form, then change the copy.': 'En este formulario ya hay personas con plaza o en espera, así que sus opciones ya no pueden venir de una colección. Duplique el formulario y cambie la copia.',
     'The places of this form are counted for someone else, so it can’t move. Duplicate the form instead.': 'Las plazas de este formulario se cuentan para otra persona, así que no se puede mover. Duplique el formulario en su lugar.',
     'This site no longer has the source “{name}” for choices.': 'Este sitio ya no tiene la fuente «{name}» para las opciones.',
-    '“{name}” has no price, and this form calculates with it. Add a price there, or take the question out of the calculation.': '«{name}» no tiene precio y este formulario calcula con él. Añada un precio allí o quite la pregunta del cálculo.',
+    '“{name}” has no price that can be used, and this form calculates with it. Correct its price in the collection, or take the question out of the calculation.': '«{name}» no tiene un precio válido y este formulario calcula con él. Corrija su precio en la colección o quite la pregunta del cálculo.',
     'Choose whose form this is first. Its choices depend on that.': 'Elija primero de quién es este formulario. Sus opciones dependen de ello.',
     'These questions take their choices from collections that this site keeps apart. Use a form for each of them.': 'Las opciones de estas preguntas vienen de colecciones que este sitio mantiene separadas. Use un formulario para cada una.',
     // Design

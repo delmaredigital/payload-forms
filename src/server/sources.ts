@@ -51,6 +51,7 @@ export interface ChoiceSource {
   /**
    * What the document costs, for forms that calculate with it. In the currency of those forms. Someone picks only what
    * has a price there, so a forgotten one never means that it is free. Say `0` for that.
+   * A negative one, or anything else that isn't a price, counts as none.
    */
   price?: (doc: SourceDoc) => number | null | undefined
   /** What people pick. Default: one choice with the document's title. */
@@ -80,15 +81,18 @@ function idIn(payload: Payload, collection: string, key: string): Id {
   return type === 'number' ? Number.parseInt(key, 10) : key
 }
 
-interface Described { /** How many places each pool has, `null` for no limit. */ pools: Map<string, number | null>; choices: (Offered & { pools: string[]; /** As the source gave it, for one of several. */ own?: Id })[] }
+interface Described { /** How many places each pool has, `null` for no limit. */ pools: Map<string, number | null>; choices: (Offered & { /** Why its price can't be used. */ wrong?: string; pools: string[]; /** As the source gave it, for one of several. */ own?: Id })[] }
 function limit(value: unknown, what: string): number | null {
   if (value === null || (Number.isInteger(value) && (value as number) >= 0)) return value as number | null
   throw new Error(`${what} has to say how many places there are: a whole number, or null for no limit.`)
 }
-function priceIn(value: unknown, what: string): { price?: number } {
-  if (value === null || value === undefined) return {}
-  if (typeof value === 'number' && Number.isFinite(value) && Math.abs(value) <= 1e9) return { price: value }
-  throw new Error(`${what} has a price that isn’t a number.`)
+/** A price that can't be right counts as none: nobody may sign up for less because of a typo, and forms that don't calculate have nothing to do with it. */
+function priceIn(read: () => unknown): { price?: number; wrong?: string } {
+  try {
+    const value = read()
+    if (value === null || value === undefined) return {}
+    return typeof value === 'number' && value >= 0 && value <= 1e9 ? { price: value } : { wrong: 'it has to be a number of 0 or more' }
+  } catch (error) { return { wrong: safeMessage(error) } }
 }
 /** What a document offers, as the site's functions of one source say. */
 function describe(source: ChoiceSource, payload: Payload, doc: SourceDoc): Described {
@@ -113,7 +117,7 @@ function describe(source: ChoiceSource, payload: Payload, doc: SourceDoc): Descr
     const label = isRecord(choice.label) ? Object.fromEntries(Object.entries(choice.label).filter(([, text]) => typeof text === 'string' && text.trim())) as Record<string, string> : choice.label
     const problem = (isRecord(label) ? Object.keys(label).length : String(label ?? '').trim()) ? checkText(label, LIMITS.label) : 'has no text'
     if (problem) throw new Error(`The choice “${id}” of the source “${source.name}” ${problem}.`)
-    return { id, label, ...priceIn(choice.price ?? source.price?.(doc), `The choice “${id}” of the source “${source.name}”`), pools: [whole, ...(own ? [own] : [])], ...(choice.id !== undefined && { own: choice.id }) }
+    return { id, label, ...priceIn(() => choice.price ?? source.price?.(doc)), pools: [whole, ...(own ? [own] : [])], ...(choice.id !== undefined && { own: choice.id }) }
   })
   return { pools, choices }
 }
@@ -267,7 +271,8 @@ export async function lookUp(context: FormsContext, payload: Payload, form: Form
   const found: Found = { choices: [], offers: new Map(), limits: new Map() }
   for (const { choices, document, pools } of described.filter((_, index) => !others.has(documents[index]!))) {
     for (const [pool, max] of pools) found.limits.set(pool, max)
-    for (const { id, label, price, pools: taken, own } of choices) {
+    for (const { id, label, price, wrong, pools: taken, own } of choices) {
+      if (wrong !== undefined) payload.logger.error({ msg: `[payload-forms] can’t use the price of “${id}” in the source “${name}”: ${wrong}. Forms that calculate with it don’t offer it.` })
       found.choices.push({ id, label, ...(price !== undefined && { price }) })
       found.offers.set(id, { pools: taken, document, ...(own !== undefined && { choice: own }) })
     }
@@ -304,7 +309,7 @@ export async function missingPrice(context: FormsContext, payload: Payload, form
     for (const doc of docs) {
       let free: Offered | undefined
       try { free = describe(source!, payload, doc).choices.find(({ price }) => price === undefined) } catch { /* It isn't offered. The log says why when someone opens the form. */ }
-      if (free) return `“${resolveText(free.label)}” has no price, and this form calculates with it. Add a price there, or take the question out of the calculation.`
+      if (free) return `“${resolveText(free.label)}” has no price that can be used, and this form calculates with it. Correct its price in the collection, or take the question out of the calculation.`
     }
   }
   return undefined

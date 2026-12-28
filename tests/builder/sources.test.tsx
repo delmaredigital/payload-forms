@@ -110,7 +110,7 @@ describe('choices from a collection', () => {
     await settings().findByText('Pottery')
     await user.click(screen.getByRole('button', { name: 'Edit “Total”' }))
     expect(settings().getByText('Each choice counts with its price in the collection.')).toBeTruthy()
-    expect(settings().getByText('No price yet, so visitors can’t choose it here: Cooking')).toBeTruthy()
+    expect(settings().getByText('No usable price, so visitors can’t choose it here: Cooking')).toBeTruthy()
     await user.click(settings().getByRole('checkbox', { name: 'Half the width' }))
     await waitFor(() => expect(save.mock.lastCall![0].definition.pages[0]!.questions[1]).toEqual({ ...total, width: 'half' }), { timeout: 3000 })
     await user.click(screen.getByRole('button', { name: 'Test' }))

@@ -580,7 +580,7 @@ export const de: Dictionary = {
     'A list you type here': 'einer Liste, die Sie hier eingeben',
     'Choose one': 'Bitte wählen',
     'Each choice counts with its price in the collection.': 'Jede Auswahl zählt mit ihrem Preis aus der Sammlung.',
-    'No price yet, so visitors can’t choose it here: {names}': 'Noch ohne Preis und deshalb hier nicht wählbar: {names}',
+    'No usable price, so visitors can’t choose it here: {names}': 'Ohne verwendbaren Preis und deshalb hier nicht wählbar: {names}',
     'On offer now': 'Derzeit im Angebot',
     'No choices are available right now.': 'Zurzeit ist nichts verfügbar.',
     'This site no longer offers this collection. Choose another one, or type a list.': 'Diese Website bietet diese Sammlung nicht mehr an. Wählen Sie eine andere, oder geben Sie eine Liste ein.',
@@ -891,7 +891,7 @@ export const de: Dictionary = {
     'People already have a place in this form, or wait for one, so its choices can’t come from a collection anymore. Duplicate the form, then change the copy.': 'In diesem Formular hat schon jemand einen Platz oder wartet auf einen. Deshalb können seine Optionen nicht mehr aus einer Sammlung kommen. Duplizieren Sie das Formular und ändern Sie dann die Kopie.',
     'The places of this form are counted for someone else, so it can’t move. Duplicate the form instead.': 'Die Plätze dieses Formulars werden für jemand anderen gezählt, deshalb kann es nicht umziehen. Duplizieren Sie stattdessen das Formular.',
     'This site no longer has the source “{name}” for choices.': 'Diese Website hat die Quelle „{name}“ für Optionen nicht mehr.',
-    '“{name}” has no price, and this form calculates with it. Add a price there, or take the question out of the calculation.': '„{name}“ hat keinen Preis, aber dieses Formular rechnet damit. Ergänzen Sie dort einen Preis, oder nehmen Sie die Frage aus der Berechnung.',
+    '“{name}” has no price that can be used, and this form calculates with it. Correct its price in the collection, or take the question out of the calculation.': '„{name}“ hat keinen verwendbaren Preis, aber dieses Formular rechnet damit. Korrigieren Sie den Preis in der Sammlung, oder nehmen Sie die Frage aus der Berechnung.',
     'Choose whose form this is first. Its choices depend on that.': 'Wählen Sie zuerst, wem dieses Formular gehört. Davon hängen seine Optionen ab.',
     'These questions take their choices from collections that this site keeps apart. Use a form for each of them.': 'Die Optionen dieser Fragen kommen aus Sammlungen, die diese Website getrennt hält. Verwenden Sie für jede ein eigenes Formular.',
     // Design

@@ -102,7 +102,7 @@ describe('the price of a course', () => {
     expect(await send(id, { [choiceId(gratis)]: { label: 'Open day', price: 0 }, [choiceId(priced)]: { label: 'Pottery', price: 20 } })).toMatchObject({ payment: { amount: 25 } })
     // Nobody publishes such a form without hearing of it.
     const refused = await site.payload.create({ collection: 'forms', data: { title: 'Refused', definition: definition(PAID), _status: 'published' }, ...full } as never).then(() => undefined, (error: any) => error)
-    expect(JSON.stringify(refused.data)).toContain('“Baking” has no price')
+    expect(JSON.stringify(refused.data)).toContain('“Baking” has no price that can be used')
     expect((await site.payload.count({ collection: 'forms', where: { title: { equals: 'Refused' } }, overrideAccess: true })).totalDocs).toBe(0)
     // Whoever closes a form isn't stopped by that.
     await site.payload.update({ collection: 'forms', id, data: { acceptingResponses: false, _status: 'published' }, ...full } as never)
@@ -111,11 +111,38 @@ describe('the price of a course', () => {
     expect(((await live((await site.createForm({ definition: plain })).id)).definition.pages[0]!.questions[1]!.settings!.choices as any[])).toHaveLength(3)
   })
 
-  it('that isn’t a number takes only that course out', async () => {
-    const own = await createSite({ submissions: { rateLimit: false }, choiceSources: [{ ...source, price: (doc) => (doc.title === 'Broken' ? 'free' as never : doc.price) }] }, { collections: [courses] })
-    vi.spyOn(own.payload.logger, 'error').mockImplementation(() => {})
-    for (const title of ['Broken', 'Pottery']) await own.payload.create({ collection: 'courses', data: { title, price: 3 }, ...full } as never)
+  it.each<[string, () => unknown]>([['is negative', () => -20], ['isn’t a number', () => 'free'], ['is too large', () => 1e12], ['can’t be worked out', () => { throw new Error('secret') }]])('that %s counts as none', async (_, broken) => {
+    const own = await createSite({ submissions: { rateLimit: false }, choiceSources: [{ ...source, price: (doc) => (doc.title === 'Broken' ? broken() as never : doc.price) }] }, { collections: [courses] })
+    const logged: string[] = []
+    own.payload.logger.error = ((entry: { msg: string }) => { logged.push(entry.msg) }) as never
+    const labels = async (id: unknown) => ((await getLiveForm(own.payload, id as never))!.definition.pages[0]!.questions[1]!.settings!.choices as any[]).map(({ label }) => label)
+    await own.payload.create({ collection: 'courses', data: { title: 'Pottery', price: 3 }, ...full } as never)
     const { id } = await own.createForm({ definition: definition() })
-    expect(((await getLiveForm(own.payload, id))!.definition.pages[0]!.questions[1]!.settings!.choices as any[]).map(({ label }) => label)).toEqual(['Pottery'])
+    const made = await own.payload.create({ collection: 'courses', data: { title: 'Broken', places: 1 }, ...full } as never) as any
+    expect(await labels(id)).toEqual(['Pottery'])
+    expect(logged.join()).toContain(`the price of “${choiceId(made)}”`)
+    // A form that doesn't calculate goes on, and knows its places, also after someone adds some.
+    const plain = definition(); plain.pages[0]!.questions.pop()
+    const other = (await own.createForm({ definition: plain })).id
+    expect(await labels(other)).toEqual(['Broken', 'Pottery'])
+    const book = async () => (await own.submit(other, { version: 1, answers: { course: [choiceId(made)] }, shown: { course: { [choiceId(made)]: { label: 'Broken' } } } })).body
+    expect([(await book()).booking, (await book()).ok]).toEqual(['confirmed', false])
+    await own.payload.update({ collection: 'courses', id: made.id, data: { places: 2 }, ...full } as never)
+    expect((await book()).booking).toBe('confirmed')
+    const refused = await own.payload.update({ collection: 'forms', id, data: { definition: definition(), _status: 'published' }, ...full } as never).then(() => undefined, (error: any) => error)
+    expect(JSON.stringify(refused.data)).toContain('“Broken” has no price that can be used')
+  })
+
+  it('stays what they saw for someone who waits', async () => {
+    const made = await course('Pottery', 20, { places: 1 })
+    const [id, pick] = [await form({ ...PAID, places: { waitingList: true } }), choiceId(made)]
+    await send(id, { [pick]: { label: 'Pottery', price: 20 } })
+    const { payment } = await send(id, { [pick]: { label: 'Pottery', price: 20 } })
+    expect(payment).toMatchObject({ state: 'waiting', amount: 25 })
+    await change(made.id, { price: 99, places: 2 })
+    const waits = (await stored(id)).find(({ booking }) => booking === 'waiting')
+    await site.request('POST', `/form-responses/${waits.id}/place`, { booking: 'confirmed' }, { as: site.tokens.editor })
+    const { url, amount } = (await site.request('POST', `/forms/${id}/payment`, { token: payment.token, pay: true })).body.payment
+    expect([amount, stripe.session(url.split('/').at(-1)).amount_total]).toEqual([25, 2500])
   })
 })
