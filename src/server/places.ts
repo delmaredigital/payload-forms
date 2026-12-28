@@ -551,7 +551,7 @@ export async function placesNow(context: FormsContext, payload: Payload, form: I
   const limits = ownLimits(shared, form, latest)
   for (const [pool, max] of offers?.limits ?? []) limits.set(pool, max)
   const names = new Map<string, string[]>([...own.keys()].map((pool) => [pool, [ownPool(shared, form, pool)]]))
-  for (const [pick, pools] of offers?.picks ?? []) names.set(pick, pools)
+  for (const [pick, { pools }] of offers?.picks ?? []) names.set(pick, pools)
   // Only the sums, as long as they say everything.
   const stored = await row(context, payload, home ?? String(form), undefined, { revision: true, totals: true })
   let totals = stored?.totals ? unseal(context, payload, stored.totals) as Totals : undefined

@@ -260,6 +260,12 @@ export function createCollections(context: FormsContext): CollectionConfig[] {
         hooks: { beforeChange: encryption?.beforeChange, afterRead: [...(encryption?.afterRead ?? []), hideRestricted(context)] },
         admin: { readOnly: true, ...notIn('column', 'filter'), ...(builder !== false && { components: { Field: '@delmaredigital/payload-forms/admin#AnswersField' } }) },
       },
+      {
+        // What was picked from a collection, as it was then, and the document it stands for. By question id like the answers, and as private as they are.
+        name: 'chosen', type: 'json', access: { ...sent.access, read: noFilters },
+        hooks: { beforeChange: encryption?.beforeChange, afterRead: [...(encryption?.afterRead ?? []), hideRestricted(context)] },
+        admin: { hidden: true, ...notIn('column', 'filter') },
+      },
       ...restrictedFields(context),
       status, stage,
       // Two people can change different things about a response at the same moment.

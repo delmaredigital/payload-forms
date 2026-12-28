@@ -29,6 +29,8 @@ export const deInformal: Record<string, string> = {
   fileMissing: 'Diese Datei ist nicht mehr verfügbar. Entferne sie und wähle sie noch einmal aus.',
   tooManyFiles: 'Anzahl der Dateien: höchstens {limit}.',
   choiceFull: 'Hier ist alles belegt. Wähle etwas anderes.',
+  choiceGone: 'Das ist nicht mehr verfügbar. Wähle etwas anderes.',
+  choiceChanged: 'Das hat sich geändert, seit du das Formular geöffnet hast. Prüfe es und sende es dann noch einmal.',
   placesLeft: 'Nur noch {limit} frei.',
   notEnoughPlaces: 'Für so viele Personen sind nicht mehr genug Plätze frei.',
   amountTooSmall: 'Der Betrag muss mindestens {limit} sein.',

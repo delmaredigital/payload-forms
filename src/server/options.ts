@@ -1,5 +1,5 @@
 import type { Access, CollectionConfig, CollectionSlug, Payload, PayloadRequest, Where } from 'payload'
-import type { ActionInfo, AnswerCheck, AnswerError, Answers, FormDefinition, QuestionType, QuestionTypes } from '../core/index.js'
+import type { ActionInfo, AnswerCheck, AnswerError, Answers, Chosen, FormDefinition, QuestionType, QuestionTypes } from '../core/index.js'
 import type { FormAction } from './actions.js'
 import type { ServerExtension } from './extensions.js'
 import type { DraftOptions } from './drafts.js'
@@ -31,7 +31,7 @@ export interface SaveArgs {
   req: PayloadRequest
   form: FormInfo
   /** As it is stored, and `booking` for forms that can be full. */
-  response: { id: number | string; answers: Answers; locale?: string; booking?: 'confirmed' | 'waiting'; /** What they have to pay. Nobody has paid yet when this runs. */ payment?: { amount: number; currency: string } }
+  response: { id: number | string; answers: Answers; /** What was picked from a collection of yours, by question and choice, with the document it stands for. */ chosen?: Chosen; locale?: string; booking?: 'confirmed' | 'waiting'; /** What they have to pay. Nobody has paid yet when this runs. */ payment?: { amount: number; currency: string } }
 }
 /** What is wrong with the answers, by question id. Then nothing is stored, and the visitor sees it at the question. */
 export type SaveResult = void | undefined | Record<string, AnswerError>

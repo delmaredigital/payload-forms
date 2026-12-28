@@ -54,6 +54,13 @@ const rows = async (name: string) => (await card(name)).getAllByRole('listitem')
 const problems = async () => (await axe.run(document.body, { rules: { 'color-contrast': { enabled: false }, region: { enabled: false } } })).violations.map(({ id, nodes }) => `${id}: ${nodes[0]!.html}`)
 
 describe('the insights of a form', () => {
+  it('names choices from a collection as the newest response does', async () => {
+    const own = [{ id: 13, number: 3, definition: { pages: [{ id: 'one', questions: [question('course', 'Course', 'radio', { choicesFrom: 'courses' })] }] } }]
+    vi.stubGlobal('fetch', vi.fn(async (address: string) => Response.json(address.includes('form-versions') ? { docs: own } : { ...insights, withheld: { pages: [], questions: [] }, answers: { total: 3, read: 3, unreadable: 0, questions: [{ id: 'course', asked: 3, answered: 3, picks: [['7', 2], ['8', 1]], labels: { 7: { en: 'Pottery' }, 8: 'Cooking' } }] } })))
+    show()
+    expect((await rows('Course')).map((row) => row!.replace(/\d.*/, ''))).toEqual(['Pottery', 'Cooking'])
+  })
+
   it('says in words how many opened, started and sent it, and what isn’t counted', async () => {
     show()
     expect(await rows('Visits')).toEqual(['Opened200', 'Started100 · 50%', 'Sent50 · 25%'])

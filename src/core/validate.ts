@@ -211,7 +211,9 @@ export const misfits = (definition: Pick<FormDefinition, 'pages'>, types: Questi
     if (unreadable) return [`${id} (${name}): ${unreadable}`]
     const type = types.get(name)
     if (!type || !custom.has(name)) return []
-    const given = settings ?? {}
+    const { choices: _, ...rest } = settings ?? {}
+    // The server filled these in just now. None at all is fine too.
+    const given = rest.choicesFrom === undefined ? settings ?? {} : rest
     const unknown = Object.keys(given).find((key) => !Object.hasOwn(type.settings ?? {}, key))
     let problem: string | undefined
     try {

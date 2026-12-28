@@ -29,6 +29,8 @@ export const de: Record<string, string> = {
   fileMissing: 'Diese Datei ist nicht mehr verfügbar. Entfernen Sie sie und wählen Sie sie noch einmal aus.',
   tooManyFiles: 'Anzahl der Dateien: höchstens {limit}.',
   choiceFull: 'Hier ist alles belegt. Wählen Sie etwas anderes.',
+  choiceGone: 'Das ist nicht mehr verfügbar. Wählen Sie etwas anderes.',
+  choiceChanged: 'Das hat sich geändert, seit Sie das Formular geöffnet haben. Prüfen Sie es und senden Sie es dann noch einmal.',
   placesLeft: 'Nur noch {limit} frei.',
   notEnoughPlaces: 'Für so viele Personen sind nicht mehr genug Plätze frei.',
   amountTooSmall: 'Der Betrag muss mindestens {limit} sein.',

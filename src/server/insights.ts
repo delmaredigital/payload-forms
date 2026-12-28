@@ -165,7 +165,7 @@ export function createInsightsEndpoints(context: FormsContext, { limit, mayRespo
 
   /** Reads what was sent, the newest first, and only what this user may see of it. */
   async function readResponses(req: PayloadRequest, of: Where, from: string, versions: readonly VersionDoc[]) {
-    interface Row { id: Id; version: Id; answers: unknown; withheld?: string[] | null; createdAt: string }
+    interface Row { id: Id; version: Id; answers: unknown; chosen?: unknown; withheld?: string[] | null; createdAt: string }
     const summary = createSummary(versions, types)
     const restricted = new Set<string>()
     let [read, unreadable] = [0, 0]
@@ -174,15 +174,15 @@ export function createInsightsEndpoints(context: FormsContext, { limit, mayRespo
       const { docs } = await req.payload.find({
         collection: slugs.responses, sort: ['-createdAt', '-id'], limit: BATCH, pagination: false, depth: 0, req, overrideAccess: false,
         // `form` and `restricted` say what this user may not see. Without them, each response would be looked up again.
-        select: { form: true, version: true, answers: true, restricted: true, withheld: true, createdAt: true } as never,
+        select: { form: true, version: true, answers: true, chosen: true, restricted: true, withheld: true, createdAt: true } as never,
         // Continues after the last one and not at a page number: new ones can come in meanwhile.
         where: { and: [of, { createdAt: { greater_than_equal: `${from}T00:00:00.000Z` } }, ...(last ? [{ or: [{ createdAt: { less_than: last.createdAt } }, { and: [{ createdAt: { equals: last.createdAt } }, { id: { less_than: last.id } }] }] }] : [])] },
       })
       const rows = docs as unknown as Row[]
-      for (const { version, answers, withheld } of rows) {
+      for (const { version, answers, chosen, withheld } of rows) {
         for (const question of withheld ?? []) restricted.add(question)
         if (isEncrypted(answers)) unreadable++
-        else summary.add(version, answers)
+        else summary.add(version, answers, chosen)
       }
       read += rows.length
       last = rows.at(-1)

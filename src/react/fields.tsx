@@ -94,7 +94,7 @@ const label = (text: Choice['label'], context: FormContext) => resolveText(text,
 /** Whether a choice can be picked, and what to say about its places. */
 function placesOf(question: Question, choice: Choice, { places, waitingList, texts }: FormContext): { full: boolean; note: string } {
   const pool = poolOf(question.id, choice.id)
-  if (!choice.places || !places) return { full: false, note: '' }
+  if (!places) return { full: false, note: '' }
   if (places.full.includes(pool)) return { full: !waitingList, note: texts(waitingList ? 'choiceWaiting' : 'choiceIsFull') }
   // With the whole form full, free places of one choice are no use to anyone.
   const left = places.full.includes(FORM_POOL) ? undefined : places.left?.[pool]

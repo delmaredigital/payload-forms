@@ -29,6 +29,8 @@ export const it: Record<string, string> = {
   fileMissing: 'Questo file non è più disponibile. Lo rimuova e lo scelga di nuovo.',
   tooManyFiles: 'Ne invii al massimo {limit}.',
   choiceFull: 'Posti esauriti. Scelga un’altra opzione.',
+  choiceGone: 'Non è più disponibile. Scelga un’altra opzione.',
+  choiceChanged: 'Questa scelta è cambiata da quando ha aperto il modulo. La controlli, poi lo invii di nuovo.',
   placesLeft: 'Posti disponibili: {limit}.',
   notEnoughPlaces: 'Non ci sono abbastanza posti per così tante persone.',
   amountTooSmall: 'L’importo deve essere di almeno {limit}.',

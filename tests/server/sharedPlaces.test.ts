@@ -43,7 +43,13 @@ const offered = async (id: unknown, on = site) => { const live = await getLiveFo
 /** The ids of what a form offers, in its order. */
 const ids = async (id: unknown, on = site) => (await offered(id, on)).choices.map((choice) => choice.id)
 let count = 0
-const send = async (id: unknown, picks: string[] = [], more: object = {}, on = site) => (await on.submit(id, { version: (await getLiveForm(on.payload, id as never))?.version ?? 1, answers: { email: `someone${++count}@example.com`, ...(picks.length && { course: picks }), ...more } })).body
+/** What the browser says it showed for these picks. */
+const shownFor = async (id: unknown, picks: string[], on = site) => {
+  const questions = (await getLiveForm(on.payload, id as never))?.definition.pages.flatMap((page) => page.questions) ?? []
+  const choices = (questions.find((one) => one.id === 'course')?.settings?.choices ?? []) as { id: string; label: any }[]
+  return { shown: { course: Object.fromEntries(picks.map((pick) => { const label = choices.find((choice) => choice.id === pick)?.label; return [pick, { label: typeof label === 'string' ? label : Object.values(label ?? { en: 'Gone' })[0] }] })) } }
+}
+const send = async (id: unknown, picks: string[] = [], more: object = {}, on = site) => (await on.submit(id, { ...(picks.length && await shownFor(id, picks, on)), version: (await getLiveForm(on.payload, id as never))?.version ?? 1, answers: { email: `someone${++count}@example.com`, ...(picks.length && { course: picks }), ...more } })).body
 const responses = async (id: unknown, on = site) => (await on.payload.find({ collection: 'form-responses', where: { form: { equals: id } }, pagination: false, sort: 'createdAt', ...full } as never)).docs as any[]
 const confirmed = async (forms: unknown[], on = site) => (await Promise.all(forms.map((id) => responses(id, on)))).flat().filter(({ booking, state }) => booking === 'confirmed' && !state).length
 const rows = async (on = site) => (await on.payload.find({ collection: 'form-places', pagination: false, ...full } as never)).docs as any[]
@@ -246,7 +252,7 @@ describe('what someone takes', () => {
     const [a, b] = [await form(signUp({ places: { max: 50, countBy: 'people' } })), await form()]
     const pick = (await ids(a)).find((one) => one.startsWith(String(id)))!
     await publish(a, signUp())
-    expect((await site.submit(a, { version: 1, answers: { email: 'a@example.com', people: 2, course: [pick] } })).body).toMatchObject({ booking: 'confirmed' })
+    expect((await site.submit(a, { ...await shownFor(a, [pick]), version: 1, answers: { email: 'a@example.com', people: 2, course: [pick] } })).body).toMatchObject({ booking: 'confirmed' })
     expect(await send(b, [pick])).toMatchObject({ ok: false })
   })
 })
@@ -287,6 +293,7 @@ describe('a group', () => {
     const { id: made } = await course({ title: 'Counting', places: 3 })
     const id = await form(signUp({ places: { max: 3 } }))
     const pick = (await ids(id)).find((one) => one.startsWith(String(made)))!
+    const shown = await shownFor(id, [pick])
     const { db } = site.payload
     const real = db.create
     let done = false
@@ -294,7 +301,7 @@ describe('a group', () => {
       if (!done && args.collection === 'form-responses') { done = true; await publish(id, counted) }
       return real.call(db, args)
     }) as never)
-    expect((await site.submit(id, { version: 1, answers: { email: 'group@example.com', people: 3, course: [pick] } })).body).toMatchObject({ booking: 'confirmed' })
+    expect((await site.submit(id, { ...shown, version: 1, answers: { email: 'group@example.com', people: 3, course: [pick] } })).body).toMatchObject({ booking: 'confirmed' })
     vi.restoreAllMocks()
     expect(await send(id, [pick])).toMatchObject({ error: 'full' })
   })
@@ -657,7 +664,7 @@ describe('a question whose answers only some people may see', () => {
     const typed = restrict(signUp())
     typed.pages[0]!.questions[2]!.settings = { choices: [{ id: 'a', label: 'A' }] }
     await publish(id, typed, {}, own)
-    const old = async (picks: string[]) => (await own.submit(id, { version: 1, answers: { email: 'late@example.com', ...(picks.length && { course: picks }) } })).body
+    const old = async (picks: string[]) => (await own.submit(id, { ...(picks.length && { shown: { course: { [picks[0]!]: { label: 'Pottery' } } } }), version: 1, answers: { email: 'late@example.com', ...(picks.length && { course: picks }) } })).body
     expect(await old([pick!])).toEqual({ ok: false, error: 'formChanged' })
     expect(await responses(id, own)).toHaveLength(1)
     // Whoever picked nothing isn't kept waiting for it.
@@ -743,6 +750,7 @@ describe('when a server stops halfway', () => {
       const forms = [await form(signUp(), { followUps }), await form()]
       const pick = (await ids(forms[0])).find((one) => one.startsWith(String(id)))!
       await ids(forms[1])
+      const shown = await shownFor(forms[0], [pick])
       let writes = 0
       const { db } = site.payload
       const spies = (['create', 'updateOne'] as const).map((name) => {
@@ -754,7 +762,7 @@ describe('when a server stops halfway', () => {
           return real.apply(db, args)
         }) as never)
       })
-      await site.submit(forms[0], { answers: { email: 'first@example.com', course: [pick] } }).catch(() => undefined)
+      await site.submit(forms[0], { ...shown, answers: { email: 'first@example.com', course: [pick] } }).catch(() => undefined)
       spies.forEach((spy) => spy.mockRestore())
       const early = await send(forms[1], [pick])
       vi.useFakeTimers({ toFake: ['Date'], now: Date.now() + 11 * 60_000 })

@@ -60,7 +60,7 @@ function idIn(payload: Payload, collection: string, key: string): Id {
   return type === 'number' ? Number.parseInt(key, 10) : key
 }
 
-interface Described { /** How many places each pool has, `null` for no limit. */ pools: Map<string, number | null>; choices: (Choice & { pools: string[] })[] }
+interface Described { /** How many places each pool has, `null` for no limit. */ pools: Map<string, number | null>; choices: (Choice & { pools: string[]; /** As the source gave it, for one of several. */ own?: Id })[] }
 function limit(value: unknown, what: string): number | null {
   if (value === null || (Number.isInteger(value) && (value as number) >= 0)) return value as number | null
   throw new Error(`${what} has to say how many places there are: a whole number, or null for no limit.`)
@@ -88,7 +88,7 @@ function describe(source: ChoiceSource, payload: Payload, doc: SourceDoc): Descr
     const label = isRecord(choice.label) ? Object.fromEntries(Object.entries(choice.label).filter(([, text]) => typeof text === 'string' && text.trim())) as Record<string, string> : choice.label
     const problem = (isRecord(label) ? Object.keys(label).length : String(label ?? '').trim()) ? checkText(label, LIMITS.label) : 'has no text'
     if (problem) throw new Error(`The choice “${id}” of the source “${source.name}” ${problem}.`)
-    return { id, label, pools: [whole, ...(own ? [own] : [])] }
+    return { id, label, pools: [whole, ...(own ? [own] : [])], ...(choice.id !== undefined && { own: choice.id }) }
   })
   return { pools, choices }
 }
@@ -163,10 +163,12 @@ export async function mayChange({ options }: FormsContext, req: PayloadRequest, 
   return true
 }
 
+/** What a choice stands for. Visitors never get this. */
+export interface Offer { /** The places it takes. */ pools: string[]; document: { relationTo: string; value: Id }; /** Which one of the document's, if it has several. */ choice?: Id }
 /** What a form offers right now. */
 export interface Offers {
-  /** The places that each choice takes, by `question:choice`. */
-  picks: Map<string, string[]>
+  /** By `question:choice`. */
+  picks: Map<string, Offer>
   limits: Map<string, number | null>
 }
 const offersOf = new WeakMap<FormDefinition, Offers>()
@@ -231,7 +233,7 @@ export async function fillIn(context: FormsContext, payload: Payload, form: Form
     const source = context.options.choiceSources?.find((one) => one.name === name)
     if (!source) throw new PlainError(`This site no longer has the source “${name}” for choices.`)
     const described = (await documentsOf(context, payload, source, form)).flatMap((doc) => {
-      try { return [{ ...describe(source, payload, doc), pools: placesOf(context, payload, source.collection, doc) }] } catch (error) {
+      try { return [{ ...describe(source, payload, doc), document: { relationTo: source.collection, value: doc.id as Id }, pools: placesOf(context, payload, source.collection, doc) }] } catch (error) {
         payload.logger.error({ msg: `[payload-forms] a document of the source “${name}” isn’t offered: ${safeMessage(error)}` })
         return []
       }
@@ -243,7 +245,7 @@ export async function fillIn(context: FormsContext, payload: Payload, form: Form
     const offered = described.filter((_, index) => !others.has(documents[index]!))
     for (const { pools } of offered) for (const [pool, max] of pools) offers.limits.set(pool, max)
     choices.set(name, offered.flatMap(({ choices: all }) => all.map(({ id, label }) => ({ id, label }))))
-    for (const question of questions) if (question.settings.choicesFrom === name) for (const { choices: all } of offered) for (const { id, pools } of all) offers.picks.set(poolOf(question.id, id), pools)
+    for (const question of questions) if (question.settings.choicesFrom === name) for (const { choices: all, document } of offered) for (const { id, pools, own } of all) offers.picks.set(poolOf(question.id, id), { pools, document, ...(own !== undefined && { choice: own }) })
   }
   const filled: FormDefinition = { ...definition, pages: definition.pages.map((page) => ({ ...page, questions: page.questions.map((question) => {
     const from = question.settings?.choicesFrom

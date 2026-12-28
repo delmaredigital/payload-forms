@@ -966,6 +966,7 @@ export const es: Dictionary = {
     'What these extensions keep in this form is from another version: {names}.': 'Los datos de estas extensiones en este formulario son de otra versión: {names}.',
     'This site no longer has these question types: {names}.': 'Este sitio web ya no tiene estos tipos de pregunta: {names}.',
     'The settings of these questions are no longer valid: {names}.': 'Los ajustes de estas preguntas ya no son válidos: {names}.',
+    'This person picked several, and the record has room for one.': 'Esta persona eligió varias opciones y el registro solo admite una.',
     'There is no address to send this to.': 'No hay ninguna dirección a la que enviar esto.',
     'This site can’t send emails yet. Add an email adapter to the Payload config.': 'Este sitio web todavía no puede enviar correos. Añada un adaptador de correo a la configuración de Payload.',
     'This site no longer offers this action.': 'Este sitio web ya no ofrece esta acción.',

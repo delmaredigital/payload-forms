@@ -1,4 +1,4 @@
-import type { FormDefinition, QuestionTypes } from '../core/index.js'
+import type { FormDefinition, LocalizedText, QuestionTypes } from '../core/index.js'
 import { LIMITS } from '../core/index.js'
 import { isRecord, own } from '../core/util.js'
 
@@ -10,11 +10,13 @@ export interface QuestionSummary {
   answered: number
   /** How often each choice was picked. A checkbox has `true` and `false`. */
   picks?: [choice: string, count: number][]
+  /** For choices from a collection: the newest words there are for each. The form doesn't have them. */
+  labels?: Record<string, LocalizedText>
   numbers?: { average: number; median: number; low: number; high: number; /** Single numbers, or ranges up to and without `to` when there are many. */ bars: { from: number; to: number; count: number }[] }
   dates?: { first: string; last: string }
 }
 
-interface Tally { kind: string; scale: boolean; asked: number; answered: number; picks: Map<string, number>; numbers: Map<number, number>; dates?: { first: string; last: string } }
+interface Tally { kind: string; scale: boolean; asked: number; answered: number; picks: Map<string, number>; labels: Map<string, LocalizedText>; numbers: Map<number, number>; dates?: { first: string; last: string } }
 const plusOne = <Key>(map: Map<Key, number>, key: Key) => void map.set(key, (map.get(key) ?? 0) + 1)
 
 /** Adds up responses one at a time, so they never have to be in memory together. */
@@ -27,14 +29,15 @@ export function createSummary(versions: readonly { id: number | string; definiti
     asked.set(id, definition.pages.flatMap(({ questions }) => questions).flatMap((question) => {
       const kind = types.get(question.type)?.kind ?? 'other'
       if (kind === 'none') return []
-      if (!tallies.has(question.id)) tallies.set(question.id, { kind, scale: question.type === 'rating', asked: 0, answered: 0, picks: new Map(), numbers: new Map() })
+      if (!tallies.has(question.id)) tallies.set(question.id, { kind, scale: question.type === 'rating', asked: 0, answered: 0, picks: new Map(), labels: new Map(), numbers: new Map() })
       // A dropdown can become a list of choices. But 1,000 people aren't 1,000 stars.
       const tally = tallies.get(question.id)!
       return tally.kind === kind && tally.scale === (question.type === 'rating') ? [question.id] : []
     }))
   }
   return {
-    add(version: number | string, answers: unknown) {
+    /** The newest response first. */
+    add(version: number | string, answers: unknown, chosen?: unknown) {
       for (const id of asked.get(version) ?? []) {
         const tally = tallies.get(id)!
         tally.asked++
@@ -43,6 +46,8 @@ export function createSummary(versions: readonly { id: number | string; definiti
         tally.answered++
         const { kind } = tally
         if (kind === 'choice' || kind === 'choices') for (const choice of new Set([answer].flat())) { if (typeof choice === 'string') plusOne(tally.picks, choice) }
+        const picked = isRecord(chosen) ? own(chosen, id) : undefined
+        for (const [choice, one] of Object.entries(isRecord(picked) ? picked : {})) if (isRecord(one) && !tally.labels.has(choice)) tally.labels.set(choice, one.label as LocalizedText)
         if (kind === 'boolean') plusOne(tally.picks, String(answer === true))
         if (kind === 'number' && typeof answer === 'number' && Number.isFinite(answer)) plusOne(tally.numbers, answer)
         if (kind === 'date' && typeof answer === 'string') {
@@ -51,10 +56,11 @@ export function createSummary(versions: readonly { id: number | string; definiti
         }
       }
     },
-    result: (): QuestionSummary[] => [...tallies].map(([id, { kind, asked, answered, picks, numbers, dates }]) => ({
+    result: (): QuestionSummary[] => [...tallies].map(([id, { kind, asked, answered, picks, labels, numbers, dates }]) => ({
       id, asked, answered,
       // A site's own type can take any text as a choice.
       ...((kind === 'choice' || kind === 'choices' || kind === 'boolean') && { picks: [...picks].sort(([, a], [, b]) => b - a).slice(0, LIMITS.choices) }),
+      ...(labels.size > 0 && { labels: Object.fromEntries(labels) }),
       ...(numbers.size > 0 && { numbers: describe(numbers) }),
       ...(dates && { dates }),
     })),

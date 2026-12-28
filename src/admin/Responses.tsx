@@ -13,14 +13,14 @@ import * as ops from '../builder/ops.js'
 import { builderStyles } from '../builder/styles.js'
 import { mark, useT, type Translate } from '../builder/translate.js'
 import { Check, Confirm, IconButton, Segments, Select, SelectRow, TextRow, Waiting } from '../builder/ui.js'
-import { createQuestionTypes, extensionOf, isOwed, isPaid, isRecord, placeLimits, readStages, sayStage, type Stage, type QuestionTypes, type Answers, type Choice, type FileAnswer, type FollowUp, type FormDefinition, type Question } from '../core/index.js'
+import { createQuestionTypes, extensionOf, isOwed, isPaid, isRecord, placeLimits, readStages, sayStage, withChosen, type Stage, type QuestionTypes, type Answers, type Choice, type FileAnswer, type FollowUp, type FormDefinition, type Question } from '../core/index.js'
 import { AdminExtensions, PanelBoundary } from '../extend/context.js'
 import { typesOf } from '../react/extensions.js'
 import type { BuilderSettings } from '../server/options.js'
 
 type Id = number | string
 export interface Version { id: Id; number: number; definition: FormDefinition }
-interface Response_ extends Paying { id: Id; version: Id; answers: Answers | { encrypted: string }; status: 'new' | 'open' | 'done'; stage?: string | null; assignee?: Id | null; booking?: Booking | null; withheld?: string[] | null; note?: string | null; createdAt: string; locale?: string | null }
+interface Response_ extends Paying { id: Id; version: Id; answers: Answers | { encrypted: string }; chosen?: unknown; status: 'new' | 'open' | 'done'; stage?: string | null; assignee?: Id | null; booking?: Booking | null; withheld?: string[] | null; note?: string | null; createdAt: string; locale?: string | null }
 interface Delivery { id: Id; followUp: FollowUp; status: 'waiting' | 'sending' | 'sent' | 'failed'; attempts: number; error?: string | null; nextAttemptAt?: string | null; record?: { collection: string; id: Id } | null }
 
 /** Someone who can be given a response. */
@@ -37,6 +37,8 @@ const when = (date: string, { locale }: Translate) => {
   return at.toLocaleString(locale, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit', ...(at.getFullYear() !== new Date().getFullYear() && { year: 'numeric' }) })
 }
 const answersOf = ({ answers }: Pick<Response_, 'answers'>): Answers => (isRecord(answers) && !('encrypted' in answers && Object.keys(answers).length === 1) ? answers : {})
+/** The version that was answered, with the choices they saw. */
+const definitionOf = (versions: readonly Version[], { version, chosen }: Pick<Response_, 'version' | 'chosen'>) => { const found = versions.find(({ id }) => id === version); return found && withChosen(found.definition, chosen) }
 export const labelOf = (question: Question, t: Translate) => plain(question.label) || t('Untitled')
 
 /** The built-in question types and those of the extensions, so the inbox can show every answer the way it is meant. */
@@ -311,7 +313,7 @@ export function Inbox({ form, settings: { slugs, actions, encrypted, users, paym
               <tbody>
                 {docs.map((doc) => {
                   const answers = answersOf(doc)
-                  const definition = versions.find(({ id }) => id === doc.version)?.definition
+                  const definition = definitionOf(versions, doc)
                   const asked = new Map(definition ? ops.listQuestions(definition).map(({ question }) => [question.id, question]) : [])
                   const cell = ({ question }: (typeof columns)[number]) => <td key={question.id}>{doc.withheld?.includes(question.id) ? <span style={{ color: 'var(--mut)' }}>{t('Restricted')}</span> : question.id in answers ? sayAnswer(asked.get(question.id) ?? question, answers[question.id], ops.typesFor(definition ?? versions[0]!.definition, types), t) : ''}</td>
                   return (
@@ -337,7 +339,7 @@ export function Inbox({ form, settings: { slugs, actions, encrypted, users, paym
         {current && (
           <aside className="pfb-detail" aria-label={t('Response')}>
             <Detail
-              key={current.id} form={form} response={current} definition={versions.find(({ id }) => id === current.version)?.definition} request={request} slugs={slugs} actions={actions} adminPage={adminPage}
+              key={current.id} form={form} response={current} definition={definitionOf(versions, current)} request={request} slugs={slugs} actions={actions} adminPage={adminPage}
               stages={stages} team={team} onAssign={(value) => void change([current.id], assign(value))} assignedTo={current.assignee === undefined || current.assignee === null ? '' : personOf(current.assignee)}
               onBook={limited ? (booking, over) => book(current.id, booking, over) : undefined} onReload={load}
               onChange={(changes) => change([current.id], changes)} onDelete={() => setDeleting([current.id])} onClose={() => setOpen(undefined)}
@@ -468,6 +470,7 @@ function AnswersOf({ path }: { path: string }) {
   const { value } = useField<Answers | { encrypted: string }>({ path })
   const version = useFormFields(([fields]) => fields?.version?.value) as Id | { id: Id } | undefined
   const withheld = useFormFields(([fields]) => fields?.withheld?.value) as string[] | undefined
+  const chosen = useFormFields(([fields]) => fields?.chosen?.value)
   const { collectionSlug } = useDocumentInfo()
   const { settings, request } = useSettings(collectionSlug)
   const id = isRecord(version) ? (version as { id: Id }).id : version
@@ -479,7 +482,7 @@ function AnswersOf({ path }: { path: string }) {
   return (
     <div className="pfb pfb-inbox">
       <style href="payload-forms-builder" precedence="medium">{builderStyles}</style>
-      {definition && value && (typeof (value as { encrypted?: unknown }).encrypted === 'string' ? <p className="pfb-problem">{t('These answers can’t be read with the current key.')}</p> : <AnswerList definition={definition} answers={value as Answers} withheld={Array.isArray(withheld) ? withheld : []} files={request.url(`/${settings?.slugs.files}`)} />)}
+      {definition && value && (typeof (value as { encrypted?: unknown }).encrypted === 'string' ? <p className="pfb-problem">{t('These answers can’t be read with the current key.')}</p> : <AnswerList definition={withChosen(definition, chosen)} answers={value as Answers} withheld={Array.isArray(withheld) ? withheld : []} files={request.url(`/${settings?.slugs.files}`)} />)}
     </div>
   )
 }

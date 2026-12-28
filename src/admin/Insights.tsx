@@ -214,7 +214,7 @@ function Answers({ answers: { total, read, unreadable, questions }, withheld, ve
   )
 }
 
-function Answer({ title, question, summary: { asked, answered, picks, numbers, dates }, versions, types }: { title: string; question: Question; summary: QuestionSummary; versions: readonly Version[]; types: QuestionTypes }) {
+function Answer({ title, question, summary: { asked, answered, picks, labels = {}, numbers, dates }, versions, types }: { title: string; question: Question; summary: QuestionSummary; versions: readonly Version[]; types: QuestionTypes }) {
   const t = useT()
   const all = ops.typesFor(versions[0]!.definition, types)
   const type = all.get(question.type)
@@ -222,7 +222,7 @@ function Answer({ title, question, summary: { asked, answered, picks, numbers, d
   const text = (value: unknown) => sayAnswer(question, value, all, t)
   return (
     <Card level="h3" title={title} hint={[t('{answered} of {asked} answered.', { answered, asked }), ...(type?.kind === 'choices' ? [t('People could pick several.')] : [])].join(' ')}>
-      {picks && answered > 0 && <Choices bars={type?.kind === 'boolean' ? booleanBars(picks, answered, t) : choiceBars(question, picks, answered, versions, t, (value) => text(type?.kind === 'choices' ? [value] : value))} />}
+      {picks && answered > 0 && <Choices bars={type?.kind === 'boolean' ? booleanBars(picks, answered, t) : choiceBars(question, picks, answered, versions, t, (value) => plain(Object.hasOwn(labels, value) ? labels[value] : undefined) || text(type?.kind === 'choices' ? [value] : value))} />}
       {numbers && <Numbers numbers={numbers} answered={answered} question={question} name={(value) => (question.type === 'number' || question.type === 'rating' ? number(value) : text(value))} />}
       {dates && <Facts facts={[[t('Earliest'), question.type === 'date' ? date(dates.first) : text(dates.first)], [t('Latest'), question.type === 'date' ? date(dates.last) : text(dates.last)]]} />}
     </Card>

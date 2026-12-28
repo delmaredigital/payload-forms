@@ -29,6 +29,8 @@ export const nl: Record<string, string> = {
   fileMissing: 'Dit bestand is niet meer beschikbaar. Verwijder het en kies het opnieuw.',
   tooManyFiles: 'Verstuur er maximaal {limit}.',
   choiceFull: 'Deze keuze is vol. Kies iets anders.',
+  choiceGone: 'Dit is niet meer beschikbaar. Kies iets anders.',
+  choiceChanged: 'Dit is gewijzigd sinds u het formulier opende. Controleer het en verstuur het dan opnieuw.',
   placesLeft: 'Nog maar {limit} over.',
   notEnoughPlaces: 'Er zijn niet genoeg plaatsen meer voor zoveel mensen.',
   amountTooSmall: 'Het bedrag moet minstens {limit} zijn.',

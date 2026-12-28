@@ -33,6 +33,8 @@ export const defaultMessages: Record<string, string> = {
   fileMissing: 'This file is no longer available. Remove it and choose it again.',
   tooManyFiles: 'Send {limit} or fewer.',
   choiceFull: 'This is full. Pick something else.',
+  choiceGone: 'This is no longer available. Choose another one.',
+  choiceChanged: 'This has changed since you opened the form. Check it, then send again.',
   placesLeft: 'Only {limit} left.',
   notEnoughPlaces: 'There aren’t enough places left for that many people.',
   amountTooSmall: 'The amount has to be at least {limit}.',

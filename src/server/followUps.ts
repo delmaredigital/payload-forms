@@ -1,6 +1,6 @@
 import { randomInt } from 'node:crypto'
 import { commitTransaction, initTransaction, killTransaction, type Payload, type PayloadRequest } from 'payload'
-import { answersIn, extensionOf, hideAnswers, isOwed, isRecord, misfits, missingTypes, outdated, readAnswers, ruleHolds, writeEmail, type AnsweredQuestion, type Answers, type Evaluation, type FileAnswer, type FollowUp, type FormDefinition } from '../core/index.js'
+import { answersIn, extensionOf, hideAnswers, isOwed, isRecord, misfits, missingTypes, outdated, readAnswers, ruleHolds, withChosen, writeEmail, type Chosen, type AnsweredQuestion, type Answers, type Evaluation, type FileAnswer, type FollowUp, type FormDefinition } from '../core/index.js'
 import { own } from '../core/util.js'
 import type { FormAction } from './actions.js'
 import { emailWords, type EmailWord } from './emailWords.js'
@@ -161,9 +161,12 @@ async function run(context: FormsContext, payload: Payload, { id, form: formId, 
   const { slugs, types, options } = context
   // In the transaction, if there is one: another connection may not be free.
   const full = { depth: 0, overrideAccess: true, req } as const
-  const response = (await payload.findByID({ collection: slugs.responses, id: responseId, ...full, ...(options.payments && { showHiddenFields: true }) })) as unknown as PaymentDoc & { createdAt: string; booking?: Booking | null; answers: Answers; restricted?: string[] | null }
+  const response = (await payload.findByID({ collection: slugs.responses, id: responseId, ...full, ...(options.payments && { showHiddenFields: true }) })) as unknown as PaymentDoc & { createdAt: string; booking?: Booking | null; answers: Answers; chosen?: unknown; restricted?: string[] | null }
   // One after the other: MongoDB doesn't support more at once in a transaction.
-  const version = await payload.findByID({ collection: slugs.versions, id: response.version, ...full }) as unknown as { definition: FormDefinition }
+  const stored = await payload.findByID({ collection: slugs.versions, id: response.version, ...full }) as unknown as { definition: FormDefinition }
+  // With the choices from a collection as this person saw them.
+  const version = { definition: withChosen(stored.definition, response.chosen) }
+  const chosen = isRecord(response.chosen) ? response.chosen as Chosen : {}
   const form = await payload.findByID({ collection: slugs.forms, id: formId, draft: false, ...full }) as unknown as { id: Id; title: string }
   const info: FormInfo = { id: form.id, title: form.title, doc: form }
   const locale = response.locale ?? undefined
@@ -191,7 +194,7 @@ async function run(context: FormsContext, payload: Payload, { id, form: formId, 
   const answersLocale = followUp.type === 'email' ? locale ?? emailLocale : locale
   // In the language of their question. Actions get the same words everywhere, because a receiver may compare them.
   const yesNo = (language?: string) => { const say = emailWords(payload, language); return [say('Yes'), say('No')] as const }
-  const questions = readAnswers(version.definition, answers, types, answersLocale, followUp.type === 'email' ? yesNo : undefined).map((question) => (restricted.includes(question.id) ? { ...question, restricted: true as const } : question))
+  const questions = readAnswers(version.definition, answers, types, answersLocale, followUp.type === 'email' ? yesNo : undefined).map((question) => ({ ...question, ...(Object.hasOwn(chosen, question.id) && { chosen: chosen[question.id]! }), ...(restricted.includes(question.id) && { restricted: true as const }) }))
   // Kept for the caller, which must not write any of it into an error message.
   const remember = (value: unknown): void => { if (typeof value === 'string') typed.push(value); else if (typeof value === 'object' && value) Object.values(value).forEach(remember) }
   questions.forEach(({ answer, text }) => { remember(answer); remember(text) })

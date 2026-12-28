@@ -1,3 +1,4 @@
+import type { ChosenChoice } from './chosen.js'
 import { conditionHolds, OPERATORS, type Evaluation } from './evaluate.js'
 import { placeLimits } from './places.js'
 import { checkText, defaultQuestionTypes, formatAnswer, LIMITS } from './questionTypes.js'
@@ -202,6 +203,8 @@ export interface AnsweredQuestion {
   answer: unknown
   /** The answer as people read it. */
   text: string
+  /** For choices from a collection of the site: what was picked, by the id of the choice, with the document it stands for. */
+  chosen?: Record<string, ChosenChoice>
   /** Only some people may see this answer. Think twice before passing it on. */
   restricted?: true
 }
@@ -211,9 +214,9 @@ export interface AnsweredQuestion {
  * there, answered or not, because even that can say something.
  */
 export const hideAnswers = (definition: FormDefinition, answered: readonly AnsweredQuestion[], restricted: readonly string[], locale?: string): AnsweredQuestion[] =>
-  definition.pages.flatMap((page) => page.questions).flatMap((question) => {
+  definition.pages.flatMap((page) => page.questions).flatMap((question): AnsweredQuestion[] => {
     if (restricted.includes(question.id)) return [{ id: question.id, type: question.type, question: resolveText(question.label, locale), answer: undefined, text: '•••', restricted: true as const }]
-    return answered.find(({ id }) => id === question.id) ?? []
+    return answered.filter(({ id }) => id === question.id)
   })
 
 /** The answers in the order of the form, with the wording the visitor saw. `yesNo` can depend on the language of the question, which isn't always the one asked for. */

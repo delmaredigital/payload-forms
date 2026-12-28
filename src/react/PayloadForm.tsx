@@ -2,8 +2,8 @@
 
 import { lazy, Suspense, useCallback, useContext, useEffect, useMemo, useReducer, useRef, useState, type ComponentType, type CSSProperties, type FormEvent } from 'react'
 import {
-  answersFrom, checkAnswers, computedIn, createQuestionTypes, evaluateForm, fileEnding, FORM_POOL, formatMoney, getSteps, givenIn, missingTypes, paymentDue, placesFor, resolveText, withoutHidden,
-  type AnswerCheck, type AnswerError, type Answers, type Evaluation, type FormDefinition, type Given, type QuestionType,
+  answersFrom, checkAnswers, computedIn, createQuestionTypes, evaluateForm, fileEnding, FORM_POOL, formatMoney, followChoices, getSteps, givenIn, missingTypes, paymentDue, placesFor, resolveText, shownIn, withoutHidden,
+  type AnswerCheck, type AnswerError, type Answers, type Evaluation, type FormDefinition, type Given, type QuestionType, type Shown,
 } from '../core/index.js'
 import { SiteExtensions, SiteLanguages, withVisitorExtensions, type VisitorExtension } from './extensions.js'
 import type { FieldProps, FormContext } from './fields.js'
@@ -30,7 +30,7 @@ export interface FormToShow {
   /** The form tells the server how far visitors get, as plain numbers. */
   insights?: true
 }
-export interface SendBody { version: number; key: string; answers: Answers; locale?: string; token?: string; trap?: string; /** Where to come back to after paying. */ page?: string; /** This visit is in the form's insights. */ counted?: true }
+export interface SendBody { version: number; key: string; answers: Answers; /** The choices from a collection, as the visitor saw them. */ shown?: Shown; locale?: string; token?: string; trap?: string; /** Where to come back to after paying. */ page?: string; /** This visit is in the form's insights. */ counted?: true }
 export type SendResult = { ok: true; booking?: 'confirmed' | 'waiting'; payment?: PaymentToMake } | { ok: false; error: string; answers?: Record<string, AnswerError>; /** Shown to the visitor instead of the usual text. */ message?: string }
 
 export interface PayloadFormProps {
@@ -176,7 +176,10 @@ function LiveForm(props: Omit<PayloadFormProps, 'extensions' | 'languages'>) {
     }),
   }), [locale, fallbackLocale, messages, types, components, serverURL, path, live, upload])
   const { texts } = context
-  /** Loads the form as it is now. */
+  const read = (text: FormDefinition['submitLabel'], fallback: string) => resolveText(text, locale, fallbackLocale) || fallback
+  /** What they picked from a collection and has changed since, until they are told. */
+  const moved = useRef<Record<string, AnswerError>>({})
+  /** Loads the form as it is now. Undefined when they can't go on with it. */
   const load = useRef<() => Promise<FormToShow | undefined>>(async () => undefined)
   load.current = async () => {
     const response = await fetchLive(`${serverURL}${path}/${form.id}/live`)
@@ -184,9 +187,15 @@ function LiveForm(props: Omit<PayloadFormProps, 'extensions' | 'languages'>) {
     const next = (await response.json()) as FormToShow
     // Someone published a kind of question this page, loaded before, knows nothing about.
     if (missingTypes(next.definition, types).length) return
-    setUpdated(next)
     // The new form may listen to more of the link.
-    change({ ...answersFrom(next.definition, types, given.current(next.definition)), ...newest.current })
+    const { answers, moved: found } = followChoices(definition, next.definition, { ...answersFrom(next.definition, types, given.current(next.definition)), ...newest.current }, (label) => read(label, ''))
+    const { questions } = evaluateForm(next.definition, newest.current, types)
+    // Nobody could pick something else there, and without it they would sign up for nothing.
+    const hidden = new Set(next.definition.pages.flatMap((page) => page.questions.filter((question) => question.hidden).map(({ id }) => id)))
+    if (Object.keys(found).some((id) => found[id] === 'choiceGone' && hidden.has(id) && questions.has(id))) return
+    setUpdated(next)
+    for (const [id, code] of Object.entries(found)) if (!hidden.has(id)) moved.current[id] = { code }
+    change(answers)
     return next
   }
 
@@ -292,7 +301,10 @@ function LiveForm(props: Omit<PayloadFormProps, 'extensions' | 'languages'>) {
       key.current = saved.key ?? ''
       // Without the old key, answers changed since would look like the ones already sent.
       sentAs.current = saved.sent ?? ''
-      change(saved.said === said.current ? saved.values : { ...withoutHidden(definition, saved.values), ...answers })
+      // Something else can be on offer after a reload.
+      const kept = followChoices(definition, definition, saved.said === said.current ? saved.values : { ...withoutHidden(definition, saved.values), ...answers }, (label) => read(label, ''))
+      change(kept.answers)
+      setErrors(Object.fromEntries(Object.entries(kept.moved).map(([id, code]) => [id, { code }])))
     } else if (before !== said.current) change({ ...withoutHidden(definition, newest.current), ...answers })
   // Not for a form that was published meanwhile: that would take back what the visitor changed.
   }, [remember, storageKey, filled, link])
@@ -340,7 +352,10 @@ function LiveForm(props: Omit<PayloadFormProps, 'extensions' | 'languages'>) {
     // Not from this render: a file can arrive long after the error came up.
     setErrors((all) => { if (!all[id]) return all; const { [id]: _, ...rest } = all; return rest })
   }
-  const showErrors = (found: Record<string, AnswerError>, form = steps) => {
+  const showErrors = (wrong: Record<string, AnswerError>, form = steps) => {
+    // What happened says more than that an answer is missing now.
+    const found = { ...wrong, ...moved.current }
+    moved.current = {}
     setErrors(found)
     const at = form.findIndex(({ questions }) => questions.some(({ id }) => found[id]))
     if (at >= 0) setPlace(at)
@@ -353,16 +368,16 @@ function LiveForm(props: Omit<PayloadFormProps, 'extensions' | 'languages'>) {
     return (await response.json()) as SendResult
   }
   /** Takes over a change that was published in the meantime. Answers stay, by question id. */
-  const refresh = async (): Promise<boolean> => {
+  const refresh = async (): Promise<'gone' | 'told' | 'changed'> => {
     const next = await load.current()
-    if (!next) return false
+    if (!next) return 'gone'
+    const told = Object.keys(moved.current).length > 0
     const evaluation = evaluateForm(next.definition, newest.current, types, checkAnswers(next.checks, answerChecks))
-    showErrors(evaluation.errors, getSteps(next.definition, evaluation))
-    return true
+    return showErrors(evaluation.errors, getSteps(next.definition, evaluation)) && told ? 'told' : 'changed'
   }
 
   const submit = async (seen: Evaluation) => {
-    if (Object.keys(seen.errors).length && showErrors(seen.errors)) return
+    if ((Object.keys(seen.errors).length || Object.keys(moved.current).length) && showErrors(seen.errors)) return
     setSending(true)
     busy.current = true
     const focused = document.activeElement as HTMLElement | null
@@ -371,13 +386,14 @@ function LiveForm(props: Omit<PayloadFormProps, 'extensions' | 'languages'>) {
     const answers = Object.fromEntries(Object.keys(seen.answers).map((id) => [id, values[id]]))
     // A retry with the same answers keeps its key, so it is stored once. Corrected answers must never pass as already sent.
     const snapshot = JSON.stringify(answers)
+    const shown = shownIn(definition, answers, (label) => read(label, ''))
     if (!key.current || sentAs.current !== snapshot) key.current = newKey()
     sentAs.current = snapshot
     store(values)
     try {
       const token = await getToken?.('response')
       const result = await (send ?? post)({
-        version: live.version, key: key.current, answers, ...(locale && { locale }), ...(token && { token }),
+        version: live.version, key: key.current, answers, ...(shown && { shown }), ...(locale && { locale }), ...(token && { token }),
         ...(definition.payment && !isTest && { page: location.href }), ...(trapRef.current?.value && { trap: trapRef.current.value }), ...(!send && progress.isCounted() && { counted: true as const }),
       })
       const owed = result.ok ? result.payment : undefined
@@ -408,7 +424,10 @@ function LiveForm(props: Omit<PayloadFormProps, 'extensions' | 'languages'>) {
         if (!isTest && Object.values(result.answers).some(({ code }) => FULL.has(code))) await load.current().catch(() => undefined)
       }
       else {
-        if (result.error === 'formChanged' && !(await refresh())) return go('closed')
+        const now = result.error === 'formChanged' ? await refresh() : undefined
+        if (now === 'gone') return go('closed')
+        // It says so at the question.
+        if (now === 'told') return
         setNotice(result.message ?? texts(SEND_ERRORS[result.error] ?? 'sendFailed'))
       }
     } catch {
@@ -466,7 +485,6 @@ function LiveForm(props: Omit<PayloadFormProps, 'extensions' | 'languages'>) {
     store()
     change({})
   }
-  const read = (text: FormDefinition['submitLabel'], fallback: string) => resolveText(text, locale, fallbackLocale) || fallback
   const frame = { design: definition.design, context, fonts, fullPage, styles, className, style, motion: focusNext.current === 'step' || undefined }
   const { welcome, confirmation = {} } = definition
   const left = pools.map((pool) => live.places?.left?.[pool]).reduce((least, one) => (one === undefined || (least !== undefined && least < one) ? least : one), undefined)

@@ -61,6 +61,20 @@ describe('the inbox', () => {
     expect(screen.getByRole('link', { name: 'Download as CSV' }).getAttribute('href')).toBe('/api/forms/3/export')
   })
 
+  it('shows a choice from a collection as it was called when they picked it', async () => {
+    const before = [...versions]
+    const definition = { pages: [{ id: 'p', questions: [question('name', 'Name'), question('course', 'Course', 'radio', { choicesFrom: 'courses' })] }] }
+    versions.splice(0, 2, { id: 12, number: 2, definition } as never)
+    docs = [['Ada', 'Old name'], ['Grace', 'New name']].map(([name, label], index) => ({ id: index + 1, version: 12, status: 'new', createdAt: '2026-12-02T10:00:00Z', answers: { name, course: '7' }, chosen: { course: { 7: { label, document: { relationTo: 'courses', value: 7 } } } } }))
+    try {
+      await open()
+      expect(cells().map((row) => row.slice(0, 2))).toEqual([['Ada', 'Old name'], ['Grace', 'New name']])
+      await user.click(screen.getByText('Ada'))
+      const detail = within(await screen.findByRole('complementary', { name: 'Response' }))
+      expect(detail.getByText('Old name')).toBeTruthy()
+    } finally { versions.splice(0, versions.length, ...before) }
+  })
+
   it('filters and searches', async () => {
     await open()
     await user.click(screen.getByRole('button', { name: 'Done' }))
