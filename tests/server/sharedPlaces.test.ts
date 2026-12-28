@@ -819,6 +819,9 @@ describe('the builder', () => {
     const whole = await course({ title: 'Whole' })
     const offers = await ids(await form())
     expect(offers).toEqual(expect.arrayContaining([choiceId(made, made.evenings[0].id), choiceId(whole)]))
+    // Read with a `select` that leaves it out, every link would say that the course is gone.
+    expect(() => choiceId({ id: 1 })).toThrow('`createdAt`')
+    expect(choiceId({ id: 'a1b2' })).toBe('a1b2')
   })
 })
 

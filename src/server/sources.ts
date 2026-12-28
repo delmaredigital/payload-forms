@@ -61,7 +61,12 @@ export const isPicked = (doc: { id: Id; createdAt?: string }, pick: string): boo
  * What a link to a form says for this document, such as `/register?course=…`. For one of several choices, add the id
  * that the source gives it.
  */
-export const choiceId = (doc: { id: Id; createdAt?: string }, choice?: Id): string => (choice === undefined ? keyOf(doc) : `${keyOf(doc)}_${choice}`)
+export function choiceId(doc: { id: Id; createdAt?: string }, choice?: Id): string {
+  // Such a link would only ever say that this is no longer available.
+  if (typeof doc.id === 'number' && !doc.createdAt) throw new Error('[payload-forms] `choiceId` needs the document’s `createdAt` too. If you read it with `select`, add `createdAt: true`.')
+  return idOf(keyOf(doc), choice)
+}
+const idOf = (key: string, choice?: Id): string => (choice === undefined ? key : `${key}_${choice}`)
 function idIn(payload: Payload, collection: string, key: string): Id {
   const type = payload.collections[collection as CollectionSlug]?.customIDType ?? payload.db.defaultIDType
   return type === 'number' ? Number.parseInt(key, 10) : key
@@ -81,7 +86,7 @@ function describe(source: ChoiceSource, payload: Payload, doc: SourceDoc): Descr
   const found = source.choices ? source.choices(doc) : { label: isRecord(doc[title]) ? doc[title] as LocalizedText : String(doc[title] ?? '') }
   const seen = new Set<string>()
   const choices = (Array.isArray(found) ? found as readonly SourceChoice[] : [found as SourceChoice]).map((choice) => {
-    const id = choiceId(doc, choice.id)
+    const id = idOf(key, choice.id)
     if (!isId(id)) throw new Error(`The source “${source.name}” has a choice whose id has other characters than letters, numbers, - and _, or too many.`)
     // Rules ignore upper and lower case, so ids can't differ only by that.
     if (seen.has(id.toLowerCase())) throw new Error(`The source “${source.name}” gives the choice “${id}” twice. With several choices, each needs an id of its own.`)
