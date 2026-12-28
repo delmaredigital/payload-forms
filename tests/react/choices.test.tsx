@@ -26,7 +26,7 @@ describe('a visitor', () => {
     render(<PayloadForm form={form([pottery, cooking])} locale="de" send={send} />)
     await user.click(box('Töpfern'))
     await user.click(button('Continue')); await user.click(button('Send'))
-    expect(send.mock.lastCall![0]).toMatchObject({ answers: { course: ['1'] }, shown: { course: { 1: { label: 'Töpfern' } } } })
+    expect(send.mock.lastCall![0]).toMatchObject({ answers: { course: ['1'] }, shown: { course: { 1: { label: 'Töpfern', language: 'de' } } } })
     cleanup()
     render(<PayloadForm form={form([pottery])} send={send} />)
     await user.click(button('Continue')); await user.click(button('Send'))
@@ -76,9 +76,8 @@ describe('a visitor', () => {
     // Also said of choices that have no number of their own in the form.
     await user.click(await screen.findByRole('checkbox', { name: 'Cooking (full)' }))
     await waitFor(() => expect(screen.getByRole<HTMLInputElement>('checkbox', { name: 'Cooking (full)' }).disabled).toBe(true))
-    await user.click(button('Continue')); await user.click(button('Send'))
+    // One thing at a time: this comes once they have dealt with the other.
     expect(await screen.findByText(/^This has changed since you opened the form/)).toBeTruthy()
-    expect(send).toHaveBeenCalledTimes(1)
     await user.click(button('Continue')); await user.click(button('Send'))
     expect(send.mock.lastCall![0]).toMatchObject({ shown: { course: { 1: { label: 'Pottery, on Friday' } } } })
   })
@@ -90,6 +89,58 @@ describe('a visitor', () => {
     live(form([cooking], { type: 'radio', hidden: true, link: 'course' }))
     await user.click(button('Send'))
     expect(await screen.findByRole('heading', { name: 'This form is closed' })).toBeTruthy()
+  })
+
+  it('hears after a reload that something they picked is called something else', async () => {
+    const user = userEvent.setup()
+    const send = vi.fn(async (_: SendBody): Promise<SendResult> => ({ ok: true }))
+    render(<PayloadForm form={form([pottery, cooking])} send={send} />)
+    await user.click(box('Pottery'))
+    cleanup()
+    render(<PayloadForm form={form([{ id: '1', label: 'Advanced Pottery' }, cooking])} send={send} />)
+    expect(await screen.findByText(/^This has changed since you opened the form/)).toBeTruthy()
+    expect(box('Advanced Pottery').checked).toBe(true)
+    await user.click(button('Continue')); await user.click(button('Send'))
+    expect(send.mock.lastCall![0]).toMatchObject({ shown: { course: { 1: { label: 'Advanced Pottery' } } } })
+    // Nothing changed, so nothing is said.
+    cleanup()
+    render(<PayloadForm form={form([pottery])} send={send} />)
+    await user.click(box('Pottery'))
+    cleanup()
+    render(<PayloadForm form={form([pottery])} send={send} />)
+    expect(box('Pottery').checked).toBe(true)
+    expect(screen.queryByText(/^This has changed/)).toBeNull()
+  })
+
+  it('hears about it on the page where they picked it, also when that comes later', async () => {
+    const user = userEvent.setup()
+    const send = vi.fn(async (_: SendBody): Promise<SendResult> => ({ ok: true }))
+    const turned = (choices: Choice[]) => { const one = form(choices); one.definition.pages.reverse(); return one }
+    render(<PayloadForm form={turned([pottery, cooking])} send={send} />)
+    await user.click(button('Continue')); await user.click(box('Pottery'))
+    cleanup()
+    render(<PayloadForm form={turned([cooking])} send={send} />)
+    expect(screen.queryByText(/^This is no longer available/)).toBeNull()
+    await user.click(button('Continue'))
+    expect(await screen.findByText(/^This is no longer available/)).toBeTruthy()
+    expect(send).not.toHaveBeenCalled()
+  })
+
+  it('hears about each of several, wherever they are', async () => {
+    const user = userEvent.setup()
+    const send = vi.fn(async (_: SendBody): Promise<SendResult> => ({ ok: true })).mockResolvedValueOnce(changed)
+    const pair = (first: Choice[], second: Choice[]) => { const one = form(first); one.definition.pages[1]!.questions = [{ id: 'second', type: 'checkboxes', label: 'Second', settings: { choicesFrom: 'courses', choices: second } }]; return one }
+    render(<PayloadForm form={pair([pottery], [cooking])} send={send} />)
+    await user.click(box('Pottery')); await user.click(button('Continue')); await user.click(box('Cooking'))
+    live(pair([], [{ id: '2', label: 'Cooking on Friday' }]))
+    await user.click(button('Send'))
+    expect(await screen.findByText(/^This is no longer available/)).toBeTruthy()
+    await user.click(button('Continue'))
+    expect(await screen.findByText(/^This has changed since you opened the form/)).toBeTruthy()
+    expect(box('Cooking on Friday').checked).toBe(true)
+    expect(send).toHaveBeenCalledTimes(1)
+    await user.click(button('Send'))
+    expect(send.mock.lastCall![0]).toMatchObject({ answers: {}, shown: { second: { 2: { label: 'Cooking on Friday' } } } })
   })
 
   it('finds out after a reload, and isn’t stuck with a box that isn’t there', async () => {

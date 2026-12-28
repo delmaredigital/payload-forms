@@ -33,7 +33,7 @@ export function resolveText(text: LocalizedText | undefined, locale?: string, fa
   const found = languageIn(text, locale, fallback)
   return found === undefined ? '' : text[found]!
 }
-const languageIn = (text: Record<string, string>, locale?: string, fallback?: string): string | undefined =>
+export const languageIn = (text: Record<string, string>, locale?: string, fallback?: string): string | undefined =>
   [locale, ...localesFor(locale), fallback].find((code) => code && own(text, code)) ?? Object.keys(text).find((code) => text[code])
 /** The language `resolveText` really gives, for words that go with the text. A text without languages is taken to be in the one asked for. */
 export const languageOf = (text: LocalizedText | undefined, locale?: string): string | undefined =>

@@ -967,6 +967,7 @@ export const de: Dictionary = {
     'What these extensions keep in this form is from another version: {names}.': 'Die Daten dieser Erweiterungen in diesem Formular stammen aus einer anderen Version: {names}.',
     'This site no longer has these question types: {names}.': 'Diese Website hat diese Fragearten nicht mehr: {names}.',
     'The settings of these questions are no longer valid: {names}.': 'Die Einstellungen dieser Fragen sind nicht mehr gültig: {names}.',
+    'What this person picked has been deleted, so the record can’t link to it.': 'Was diese Person ausgewählt hat, wurde gelöscht. Deshalb kann der Datensatz nicht darauf verweisen.',
     'This person picked several, and the record has room for one.': 'Diese Person hat mehrere ausgewählt, und der Datensatz hat nur Platz für einen Eintrag.',
     'There is no address to send this to.': 'Es gibt keine Adresse, an die dies gesendet werden kann.',
     'This site can’t send emails yet. Add an email adapter to the Payload config.': 'Diese Website kann noch keine E-Mails senden. Fügen Sie der Payload-Konfiguration einen E-Mail-Adapter hinzu.',

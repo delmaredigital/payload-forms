@@ -1,6 +1,6 @@
 import { sourcedQuestions } from './places.js'
 import type { Answers, Choice, FormDefinition, LocalizedText } from './types.js'
-import { isRecord, own } from './util.js'
+import { isRecord, languageIn, own, resolveText } from './util.js'
 
 /*
  * What people picked from a collection of the site. The form doesn't keep these
@@ -20,14 +20,22 @@ export interface ChosenChoice {
 /** By question id, then by the id of the choice. */
 export type Chosen = Record<string, Record<string, ChosenChoice>>
 
+/** The text of a choice as the visitor saw it. */
+export interface ShownChoice { label: string; /** The language of that text, when the choice has several. Without it, any of them counts. */ language?: string }
 /** The choices as the visitor saw them, by question id and the id of the choice. */
-export type Shown = Record<string, Record<string, { label: string }>>
+export type Shown = Record<string, Record<string, ShownChoice>>
 
 /** What this answer picked, by id. */
 export const picksIn = (answer: unknown): string[] => [answer].flat().filter((pick) => typeof pick === 'string')
 
-/** Whether a text is this label, in any of its languages. */
-export const isLabel = (label: LocalizedText, text: string): boolean => (typeof label === 'string' ? [label] : Object.values(label)).includes(text)
+/** Whether a choice is still called what the visitor saw, in the language they saw it in. */
+export const isLabel = (now: LocalizedText, { label, language }: ShownChoice): boolean =>
+  (typeof now === 'string' ? now === label : language === undefined ? Object.values(now).includes(label) : own(now, language) === label)
+/** What a visitor with these languages sees. */
+export function seeLabel(label: LocalizedText, locale?: string, fallback?: string): ShownChoice {
+  const language = typeof label === 'string' ? undefined : languageIn(label, locale, fallback)
+  return { label: resolveText(label, locale, fallback), ...(language !== undefined && { language }) }
+}
 
 const choicesOf = ({ settings }: { settings?: Record<string, unknown> }) => (Array.isArray(settings?.choices) ? settings.choices as Choice[] : [])
 
@@ -42,34 +50,39 @@ export function withChosen(definition: FormDefinition, chosen: unknown): FormDef
   }) })) }
 }
 
-/** What to send as `shown`: the text of each choice that was picked from a collection. */
-export function shownIn(definition: FormDefinition, answers: Answers, read: (label: LocalizedText) => string): Shown | undefined {
+/**
+ * What the visitor saw of the choices they picked from a collection. What is in `before` stays, because they have seen
+ * nothing else yet. Everything else is what `see` says now.
+ */
+export function shownIn(definition: FormDefinition, answers: Answers, before: unknown, see: (label: LocalizedText) => ShownChoice): Shown | undefined {
   const shown = sourcedQuestions(definition).flatMap((question) => {
-    const picks = picksIn(own(answers, question.id))
-    const seen = choicesOf(question).filter(({ id }) => picks.includes(id)).map(({ id, label }) => [id, { label: read(label) }] as const)
+    const offered = new Map(choicesOf(question).map(({ id, label }) => [id, label]))
+    const known = isRecord(before) ? own(before, question.id) : undefined
+    const seen = picksIn(own(answers, question.id)).flatMap((pick) => {
+      const kept = isRecord(known) ? own(known, pick) : undefined
+      const now = offered.get(pick)
+      return isShown(kept) ? [[pick, kept] as const] : now === undefined ? [] : [[pick, see(now)] as const]
+    })
     return seen.length ? [[question.id, Object.fromEntries(seen)] as const] : []
   })
   return shown.length ? Object.fromEntries(shown) : undefined
 }
+export const isShown = (value: unknown): value is ShownChoice => isRecord(value) && typeof value.label === 'string' && ['string', 'undefined'].includes(typeof value.language)
 
 /**
- * For someone who has the form open while its choices change. What they picked and can't have anymore is taken out of
- * their answers, and nothing else. `moved` says what happened, by question id.
+ * What changed about their picks since they saw them, by question id. `left` is what they still can have of an answer
+ * with a choice that is gone, if anything.
  */
-export function followChoices(before: FormDefinition, now: FormDefinition, answers: Answers, read: (label: LocalizedText) => string): { answers: Answers; moved: Record<string, 'choiceGone' | 'choiceChanged'> } {
-  const old = new Map(sourcedQuestions(before).map((question) => [question.id, choicesOf(question)]))
-  const next = { ...answers }
-  const moved: Record<string, 'choiceGone' | 'choiceChanged'> = {}
-  for (const question of sourcedQuestions(now)) {
+export function movedIn(definition: FormDefinition, answers: Answers, shown: Shown = {}): Map<string, { code: 'choiceGone'; left?: unknown } | { code: 'choiceChanged' }> {
+  const moved: ReturnType<typeof movedIn> = new Map()
+  for (const question of sourcedQuestions(definition)) {
     const answer = own(answers, question.id)
     const offered = new Map(choicesOf(question).map(({ id, label }) => [id, label]))
     const picks = picksIn(answer)
     const left = picks.filter((id) => offered.has(id))
-    if (left.length < picks.length) {
-      moved[question.id] = 'choiceGone'
-      if (Array.isArray(answer) && left.length) next[question.id] = left
-      else delete next[question.id]
-    } else if (left.some((id) => { const was = old.get(question.id)?.find((choice) => choice.id === id); return was && !isLabel(offered.get(id)!, read(was.label)) })) moved[question.id] = 'choiceChanged'
+    const seen = own(shown, question.id) ?? {}
+    if (left.length < picks.length) moved.set(question.id, { code: 'choiceGone', ...(Array.isArray(answer) && left.length && { left }) })
+    else if (left.some((id) => { const saw = own(seen, id); return saw && !isLabel(offered.get(id)!, saw) })) moved.set(question.id, { code: 'choiceChanged' })
   }
-  return { answers: next, moved }
+  return moved
 }

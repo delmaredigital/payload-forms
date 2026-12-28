@@ -110,186 +110,193 @@ export function createEndpoints(context: FormsContext): Endpoint[] {
   const submit: Endpoint = {
     path: '/:id/submit', method: 'post',
     handler: async (req) => {
-      const { payload } = req
-      // Payload reads options from here, such as edits to pictures. Those are not for visitors.
-      req.query = {}
-      // Browsers ask permission before another site may send JSON, so this also stops plain cross-site form posts.
-      if (!/^application\/json\b/i.test(req.headers.get('content-type') ?? '')) return refuse(req, 'badRequest')
+      const attempt: { repeated?: () => Promise<Response | undefined> } = {}
+      const response = await send(req, attempt)
+      // Another copy of this request can have been stored while this one was checked, with the spam check's token used up. Then it worked.
+      return response.ok ? response : await attempt.repeated?.() ?? response
+    },
+  }
+  /** Sets `repeated` once a copy of this request can be told from another one. */
+  async function send(req: PayloadRequest, attempt: { repeated?: () => Promise<Response | undefined> }): Promise<Response> {
+    const { payload } = req
+    // Payload reads options from here, such as edits to pictures. Those are not for visitors.
+    req.query = {}
+    // Browsers ask permission before another site may send JSON, so this also stops plain cross-site form posts.
+    if (!/^application\/json\b/i.test(req.headers.get('content-type') ?? '')) return refuse(req, 'badRequest')
 
-      // One spelling per form, so "1" and "01" can't be counted separately.
-      const id = toId(context, payload, req.routeParams?.id)
-      if (id === undefined) return refuse(req, 'notFound')
-      const visitor = limit?.visitor(req)
-      if (limit && visitor && (await limit.store.hit(`${id}:${visitor}`, limit.windowSeconds * 1000)) > limit.max) {
-        return refuse(req, 'tooManyRequests')
+    // One spelling per form, so "1" and "01" can't be counted separately.
+    const id = toId(context, payload, req.routeParams?.id)
+    if (id === undefined) return refuse(req, 'notFound')
+    const visitor = limit?.visitor(req)
+    if (limit && visitor && (await limit.store.hit(`${id}:${visitor}`, limit.windowSeconds * 1000)) > limit.max) {
+      return refuse(req, 'tooManyRequests')
+    }
+
+    const body = await readJson(req, maxBodyBytes)
+    if (body === 'tooLarge') return refuse(req, 'tooLarge')
+    if (!isRecord(body) || !Number.isSafeInteger(body.version) || typeof body.key !== 'string' || !/^[\w-]{16,64}$/.test(body.key)) {
+      return refuse(req, 'badRequest')
+    }
+    const { key } = body
+
+    const live = await findLive(context, payload, id, req)
+    if (!live) return refuse(req, 'notFound')
+    const { form, latest } = live
+    if (!(await mayRespond({ req, form }))) return refuse(req, 'notAllowed')
+
+    // A field people never see. Say it worked, so a bot learns nothing.
+    if (body.trap) return accept(req)
+
+    const digest = digestOf(context, payload, form.id, key, body.answers)
+    /** The reply when this was sent before, for example when the connection dropped during the first reply. */
+    const repeated = async (again = false): Promise<Response | undefined> => {
+      const started = await findStarted(context, payload, form.id, key)
+      if (!started) return
+      if (started.digest && started.digest !== digest) return refuse(req, 'keyUsed')
+      try {
+        // The first request may have stopped halfway, or still be at it.
+        const done = await complete(context, payload, started)
+        if ('refused' in done) {
+          // It can't be accepted anymore. Make room, so the next try can say what is missing.
+          // Unless the first request was luckier a moment ago: then it's stored, and that counts.
+          if (!(await cancel(context, payload, started.id))) return again ? refuse(req, 'unavailable') : await repeated(true)
+          return done.refused === 'full' ? refuseFull(req, latest.definition, done) : refuse(req, 'unavailable')
+        }
+        if (done.ready.length) await followUp(payload, live, done.ready)
+        return accept(req, done.booking, started.payment ? await toPay(payload, started, { mayStart: !live.closed, paused: live.paused }) : undefined)
+      } catch (error) {
+        payload.logger.error({ msg: `[payload-forms] could not complete response ${started.id}: ${safeMessage(error)}` })
+        return refuse(req, 'unavailable')
       }
+    }
+    const before = await repeated()
+    if (before) return before
+    attempt.repeated = repeated
+    if (live.closed) return refuse(req, 'closed')
 
-      const body = await readJson(req, maxBodyBytes)
-      if (body === 'tooLarge') return refuse(req, 'tooLarge')
-      if (!isRecord(body) || !Number.isSafeInteger(body.version) || typeof body.key !== 'string' || !/^[\w-]{16,64}$/.test(body.key)) {
-        return refuse(req, 'badRequest')
-      }
-      const { key } = body
+    const usable = await usableVersion(req, form.id, latest, body.version as number)
+    const version = usable && usable !== latest ? await withChoices(context, payload, form, usable).catch(() => undefined) : usable
+    if (!version) return refuse(req, 'formChanged')
+    // The browser says which version it shows. Nobody may pay an older price that way, or none.
+    if (version !== latest && priceBasis(version.definition, types) !== priceBasis(latest.definition, types)) return refuse(req, 'formChanged')
 
-      const live = await findLive(context, payload, id, req)
-      if (!live) return refuse(req, 'notFound')
-      const { form, latest } = live
-      if (!(await mayRespond({ req, form }))) return refuse(req, 'notAllowed')
+    const { seen, errors: wrong } = evaluate(version, body.answers)
+    const gone = goneIn(version.definition, seen, body.answers, types)
+    if (gone) return refuse(req, 'formChanged', gone)
+    if (Object.keys(wrong).length) return refuse(req, 'invalidAnswers', wrong)
+    const saw = pickedIn(version.definition, seen.answers, body.shown)
+    if (saw === 'badRequest') return refuse(req, 'badRequest')
+    if ('changed' in saw) return refuse(req, 'formChanged', saw.changed)
+    // Whoever restricts a question expects that from then on, also from those who still have the form of before.
+    const restricted = withResults(version.definition, [...restrictedIn(version.definition), ...restrictedIn(latest.definition)])
+    const { answers, files, restricted: hidden, errors } = options.uploads ? await findFiles(context, req, form.id, version.definition, seen.answers, restricted) : { answers: seen.answers, files: [], restricted: undefined, errors: undefined }
+    if (errors) return refuse(req, 'invalidAnswers', errors)
 
-      // A field people never see. Say it worked, so a bot learns nothing.
-      if (body.trap) return accept(req)
+    const open = openBehindPrice(version.definition, types)
+    if (open.length) {
+      payload.logger.error({ msg: `[payload-forms] visitors could choose their own price in form ${form.id} with these questions: ${open.map(({ id }) => id).join(', ')}. It takes no responses until someone publishes it again. Then the builder says what is wrong.` })
+      return refuse(req, 'unavailable')
+    }
+    const due = paymentDue(version.definition, answers)
+    const account = due && await readyFor(context, payload, form)
+    const page = due && await returnPage(context, req, body.page, form, version.definition)
+    // The log says why.
+    if (due && ('error' in due || !page || typeof account !== 'object')) return refuse(req, 'unavailable')
+    const payment = due && 'amount' in due ? startPayment(due, account as Exclude<typeof account, string | undefined>, page!, latest.definition) : undefined
 
-      const digest = digestOf(context, payload, form.id, key, body.answers)
-      /** The reply when this was sent before, for example when the connection dropped during the first reply. */
-      const repeated = async (again = false): Promise<Response | undefined> => {
-        const started = await findStarted(context, payload, form.id, key)
-        if (!started) return
-        if (started.digest && started.digest !== digest) return refuse(req, 'keyUsed')
+    // Last, because most services accept a token only once.
+    const refused = await check({ req, form, answers, token: typeof body.token === 'string' ? body.token : undefined, sending: 'response' }, latest.extensions)
+    if (refused) return refuse(req, refused)
+
+    const locale = toLocale(body.locale)
+    const fileQuestions = new Set(version.definition.pages.flatMap(({ questions }) => questions).filter(({ type }) => type === 'file').map(({ id }) => id))
+    // The spam check can take a while. Someone may have limited the places since.
+    const newest = (await latestVersion(context, payload, form.id) ?? latest).definition
+    // Someone restricted it since this form was opened. How full the choice is would tell everyone about the answer, and not counting it would give out more places than there are.
+    if (sourcedQuestions(version.definition).some(({ id }) => restricted.includes(id) && own(answers, id) !== undefined)) return refuse(req, 'formChanged')
+    const countBy = version.definition.places?.countBy
+    if (countBy !== undefined && restricted.includes(countBy) && own(answers, countBy) !== undefined) return refuse(req, 'formChanged')
+    // Or restricted something. The answers and files were taken for open ones.
+    if (restrictedIn(newest).some((id) => !restricted.includes(id) && own(answers, id) !== undefined)) return refuse(req, 'formChanged')
+    // What is on offer now decides.
+    const offered = Object.keys(saw.picks).length ? await withChoices(context, payload, form, usable!).catch((error: unknown) => { payload.logger.error({ msg: `[payload-forms] could not look up the choices of form ${form.id}: ${safeMessage(error)}` }) }) : version
+    if (!offered) return refuse(req, 'unavailable')
+    const picked = pickedIn(offered.definition, answers, body.shown)
+    if (picked === 'badRequest') return refuse(req, 'badRequest')
+    if ('changed' in picked) return refuse(req, 'formChanged', picked.changed)
+    // What was picked from a collection counts from the start: it may get a limit later.
+    const { picks: taken, chosen } = picked
+    const limited = placeLimits(newest).size > 0 || sourcedQuestions(newest).length > 0 || Object.keys(taken).length > 0
+    // By the form they had open. The register looks at the one there is by then. Also without limits, because the form can get some.
+    const { amount } = placesFor(version.definition, Object.fromEntries(Object.entries(answers).filter(([id]) => !restricted.includes(id))), types)
+    const takes: Takes | undefined = limited || amount > 1 ? { amount, picks: taken } : undefined
+    const todo: Todo = { files, ...(hidden && { restricted: hidden }), followUps: planFollowUps(version, seen) }
+    const created: StartedResponse = { id: newId(), form: form.id, todo, state: files.length || todo.followUps.length || limited || payment ? 'open' : savesTogether(options) ? null : 'free', ...(payment && { payment: payment.payment, paymentRevision: payment.paymentRevision }) }
+    // The response and what has to happen next are stored together, where the database has transactions.
+    const starts = new Starts(payload)
+    const store = async (): Promise<Response | { done: Exclude<Completed, { refused: unknown }>; day: string }> => {
+      // One of them moved to another tenant since. Its places are still counted for the one before.
+      if (limited && !(await openRegister(context, payload, form.id, takes))) return refuse(req, 'formChanged')
+      let own = false
+      try {
+        own = savesTogether(options) ? await initTransaction(req) : await startSteps(req)
+        if (!own && savesTogether(options)) throw new Error('`save` needs a transaction, and the database started none.')
+        const texts = options.responses?.encrypt ? [] : readAnswers(offered.definition, answers, types, locale).filter(({ id, answer }) => !restricted.includes(id) && typeof answer !== 'boolean').map(({ text }) => text)
+        const stored = await payload.create({
+          collection: slugs.responses, depth: 0,
+          data: {
+            id: created.id, form: form.id, version: version.id, answers, key, digest, locale, status: 'new', restricted, ...(Object.keys(chosen).length > 0 && { chosen }), ...(takes && { takes }), ...(created.state && { state: created.state, todo }), ...payment,
+            ...(texts.length > 0 && { summary: texts.slice(0, 2).join(', ').replace(/\s+/g, ' ').slice(0, 120), search: texts.join('\n').slice(0, 20_000) }),
+          } as never,
+          // Nobody may create responses directly. This is the checked way in.
+          overrideAccess: true, req, ...alone(payload),
+        })
+        const done = await complete(context, payload, created, own ? { req, final: savesTogether(options) } : {})
+        if ('refused' in done) {
+          // Full, or someone sent the same file with other answers a moment ago.
+          if (own) await killTransaction(req)
+          // Another copy of this request may have been luckier.
+          else if (!(await cancel(context, payload, created.id))) return await repeated() ?? refuse(req, 'unavailable')
+          // The limit can be newer than what this request began with.
+          if (done.refused === 'full') return refuseFull(req, ((await latestVersion(context, payload, form.id)) ?? latest).definition, done)
+          return refuse(req, 'invalidAnswers', Object.fromEntries(Object.keys(answers).filter((id) => fileQuestions.has(id)).map((id) => [id, { code: 'fileMissing' }])))
+        }
+        const wrong = await save({ req, form, response: { id: created.id, answers: structuredClone(answers), ...(Object.keys(chosen).length > 0 && { chosen: structuredClone(chosen) }), ...(locale && { locale }), ...((done.booking === 'confirmed' || done.booking === 'waiting') && { booking: done.booking }), ...(payment && { payment: { amount: payment.paymentAmount, currency: payment.paymentCurrency } }) } }, latest.extensions, own, starts)
+        if (wrong) {
+          // Only with a transaction, so nothing of it stays.
+          await killTransaction(req)
+          return refuse(req, 'invalidAnswers', wrong)
+        }
+        if (own) await commitTransaction(req)
+        const day = String(stored.createdAt).slice(0, 10)
+        if (!done.unfinished) return { done, day }
+        const finished = await complete(context, payload, { ...created, state: 'free' })
+        if (!('refused' in finished)) return { done: finished, day }
+        if (!(await cancel(context, payload, created.id))) return await repeated() ?? refuse(req, 'unavailable')
+        return finished.refused === 'full' ? refuseFull(req, ((await latestVersion(context, payload, form.id)) ?? latest).definition, finished) : refuse(req, 'unavailable')
+      } catch (error) {
+        if (own) await killTransaction(req)
+        if (own && await starts.again(error)) {
+          // It may have been another copy of this request that was faster.
+          return await repeated().catch(() => undefined) ?? store()
+        }
+        payload.logger.error({ msg: `[payload-forms] could not save a response to form ${form.id}: ${safeMessage(error)}` })
         try {
-          // The first request may have stopped halfway, or still be at it.
-          const done = await complete(context, payload, started)
-          if ('refused' in done) {
-            // It can't be accepted anymore. Make room, so the next try can say what is missing.
-            // Unless the first request was luckier a moment ago: then it's stored, and that counts.
-            if (!(await cancel(context, payload, started.id))) return again ? refuse(req, 'unavailable') : await repeated(true)
-            return done.refused === 'full' ? refuseFull(req, latest.definition, done) : refuse(req, 'unavailable')
-          }
-          if (done.ready.length) await followUp(payload, live, done.ready)
-          return accept(req, done.booking, started.payment ? await toPay(payload, started, { mayStart: !live.closed, paused: live.paused }) : undefined)
-        } catch (error) {
-          payload.logger.error({ msg: `[payload-forms] could not complete response ${started.id}: ${safeMessage(error)}` })
+          if (!own) await cancel(context, payload, created.id)
+          // Two copies may have arrived together, and the unique index let one through. Or it was stored after all, and only the answer got lost.
+          return await repeated() ?? refuse(req, 'unavailable')
+        } catch {
           return refuse(req, 'unavailable')
         }
       }
-      const before = await repeated()
-      if (before) return before
-      if (live.closed) return refuse(req, 'closed')
-
-      const usable = await usableVersion(req, form.id, latest, body.version as number)
-      const version = usable && usable !== latest ? await withChoices(context, payload, form, usable).catch(() => undefined) : usable
-      if (!version) return refuse(req, 'formChanged')
-      // The browser says which version it shows. Nobody may pay an older price that way, or none.
-      if (version !== latest && priceBasis(version.definition, types) !== priceBasis(latest.definition, types)) return refuse(req, 'formChanged')
-
-      const { seen, errors: wrong } = evaluate(version, body.answers)
-      /** They have to look at the form again. Unless another copy of this request was in time: then it's stored. */
-      const lookAtIt = async (changed: Record<string, AnswerError>) => await repeated() ?? refuse(req, 'formChanged', changed)
-      const gone = goneIn(version.definition, seen, body.answers, types)
-      if (gone) return lookAtIt(gone)
-      if (Object.keys(wrong).length) return refuse(req, 'invalidAnswers', wrong)
-      const saw = pickedIn(version.definition, seen.answers, body.shown)
-      if (saw === 'badRequest') return refuse(req, 'badRequest')
-      if ('changed' in saw) return lookAtIt(saw.changed)
-      // Whoever restricts a question expects that from then on, also from those who still have the form of before.
-      const restricted = withResults(version.definition, [...restrictedIn(version.definition), ...restrictedIn(latest.definition)])
-      const { answers, files, restricted: hidden, errors } = options.uploads ? await findFiles(context, req, form.id, version.definition, seen.answers, restricted) : { answers: seen.answers, files: [], restricted: undefined, errors: undefined }
-      // The other copy of the same request may have used the files a moment ago.
-      if (errors) return await repeated() ?? refuse(req, 'invalidAnswers', errors)
-
-      const open = openBehindPrice(version.definition, types)
-      if (open.length) {
-        payload.logger.error({ msg: `[payload-forms] visitors could choose their own price in form ${form.id} with these questions: ${open.map(({ id }) => id).join(', ')}. It takes no responses until someone publishes it again. Then the builder says what is wrong.` })
-        return refuse(req, 'unavailable')
-      }
-      const due = paymentDue(version.definition, answers)
-      const account = due && await readyFor(context, payload, form)
-      const page = due && await returnPage(context, req, body.page, form, version.definition)
-      // The log says why.
-      if (due && ('error' in due || !page || typeof account !== 'object')) return refuse(req, 'unavailable')
-      const payment = due && 'amount' in due ? startPayment(due, account as Exclude<typeof account, string | undefined>, page!, latest.definition) : undefined
-
-      // Last, because most services accept a token only once.
-      const refused = await check({ req, form, answers, token: typeof body.token === 'string' ? body.token : undefined, sending: 'response' }, latest.extensions)
-      if (refused) return refuse(req, refused)
-
-      const locale = toLocale(body.locale)
-      const fileQuestions = new Set(version.definition.pages.flatMap(({ questions }) => questions).filter(({ type }) => type === 'file').map(({ id }) => id))
-      // The spam check can take a while. Someone may have limited the places since.
-      const newest = (await latestVersion(context, payload, form.id) ?? latest).definition
-      // Someone restricted it since this form was opened. How full the choice is would tell everyone about the answer, and not counting it would give out more places than there are.
-      if (sourcedQuestions(version.definition).some(({ id }) => restricted.includes(id) && own(answers, id) !== undefined)) return refuse(req, 'formChanged')
-      const countBy = version.definition.places?.countBy
-      if (countBy !== undefined && restricted.includes(countBy) && own(answers, countBy) !== undefined) return refuse(req, 'formChanged')
-      // The spam check can take a while. What is on offer now decides.
-      const offered = Object.keys(saw.picks).length ? await withChoices(context, payload, form, usable!).catch((error: unknown) => { payload.logger.error({ msg: `[payload-forms] could not look up the choices of form ${form.id}: ${safeMessage(error)}` }) }) : version
-      if (!offered) return refuse(req, 'unavailable')
-      const picked = pickedIn(offered.definition, answers, body.shown)
-      if (picked === 'badRequest') return refuse(req, 'badRequest')
-      if ('changed' in picked) return lookAtIt(picked.changed)
-      // What was picked from a collection counts from the start: it may get a limit later.
-      const { picks: taken, chosen } = picked
-      const limited = placeLimits(newest).size > 0 || sourcedQuestions(newest).length > 0 || Object.keys(taken).length > 0
-      // By the form they had open. The register looks at the one there is by then. Also without limits, because the form can get some.
-      const { amount } = placesFor(version.definition, Object.fromEntries(Object.entries(answers).filter(([id]) => !restricted.includes(id))), types)
-      const takes: Takes | undefined = limited || amount > 1 ? { amount, picks: taken } : undefined
-      const todo: Todo = { files, ...(hidden && { restricted: hidden }), followUps: planFollowUps(version, seen) }
-      const created: StartedResponse = { id: newId(), form: form.id, todo, state: files.length || todo.followUps.length || limited || payment ? 'open' : savesTogether(options) ? null : 'free', ...(payment && { payment: payment.payment, paymentRevision: payment.paymentRevision }) }
-      // The response and what has to happen next are stored together, where the database has transactions.
-      const starts = new Starts(payload)
-      const store = async (): Promise<Response | { done: Exclude<Completed, { refused: unknown }>; day: string }> => {
-        // One of them moved to another tenant since. Its places are still counted for the one before.
-        if (limited && !(await openRegister(context, payload, form.id, takes))) return refuse(req, 'formChanged')
-        let own = false
-        try {
-          own = savesTogether(options) ? await initTransaction(req) : await startSteps(req)
-          if (!own && savesTogether(options)) throw new Error('`save` needs a transaction, and the database started none.')
-          const texts = options.responses?.encrypt ? [] : readAnswers(offered.definition, answers, types, locale).filter(({ id, answer }) => !restricted.includes(id) && typeof answer !== 'boolean').map(({ text }) => text)
-          const stored = await payload.create({
-            collection: slugs.responses, depth: 0,
-            data: {
-              id: created.id, form: form.id, version: version.id, answers, key, digest, locale, status: 'new', restricted, ...(Object.keys(chosen).length > 0 && { chosen }), ...(takes && { takes }), ...(created.state && { state: created.state, todo }), ...payment,
-              ...(texts.length > 0 && { summary: texts.slice(0, 2).join(', ').replace(/\s+/g, ' ').slice(0, 120), search: texts.join('\n').slice(0, 20_000) }),
-            } as never,
-            // Nobody may create responses directly. This is the checked way in.
-            overrideAccess: true, req, ...alone(payload),
-          })
-          const done = await complete(context, payload, created, own ? { req, final: savesTogether(options) } : {})
-          if ('refused' in done) {
-            // Full, or someone sent the same file with other answers a moment ago.
-            if (own) await killTransaction(req)
-            // Another copy of this request may have been luckier.
-            else if (!(await cancel(context, payload, created.id))) return await repeated() ?? refuse(req, 'unavailable')
-            // The limit can be newer than what this request began with.
-            if (done.refused === 'full') return refuseFull(req, ((await latestVersion(context, payload, form.id)) ?? latest).definition, done)
-            return refuse(req, 'invalidAnswers', Object.fromEntries(Object.keys(answers).filter((id) => fileQuestions.has(id)).map((id) => [id, { code: 'fileMissing' }])))
-          }
-          const wrong = await save({ req, form, response: { id: created.id, answers: structuredClone(answers), ...(Object.keys(chosen).length > 0 && { chosen: structuredClone(chosen) }), ...(locale && { locale }), ...((done.booking === 'confirmed' || done.booking === 'waiting') && { booking: done.booking }), ...(payment && { payment: { amount: payment.paymentAmount, currency: payment.paymentCurrency } }) } }, latest.extensions, own, starts)
-          if (wrong) {
-            // Only with a transaction, so nothing of it stays.
-            await killTransaction(req)
-            return refuse(req, 'invalidAnswers', wrong)
-          }
-          if (own) await commitTransaction(req)
-          const day = String(stored.createdAt).slice(0, 10)
-          if (!done.unfinished) return { done, day }
-          const finished = await complete(context, payload, { ...created, state: 'free' })
-          if (!('refused' in finished)) return { done: finished, day }
-          if (!(await cancel(context, payload, created.id))) return await repeated() ?? refuse(req, 'unavailable')
-          return finished.refused === 'full' ? refuseFull(req, ((await latestVersion(context, payload, form.id)) ?? latest).definition, finished) : refuse(req, 'unavailable')
-        } catch (error) {
-          if (own) await killTransaction(req)
-          if (own && await starts.again(error)) {
-            // It may have been another copy of this request that was faster.
-            return await repeated().catch(() => undefined) ?? store()
-          }
-          payload.logger.error({ msg: `[payload-forms] could not save a response to form ${form.id}: ${safeMessage(error)}` })
-          try {
-            if (!own) await cancel(context, payload, created.id)
-            // Two copies may have arrived together, and the unique index let one through. Or it was stored after all, and only the answer got lost.
-            return await repeated() ?? refuse(req, 'unavailable')
-          } catch {
-            return refuse(req, 'unavailable')
-          }
-        }
-      }
-      const result = await inTurn(payload, store)
-      if (result instanceof Response) return result
-      const { done, day } = result
-      // The visitor doesn't wait long for a number.
-      await Promise.race([countSent(payload, live, version, body.counted === true ? seen : undefined, day), new Promise((resolve) => setTimeout(resolve, 1000).unref())])
-      const [toMake] = await Promise.all([payment ? toPay(payload, created, { mayStart: true }) : undefined, followUp(payload, live, done.ready)])
-      return accept(req, done.booking, toMake)
-    },
+    }
+    const result = await inTurn(payload, store)
+    if (result instanceof Response) return result
+    const { done, day } = result
+    // The visitor doesn't wait long for a number.
+    await Promise.race([countSent(payload, live, version, body.counted === true ? seen : undefined, day), new Promise((resolve) => setTimeout(resolve, 1000).unref())])
+    const [toMake] = await Promise.all([payment ? toPay(payload, created, { mayStart: true }) : undefined, followUp(payload, live, done.ready)])
+    return accept(req, done.booking, toMake)
   }
 
   /** So that the last page isn't where they stopped, unless their browser never said that they got there. A response counts with or without it. */

@@ -1,4 +1,6 @@
-import type { CollectionConfig } from 'payload'
+import { createRequire } from 'node:module'
+import * as payloads from 'payload'
+import type { CollectionConfig, PayloadRequest } from 'payload'
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 import { createRecord, getLiveForm, runFormTasks, webhook, type ActionArgs, type ChoiceSource, type FollowUp, type FormDefinition, type FormsPluginOptions, type VerifyArgs } from '../../src/index.js'
 import { canHaveTransactions, createSite, key, type Site } from './fixture.js'
@@ -105,6 +107,41 @@ describe('someone who has the form open', () => {
     expect(await send(id, { 'not an id!': 'x' })).toMatchObject({ status: 422, body: { answers: { course: { code: 'notAChoice' } } } })
     expect(verify).not.toHaveBeenCalled()
     expect(await stored(id)).toEqual([])
+  })
+
+  it('also when only their language changed, and not when only another one did', async () => {
+    const made = await course({ title: 'Yoga', german: 'Yoga' })
+    const id = await form()
+    const pick = await pickOf(id, made)
+    const say = (language: string) => send(id, { [pick]: 'Yoga' }, { shown: { course: { [pick]: { label: 'Yoga', language } } } })
+    await change(made.id, { title: 'Advanced Yoga' })
+    expect(await say('en')).toMatchObject(changed)
+    expect((await say('de')).body).toEqual({ ok: true })
+    expect(await send(id, { [pick]: 'Yoga' }, { shown: { course: { [pick]: { label: 'Yoga', language: 7 } } } })).toMatchObject({ status: 400 })
+  })
+
+  it('hears that it worked when another copy of the request did, whatever stops this one', async () => {
+    vi.spyOn(site.payload.logger, 'error').mockImplementation(() => {})
+    for (const fails of ['token', 'lookup']) {
+      const made = await course({ title: `Copies ${fails}` })
+      const id = await form()
+      const pick = await pickOf(id, made)
+      const same = { key: key() }
+      verify.mockImplementationOnce(async () => {
+        expect((await send(id, { [pick]: `Copies ${fails}` }, same)).body).toEqual({ ok: true })
+        if (fails === 'token') return false
+        const real = site.payload.find
+        vi.spyOn(site.payload, 'find').mockImplementation(((args: any) => { if (args.collection === 'courses') throw new Error('gone'); return real.call(site.payload, args) }) as never)
+        return true
+      })
+      expect([fails, (await send(id, { [pick]: `Copies ${fails}` }, same)).body]).toEqual([fails, { ok: true }])
+      expect(await stored(id)).toHaveLength(1)
+      vi.mocked(site.payload.find).mockRestore?.()
+    }
+    // Without another copy, it still is what it is.
+    const id = await form()
+    verify.mockResolvedValueOnce(false)
+    expect((await send(id, {})).body).toEqual({ ok: false, error: 'verificationFailed' })
   })
 
   it('also when that happens during the spam check', async () => {
@@ -218,6 +255,23 @@ describe('later', () => {
     expect(docs.filter(({ error }) => error?.includes('room for one'))).toHaveLength(2)
   })
 
+  it('a record never links to another course that got the number of a deleted one', async () => {
+    const waiting: (() => Promise<unknown>)[] = []
+    const own = await build({ followUps: { actions: [field('course')], background: (work) => { waiting.push(work) } } })
+    vi.spyOn(own.payload.logger, 'error').mockImplementation(() => {})
+    const made = await course({ title: 'Original' }, own)
+    const id = await form([{ id: 'a', type: 'action', action: 'to-course', inputs: { course: 'course' } } as unknown as FollowUp], own)
+    const pick = await pickOf(id, made, own)
+    expect((await send(id, { [pick]: 'Original' }, {}, own)).body).toEqual({ ok: true })
+    await own.payload.delete({ collection: 'courses', id: made.id, ...full } as never)
+    await new Promise((done) => setTimeout(done, 5))
+    await course({ title: 'Replacement' }, own)
+    for (const work of waiting) await work()
+    expect((await own.payload.count({ collection: 'bookings', overrideAccess: true } as never)).totalDocs).toBe(0)
+    const { docs: [delivery] } = await own.payload.find({ collection: 'form-deliveries', ...full } as never) as unknown as { docs: { error: string }[] }
+    expect(delivery!.error).toBe('What this person picked has been deleted, so the record can’t link to it.')
+  })
+
   it.skipIf(!canHaveTransactions)('the site’s own `save` gets it too', async () => {
     const save = vi.fn(async (_: any) => undefined)
     const own = await build({ submissions: { rateLimit: false, save } }, { transactions: true })
@@ -256,5 +310,43 @@ describe('what was picked is as private as the answers', () => {
       expect(JSON.stringify(body)).not.toContain('Secret circle')
     }
     expect((await own.text(`/forms/${id}/export`, own.tokens.editor)).body).not.toContain('Secret circle')
+    // It comes with @payloadcms/next.
+    const near = createRequire(createRequire(process.env.PAYLOAD_MAJOR === '4' ? new URL('../../compat/payload-4/package.json', import.meta.url) : import.meta.url).resolve('@payloadcms/next/routes'))
+    const [{ configToSchema }, { graphql }] = await Promise.all([import(near.resolve('@payloadcms/graphql')), import(near.resolve('graphql'))])
+    const { schema } = configToSchema(own.config)
+    const { docs: [user] } = await own.payload.find({ collection: 'users', ...full } as never) as any
+    const { createPayloadRequest, createLocalReq = createPayloadRequest } = payloads as unknown as Record<string, (options: object, payload: unknown) => Promise<PayloadRequest>>
+    const ask = async (source: string) => JSON.stringify(await graphql({ schema, source, contextValue: { req: await createLocalReq!({ user: { ...user, collection: 'users' }, payload: own.payload }, own.payload), headers: {} } }))
+    const seen = await ask('{ FormResponses { totalDocs docs { chosen withheld } } }')
+    expect(seen).toContain('"totalDocs":1')
+    expect(seen).toContain('course')
+    expect(seen).not.toContain('Secret circle')
+    expect(await ask('{ FormResponses(where: { chosen: { like: "Secret" } }) { totalDocs } }')).not.toContain('"totalDocs":1')
+  })
+
+  it('stays out when the question is restricted while they send it, and out of errors about it', async () => {
+    const own = await build({ access: { readRestricted: () => false } })
+    vi.spyOn(own.payload.logger, 'error').mockImplementation(() => {})
+    const made = await course({ title: 'Quiet circle', german: 'Stiller Kreis' }, own)
+    const id = await form([{ id: 'a', type: 'action', action: 'crm', inputs: {} } as FollowUp], own)
+    const pick = await pickOf(id, made, own)
+    verify.mockImplementationOnce(async () => {
+      const typed = structuredClone(definition)
+      Object.assign(typed.pages[0]!.questions[0]!, { restricted: true })
+      await own.payload.update({ collection: 'forms', id, data: { definition: typed, _status: 'published' }, ...full } as never)
+      return true
+    })
+    expect(await send(id, { [pick]: 'Quiet circle' }, {}, own)).toMatchObject({ status: 409, body: { error: 'formChanged' } })
+    expect(await stored(id, own)).toEqual([])
+    crm.mockRejectedValueOnce(new Error('later'))
+    expect((await send(id, { [pick]: 'Quiet circle' }, { version: 2 }, own)).body).toEqual({ ok: true })
+    const [response] = await stored(id, own)
+    await own.payload.db.updateOne({ collection: 'form-responses', where: { id: { equals: response.id } }, data: { restricted: ['email', 'course'], summary: null, search: null } } as never)
+    crm.mockImplementationOnce(async (args) => { throw new Error(`no ${JSON.stringify(args.response.questions.find((one) => one.id === 'course')!.chosen)}`) })
+    vi.useFakeTimers({ toFake: ['Date'], now: Date.now() + 5 * 60_000 })
+    await runFormTasks(own.payload)
+    const { body } = await own.request('GET', '/form-deliveries', undefined, { as: own.tokens.editor })
+    expect(body.docs[0].error).toContain('no {')
+    expect(JSON.stringify(body)).not.toMatch(/Quiet|Stiller/)
   })
 })

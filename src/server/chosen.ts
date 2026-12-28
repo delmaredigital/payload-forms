@@ -1,4 +1,4 @@
-import { isLabel, picksIn, poolOf, sourcedQuestions, type AnswerError, type Answers, type Choice, type Chosen, type Evaluation, type FormDefinition, type QuestionTypes } from '../core/index.js'
+import { isLabel, isShown, picksIn, poolOf, sourcedQuestions, type AnswerError, type Answers, type Choice, type Chosen, type Evaluation, type FormDefinition, type QuestionTypes } from '../core/index.js'
 import { isId, isRecord, own } from '../core/util.js'
 import { offersIn } from './sources.js'
 
@@ -18,7 +18,7 @@ export function goneIn(definition: FormDefinition, { questions }: Pick<Evaluatio
 export interface Picked { chosen: Chosen; /** The places of each pick, by `question:choice`. */ picks: Record<string, string[]> }
 /**
  * What these answers picked, in the server's own words. `shown` is what the browser says the visitor saw. When it
- * isn't what a choice is called now, in any language, they have to look again.
+ * isn't what a choice is called now, in the language they saw, they have to look again.
  */
 export function pickedIn(definition: FormDefinition, answers: Answers, shown: unknown): Picked | { changed: Record<string, AnswerError> } | 'badRequest' {
   const offered = offersIn(definition)?.picks
@@ -30,8 +30,8 @@ export function pickedIn(definition: FormDefinition, answers: Answers, shown: un
       const [label, offer] = [labels.get(pick), offered?.get(poolOf(id, pick))]
       if (label === undefined || !offer) { changed[id] = { code: 'choiceGone' }; break }
       const one = isRecord(said) ? own(said, pick) : undefined
-      if (!isRecord(one) || typeof one.label !== 'string') return 'badRequest'
-      if (!isLabel(label, one.label)) changed[id] = { code: 'choiceChanged' }
+      if (!isShown(one)) return 'badRequest'
+      if (!isLabel(label, one)) changed[id] = { code: 'choiceChanged' }
       const { pools, document, choice } = offer
       picks[poolOf(id, pick)] = pools
       chosen[id] = { ...chosen[id], [pick]: { label, document, ...(choice !== undefined && { choice }) } }

@@ -2,8 +2,8 @@
 
 import { lazy, Suspense, useCallback, useContext, useEffect, useMemo, useReducer, useRef, useState, type ComponentType, type CSSProperties, type FormEvent } from 'react'
 import {
-  answersFrom, checkAnswers, computedIn, createQuestionTypes, evaluateForm, fileEnding, FORM_POOL, formatMoney, followChoices, getSteps, givenIn, missingTypes, paymentDue, placesFor, resolveText, shownIn, withoutHidden,
-  type AnswerCheck, type AnswerError, type Answers, type Evaluation, type FormDefinition, type Given, type QuestionType, type Shown,
+  answersFrom, checkAnswers, computedIn, createQuestionTypes, evaluateForm, fileEnding, FORM_POOL, formatMoney, getSteps, givenIn, missingTypes, movedIn, paymentDue, placesFor, resolveText, seeLabel, shownIn, withoutHidden,
+  type AnswerCheck, type AnswerError, type Answers, type Evaluation, type FormDefinition, type Given, type LocalizedText, type QuestionType, type Shown,
 } from '../core/index.js'
 import { SiteExtensions, SiteLanguages, withVisitorExtensions, type VisitorExtension } from './extensions.js'
 import type { FieldProps, FormContext } from './fields.js'
@@ -177,8 +177,6 @@ function LiveForm(props: Omit<PayloadFormProps, 'extensions' | 'languages'>) {
   }), [locale, fallbackLocale, messages, types, components, serverURL, path, live, upload])
   const { texts } = context
   const read = (text: FormDefinition['submitLabel'], fallback: string) => resolveText(text, locale, fallbackLocale) || fallback
-  /** What they picked from a collection and has changed since, until they are told. */
-  const moved = useRef<Record<string, AnswerError>>({})
   /** Loads the form as it is now. Undefined when they can't go on with it. */
   const load = useRef<() => Promise<FormToShow | undefined>>(async () => undefined)
   load.current = async () => {
@@ -188,14 +186,13 @@ function LiveForm(props: Omit<PayloadFormProps, 'extensions' | 'languages'>) {
     // Someone published a kind of question this page, loaded before, knows nothing about.
     if (missingTypes(next.definition, types).length) return
     // The new form may listen to more of the link.
-    const { answers, moved: found } = followChoices(definition, next.definition, { ...answersFrom(next.definition, types, given.current(next.definition)), ...newest.current }, (label) => read(label, ''))
-    const { questions } = evaluateForm(next.definition, newest.current, types)
+    const answers = { ...answersFrom(next.definition, types, given.current(next.definition)), ...newest.current }
+    const { questions } = evaluateForm(next.definition, answers, types)
     // Nobody could pick something else there, and without it they would sign up for nothing.
     const hidden = new Set(next.definition.pages.flatMap((page) => page.questions.filter((question) => question.hidden).map(({ id }) => id)))
-    if (Object.keys(found).some((id) => found[id] === 'choiceGone' && hidden.has(id) && questions.has(id))) return
+    if ([...movedIn(next.definition, answers)].some(([id, { code }]) => code === 'choiceGone' && hidden.has(id) && questions.has(id))) return
     setUpdated(next)
-    for (const [id, code] of Object.entries(found)) if (!hidden.has(id)) moved.current[id] = { code }
-    change(answers)
+    change(answers, next.definition)
     return next
   }
 
@@ -223,7 +220,17 @@ function LiveForm(props: Omit<PayloadFormProps, 'extensions' | 'languages'>) {
   const link = typeof location === 'undefined' ? '' : location.search
   /** Newer than `values` while several changes arrive before the next render. */
   const newest = useRef<Answers>(values)
-  const change = (next: Answers) => { newest.current = next; setValues(next) }
+  const see = (label: LocalizedText) => seeLabel(label, locale, fallbackLocale)
+  /** What they saw of each choice they picked from a collection. Another text only counts once they were told. */
+  const saw = useRef<Shown | undefined>(undefined)
+  saw.current ??= shownIn(definition, values, undefined, see)
+  const change = (next: Answers, form = definition) => {
+    // They never see those of a hidden question.
+    const hidden = new Set(form.pages.flatMap(({ questions }) => questions.filter((question) => question.hidden).map(({ id }) => id)))
+    saw.current = shownIn(form, next, Object.fromEntries(Object.entries(saw.current ?? {}).filter(([id]) => !hidden.has(id))), see)
+    newest.current = next
+    setValues(next)
+  }
   const [place, setPlace] = useState<Place>(form.closed ? (isTest || send ? 'closed' : 'returning') : isFull(form) ? 'full' : definition.welcome ? 'welcome' : 0)
   const [errors, setErrors] = useState<Record<string, AnswerError>>({})
   const [notice, setNotice] = useState('')
@@ -260,7 +267,7 @@ function LiveForm(props: Omit<PayloadFormProps, 'extensions' | 'languages'>) {
     if (!remember) return
     // Private windows and full storage throw. The form works without it.
     try {
-      if (next) sessionStorage.setItem(storageKey, JSON.stringify({ values: next, key: key.current, sent: sentAs.current, said: said.current }))
+      if (next) sessionStorage.setItem(storageKey, JSON.stringify({ values: next, key: key.current, sent: sentAs.current, said: said.current, shown: saw.current }))
       else sessionStorage.removeItem(storageKey)
     } catch { /* see above */ }
   }, [remember, storageKey])
@@ -295,16 +302,15 @@ function LiveForm(props: Omit<PayloadFormProps, 'extensions' | 'languages'>) {
     const answers = answersFrom(definition, types, now)
     const before = said.current
     said.current = JSON.stringify(now)
-    let saved: { values?: Answers; key?: string; sent?: string; said?: string } | null = null
+    let saved: { values?: Answers; key?: string; sent?: string; said?: string; shown?: Shown } | null = null
     if (remember) try { saved = JSON.parse(sessionStorage.getItem(storageKey) ?? 'null') } catch { /* see above */ }
     if (saved?.values && typeof saved.values === 'object') {
       key.current = saved.key ?? ''
       // Without the old key, answers changed since would look like the ones already sent.
       sentAs.current = saved.sent ?? ''
       // Something else can be on offer after a reload.
-      const kept = followChoices(definition, definition, saved.said === said.current ? saved.values : { ...withoutHidden(definition, saved.values), ...answers }, (label) => read(label, ''))
-      change(kept.answers)
-      setErrors(Object.fromEntries(Object.entries(kept.moved).map(([id, code]) => [id, { code }])))
+      saw.current = saved.shown
+      change(saved.said === said.current ? saved.values : { ...withoutHidden(definition, saved.values), ...answers })
     } else if (before !== said.current) change({ ...withoutHidden(definition, newest.current), ...answers })
   // Not for a form that was published meanwhile: that would take back what the visitor changed.
   }, [remember, storageKey, filled, link])
@@ -352,16 +358,33 @@ function LiveForm(props: Omit<PayloadFormProps, 'extensions' | 'languages'>) {
     // Not from this render: a file can arrive long after the error came up.
     setErrors((all) => { if (!all[id]) return all; const { [id]: _, ...rest } = all; return rest })
   }
-  const showErrors = (wrong: Record<string, AnswerError>, form = steps) => {
-    // What happened says more than that an answer is missing now.
-    const found = { ...wrong, ...moved.current }
-    moved.current = {}
+  const showErrors = (found: Record<string, AnswerError>, form = steps) => {
     setErrors(found)
     const at = form.findIndex(({ questions }) => questions.some(({ id }) => found[id]))
     if (at >= 0) setPlace(at)
     focusNext.current = 'error'
     return at >= 0
   }
+
+  /** What changed about their picks since they saw them, as errors. */
+  const movedFor = (form: FormDefinition): Record<string, AnswerError> => Object.fromEntries([...movedIn(form, newest.current, saw.current)].map(([id, { code }]) => [id, { code }]))
+  // Told where they picked it, whenever they get there: after a reload, or when the form changed while they were on another page.
+  useEffect(() => {
+    if (typeof place !== 'number' || !step) return
+    const moved = [...movedIn(definition, newest.current, saw.current)].filter(([id]) => step.questions.some((question) => question.id === id) && !FULL.has(errors[id]?.code ?? ''))
+    if (!moved.length) return
+    const next = { ...newest.current }
+    for (const [id, what] of moved) {
+      if (what.code === 'choiceChanged') continue
+      if ('left' in what) next[id] = what.left
+      else delete next[id]
+    }
+    const told = new Set(moved.map(([id]) => id))
+    saw.current = Object.fromEntries(Object.entries(saw.current ?? {}).filter(([id]) => !told.has(id)))
+    change(next)
+    store(next)
+    setErrors((all) => ({ ...all, ...Object.fromEntries(moved.map(([id, { code }]) => [id, { code }])) }))
+  }, [place, step, definition, values, errors])
 
   const post = async (body: SendBody): Promise<SendResult> => {
     const response = await fetch(`${serverURL}${path}/${form.id}/submit`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
@@ -371,13 +394,16 @@ function LiveForm(props: Omit<PayloadFormProps, 'extensions' | 'languages'>) {
   const refresh = async (): Promise<'gone' | 'told' | 'changed'> => {
     const next = await load.current()
     if (!next) return 'gone'
-    const told = Object.keys(moved.current).length > 0
     const evaluation = evaluateForm(next.definition, newest.current, types, checkAnswers(next.checks, answerChecks))
-    return showErrors(evaluation.errors, getSteps(next.definition, evaluation)) && told ? 'told' : 'changed'
+    const [form, moved] = [getSteps(next.definition, evaluation), movedFor(next.definition)]
+    // What happened says more than that an answer can't be used.
+    return showErrors({ ...evaluation.errors, ...moved }, form) && form.some(({ questions }) => questions.some(({ id }) => moved[id])) ? 'told' : 'changed'
   }
 
   const submit = async (seen: Evaluation) => {
-    if ((Object.keys(seen.errors).length || Object.keys(moved.current).length) && showErrors(seen.errors)) return
+    // Also what they haven't been back to since it changed.
+    const wrong = { ...seen.errors, ...movedFor(definition) }
+    if (Object.keys(wrong).length && showErrors(wrong)) return
     setSending(true)
     busy.current = true
     const focused = document.activeElement as HTMLElement | null
@@ -386,7 +412,7 @@ function LiveForm(props: Omit<PayloadFormProps, 'extensions' | 'languages'>) {
     const answers = Object.fromEntries(Object.keys(seen.answers).map((id) => [id, values[id]]))
     // A retry with the same answers keeps its key, so it is stored once. Corrected answers must never pass as already sent.
     const snapshot = JSON.stringify(answers)
-    const shown = shownIn(definition, answers, (label) => read(label, ''))
+    const shown = shownIn(definition, answers, saw.current, see)
     if (!key.current || sentAs.current !== snapshot) key.current = newKey()
     sentAs.current = snapshot
     store(values)

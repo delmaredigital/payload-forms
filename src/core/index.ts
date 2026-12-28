@@ -11,7 +11,7 @@ export {
 } from './design.js'
 export { checkFile, FILE_KINDS, fileEnding, fileEndings, fileType, isUploading, MAX_FILES, type FileAnswer, type FileKind, type FileSettings } from './files.js'
 export { countPlaces, FORM_POOL, placeLimits, placesFor, placesLeft, poolOf, sourcedQuestions, tooFullFor, type Places, type PlacesTaken } from './places.js'
-export { followChoices, isLabel, picksIn, shownIn, withChosen, type Chosen, type ChosenChoice, type Shown } from './chosen.js'
+export { isLabel, isShown, movedIn, picksIn, seeLabel, shownIn, withChosen, type Chosen, type ChosenChoice, type Shown, type ShownChoice } from './chosen.js'
 export { formatMoney, HOLD, isOwed, isPaid, PAYMENT_CURRENCIES, PAYMENT_STATES, paymentDue, paymentLimits, priceBasis, pricedBy, hiddenBehindPrice, openBehindPrice, type Due, type Payment, type PaymentState } from './payment.js'
 export { CALCULATION, calculate, canCalculate, computedIn, MAX_PARTS, sourcesOf, type CalculationPart, type CalculationSettings } from './calculation.js'
 export { answersFrom, canLink, givenIn, isLinkName, linkedQuestions, linkWith, withoutHidden, type Given } from './prefill.js'

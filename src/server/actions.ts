@@ -1,4 +1,5 @@
 import { PlainError } from './log.js'
+import { isPicked } from './sources.js'
 import { createHmac } from 'node:crypto'
 import type { CollectionSlug, Payload, PayloadRequest } from 'payload'
 import type { FormInfo } from './options.js'
@@ -108,15 +109,22 @@ export interface CreateRecordOptions {
 }
 
 /** The documents behind what was picked, for a relationship to their collection. Undefined for any other field. */
-function related(payload: Payload, collection: CollectionSlug, name: string, { answer, chosen }: AnsweredQuestion): unknown {
+async function related({ payload, req }: ActionArgs, collection: CollectionSlug, name: string, { answer, chosen }: AnsweredQuestion): Promise<unknown> {
   const field = payload.collections[collection]?.config.flattenedFields.find((one) => one.name === name)
   if (!chosen || (field?.type !== 'relationship' && field?.type !== 'upload')) return
   const to = [field.relationTo].flat() as string[]
   // In the order of the answer. Postgres keeps an order of its own in JSON.
-  const documents = picksIn(answer).flatMap((pick) => own(chosen, pick)?.document ?? [])
-  if (!documents.length || !documents.every(({ relationTo }) => to.includes(relationTo))) return
-  // Two evenings of one course are one course.
-  const all = [...new Map(documents.map((document) => [`${document.relationTo}/${document.value}`, Array.isArray(field.relationTo) ? document : document.value])).values()]
+  const picked = picksIn(answer).flatMap((pick) => { const document = own(chosen, pick)?.document; return document ? [{ pick, document }] : [] })
+  if (!picked.length || !picked.every(({ document }) => to.includes(document.relationTo))) return
+  const found = new Map<string, unknown>()
+  for (const { pick, document } of picked) {
+    // This can run much later, and another course can have the number by then. Only the link is stored, nothing of the course.
+    const doc = await payload.findByID({ collection: document.relationTo as CollectionSlug, id: document.value, depth: 0, trash: true, disableErrors: true, req, overrideAccess: true }) as { id: number | string; createdAt?: string } | null
+    if (!doc || !isPicked(doc, pick)) throw new PlainError('What this person picked has been deleted, so the record can’t link to it.')
+    // Two evenings of one course are one course.
+    found.set(`${document.relationTo}/${document.value}`, Array.isArray(field.relationTo) ? document : document.value)
+  }
+  const all = [...found.values()]
   if (field.hasMany) return all
   if (all.length > 1) throw new PlainError('This person picked several, and the record has room for one.')
   return all[0]
@@ -134,7 +142,8 @@ export function createRecord({ name, label, description, collection, fields, del
         const { docs } = await payload.find({ collection, where: { [deliveryField]: { equals: delivery } }, limit: 1, depth: 0, pagination: false, req, overrideAccess: true })
         if (docs[0]) return { record: { collection, id: (docs[0] as { id: number | string }).id } }
       }
-      const inputs = Object.fromEntries(Object.entries(args.inputs).map(([field, value]) => { const source = args.sources[field]; return [field, (source && related(payload, collection, field, source)) ?? value] }))
+      const inputs = { ...args.inputs }
+      for (const [field, source] of Object.entries(args.sources)) inputs[field] = await related(args, collection, field, source) ?? inputs[field]
       const values = data ? await data(inputs, { ...args, inputs }) : inputs
       const doc = await payload.create({
         collection, data: { ...values, ...(deliveryField && { [deliveryField]: delivery }) } as never, depth: 0, req,

@@ -55,6 +55,8 @@ const docPool = (collection: string, key: string) => `${DOC_POOL}${collection}/$
 
 /** Numbers can be given out again after a document is deleted, which SQLite does by default. With the time it was made, they can't be mistaken. */
 const keyOf = ({ id, createdAt }: { id: Id; createdAt?: string }): string => (typeof id === 'number' && createdAt ? `${id}-${Date.parse(createdAt).toString(36)}` : String(id))
+/** Whether this document is the one that a choice stood for, and not a newer one with its number. */
+export const isPicked = (doc: { id: Id; createdAt?: string }, pick: string): boolean => { const key = keyOf(doc); return pick === key || pick.startsWith(`${key}_`) }
 function idIn(payload: Payload, collection: string, key: string): Id {
   const type = payload.collections[collection as CollectionSlug]?.customIDType ?? payload.db.defaultIDType
   return type === 'number' ? Number.parseInt(key, 10) : key
