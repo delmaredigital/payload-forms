@@ -24,7 +24,7 @@ import { builderStyles } from './styles.js'
 import { Stages } from './Stages.js'
 import { TestPanel } from './TestPanel.js'
 import { mark, TranslateContext, useT } from './translate.js'
-import { Check, Confirm, IconButton, Menu, NumberRow, Row, Segments, Select, isNarrow } from './ui.js'
+import { Check, Confirm, IconButton, Menu, NumberRow, Row, Segments, Select, Waiting, isNarrow } from './ui.js'
 import { useAutosave, useDraft, type Draft } from './useDraft.js'
 
 const FONT_LABELS: Record<string, string> = {
@@ -148,16 +148,19 @@ export function Builder(props: BuilderProps) {
   /* Choices from a collection */
   const { loadChoices, sources = noSources } = props
   /** Undefined until something was answered, or nothing could be. */
-  const [found, setFound] = useState<Record<string, Offered> | 'failed'>()
+  const [{ found, during }, setFound] = useState<{ found?: Record<string, Offered> | 'failed'; /** The test it was asked for. */ during?: number }>({})
   const from = [...new Set(sourcedQuestions(definition).map(({ settings }) => settings.choicesFrom))].join()
   const offered = useMemo<Record<string, Offered>>(() => (!found ? {} : { ...Object.fromEntries(from.split(',').map((name) => [name, { problem: found === 'failed' ? FAILED : REMOVED }])), ...(found !== 'failed' && found) }), [found, from])
   const filled = useMemo(() => ops.withOffered(definition, offered), [definition, offered])
   const usesSources = from !== ''
+  /** A test only starts with what is on offer now, not with what was the last time. */
+  const pending = usesSources && loadChoices !== undefined && during !== attempt
+  const untested = pending ? undefined : from.split(',').map((name) => offered[name]?.problem).find((problem) => problem !== undefined)
   // Again for each test: what is on offer changes all the time.
   useEffect(() => {
     if (!usesSources || !loadChoices) return
     let gone = false
-    void loadChoices().catch(() => undefined).then((next) => { if (!gone) setFound(next ?? 'failed') })
+    void loadChoices().catch(() => undefined).then((next) => { if (!gone) setFound({ found: next ?? 'failed', during: attempt }) })
     return () => { gone = true }
   }, [usesSources, loadChoices, attempt])
 
@@ -412,13 +415,12 @@ export function Builder(props: BuilderProps) {
               {mode === 'test' && (
                 <>
                 <div className="pfb-stage__tools" style={{ justifyContent: 'flex-end' }}><Segments label={t('Screen size')} value={device} options={devices(t)} onChange={setDevice} /></div>
-                {from.split(',').flatMap((name) => offered[name]?.problem ?? []).slice(0, 1).map((problem) => <p key={problem} role="alert" className="pfb-problem">{t.message(problem)}</p>)}
-                <Device device={device}>
+                {untested ? <p role="alert" className="pfb-problem">{t.message(untested)}</p> : pending ? <Waiting /> : <Device device={device}>
                   <PayloadForm
                     key={`${attempt}:${JSON.stringify(given)}`} form={{ id: 'test', version: 1, definition: filled, checks: checksOf(draft.followUps, props.actions ?? []), ...(connection?.ready && { payment: { test: connection.test } }) }} answerChecks={answerChecks} locale={locale} fallbackLocale={defaultLocale} questionTypes={allTypes} components={components} fonts={stacks} messages={messages}
                     serverURL={origin} remember={false} isTest fill={given} send={sendTest} upload={async () => ({ file: 'test' + Math.random().toString(36).slice(2) })} onChange={(_, evaluation) => setSeen(evaluation)}
                   />
-                </Device>
+                </Device>}
                 </>
               )}
             </main>

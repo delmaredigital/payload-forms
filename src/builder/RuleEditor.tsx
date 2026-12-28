@@ -63,6 +63,8 @@ export function RuleFields({ rule, sources: earlier, onChange: set, label, sente
         const source = earlier.find((question) => question.id === condition.question)
         const kind = (source && types.get(source.type)?.kind) ?? 'none'
         const choices = (source?.settings?.choices ?? []) as Choice[]
+        // The question can have become another kind since.
+        const fits = operatorOrder[kind].includes(condition.operator)
         // Without choices, there is nothing to compare with.
         const comparable = (kind !== 'choice' && kind !== 'choices') || choices.length > 0
         return (
@@ -73,8 +75,9 @@ export function RuleFields({ rule, sources: earlier, onChange: set, label, sente
             />
             {source && (
               <Select
-                aria-label={t('Condition')} value={condition.operator} options={operatorOrder[kind].filter((operator) => !needsValue(operator) || comparable || operator === condition.operator).map((operator) => ({ value: operator, label: sayOperator(operator, t) }))}
+                aria-label={t('Condition')} value={fits ? condition.operator : ''} options={[...(fits ? [] : [{ value: '', label: t('Choose a condition') }]), ...operatorOrder[kind].filter((operator) => !needsValue(operator) || comparable || operator === condition.operator).map((operator) => ({ value: operator, label: sayOperator(operator, t) }))]}
                 onChange={(value) => {
+                  if (!value) return
                   const operator = value as Condition['operator']
                   const old = Array.isArray(condition.value) ? condition.value[0] : condition.value
                   const first = kind === 'choice' || kind === 'choices' ? old ?? choices[0]?.id : old
@@ -82,7 +85,7 @@ export function RuleFields({ rule, sources: earlier, onChange: set, label, sente
                 }}
               />
             )}
-            {source && needsValue(condition.operator) && <ValueInput condition={condition} source={source} onChange={(next) => setCondition(index, next)} />}
+            {source && fits && needsValue(condition.operator) && <ValueInput condition={condition} source={source} onChange={(next) => setCondition(index, next)} />}
             {rule.conditions.length > 1 && <button type="button" className="pfb-link" onClick={() => set({ ...rule, conditions: rule.conditions.filter((_, at) => at !== index) })}>{t('Remove this condition')}</button>}
           </div>
         )

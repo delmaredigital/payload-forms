@@ -314,7 +314,7 @@ export function askAgain(followUps: FollowUp[] | undefined, before: FormDefiniti
 export const withOffered = (definition: FormDefinition, offered: Readonly<Record<string, { choices?: readonly Offered[] }>>): FormDefinition => fillOffers(definition, (name) => offered[name]?.choices)
 
 /** The same with something in the place of choices that aren't known yet, so that nothing moves when they come. */
-export const withPlaceholders = (questions: readonly Question[]): Question[] => questions.map((question) => (question.settings?.choicesFrom !== undefined && !question.settings.choices
+export const withPlaceholders = (questions: readonly Question[], offered: Readonly<Record<string, unknown>>): Question[] => questions.map((question) => (typeof question.settings?.choicesFrom === 'string' && !question.settings.choices && !offered[question.settings.choicesFrom]
   ? { ...question, settings: { ...question.settings, choices: ['1', '2', '3'].map((id) => ({ id, label: '…' })) } } : question))
 
 /* Places */

@@ -132,6 +132,15 @@ describe('a visitor', () => {
     expect(send.mock.lastCall![0]).toMatchObject({ shown: { course: { 1: { price: 25 } } } })
   })
 
+  it('isn’t told about a question that had nothing to choose by the time it first showed up', async () => {
+    const user = userEvent.setup()
+    const ruled = (choices: Choice[], version = 1) => { const one = form(choices, { showWhen: { match: 'all', conditions: [{ question: 'more', operator: 'isChecked' }] } }, { version }); one.definition.pages[0]!.questions.unshift({ id: 'more', type: 'checkbox', label: 'More' }); one.definition.pages.pop(); return one }
+    const { rerender } = render(<PayloadForm form={ruled([pottery])} send={async () => changed} />)
+    rerender(<PayloadForm form={ruled([], 2)} send={async () => changed} />)
+    await user.click(box('More'))
+    expect(screen.queryByText(/^There is nothing to choose/)).toBeNull()
+  })
+
   it('isn’t shown an optional question that has nothing to choose, nor its empty page', () => {
     render(<PayloadForm form={form([])} send={async () => changed} />)
     expect(screen.queryByText('Course')).toBeNull()

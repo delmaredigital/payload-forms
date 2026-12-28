@@ -103,7 +103,10 @@ function ChoicesOf({ question }: { question: Question }) {
   const { types, edit, sources, offered, words } = useEditor()
   const from = question.settings?.choicesFrom as string | undefined
   if (from === undefined && (!sources.length || question.restricted)) return <Choices question={question} />
-  const { choices, problem } = (from !== undefined && offered[from]) || {}
+  const { choices: all, problem } = (from !== undefined && offered[from]) || {}
+  // Without those that the form can't calculate with.
+  const choices = all && ops.findQuestion(words.definition, question.id)?.question.settings?.choices as Choice[] | undefined
+  const free = all?.filter(({ id }) => !choices?.some((choice) => choice.id === id)).map(({ label }) => plain(label, words.locale, words.fallback)) ?? []
   return (
     <>
       <SelectRow
@@ -114,6 +117,7 @@ function ChoicesOf({ question }: { question: Question }) {
         <div>
           <div className="pfb-label">{t('On offer now')}</div>
           {!choices ? <div className="pfb-offered pfb-offered--waiting"><span className="pfb-sr">{t('Loading…')}</span><i /><i /><i /></div> : choices.length ? <ul className="pfb-offered">{choices.map(({ id, label }) => <li key={id}>{plain(label, words.locale, words.fallback)}</li>)}</ul> : <p className="pfb-hint">{t('No choices are available right now.')}</p>}
+          {free.length > 0 && <p className="pfb-problem">{t('No usable price, so visitors can’t choose it here: {names}', { names: free.join(', ') })}</p>}
           <p className="pfb-hint">{t('Names and places are changed in the collection. A waiting list is under Settings.')}</p>
         </div>
       )}

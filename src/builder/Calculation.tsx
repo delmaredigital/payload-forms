@@ -15,7 +15,7 @@ function PricesOf({ from }: { from: string }) {
   const free = choices?.filter(({ price }) => price === undefined).map(({ label }) => plain(label, words.locale, words.fallback))
   return (
     <>
-      <p className="pfb-hint">{t('Each choice counts with its price in the collection.')}</p>
+      <p className="pfb-hint">{!choices && !problem ? t('Loading…') : choices && !choices.length ? t('No choices are available right now.') : t('Each choice counts with its price in the collection.')}</p>
       {problem && <p className="pfb-problem">{t.message(problem)}</p>}
       {free && free.length > 0 && <p className="pfb-problem">{t('No usable price, so visitors can’t choose it here: {names}', { names: free.join(', ') })}</p>}
     </>

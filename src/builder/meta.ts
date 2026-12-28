@@ -92,8 +92,8 @@ export function sayCondition(condition: Rule['conditions'][number], words: Words
   const question = findQuestion(words.definition, condition.question)?.question
   const type = question && words.types.get(question.type)
   const values = (Array.isArray(condition.value) ? condition.value : [condition.value]).map((value) =>
-    // What the collection offers isn't known yet.
-    question?.settings?.choicesFrom !== undefined && !question.settings.choices ? '…' :
+    // What the collection offers isn't known yet, or nothing is chosen.
+    (question?.settings?.choicesFrom !== undefined && !question.settings.choices) || value === undefined ? '…' :
     question?.settings?.choices ? plain((question.settings.choices as { id: string; label: LocalizedText }[]).find(({ id }) => id === value)?.label, words.locale, words.fallback) || (question.settings.choicesFrom === undefined ? '…' : t('something no longer offered'))
       : type?.kind === 'text' ? String(value ?? '…') : (question ? sayAnswer(question, value, words.types, t, words.locale) : formatAnswer(undefined, value)) || '…')
   return t(CLAUSES[condition.operator], { question: nameOf(question, words), value: or(values.map((value) => t('“{value}”', { value })), t) })

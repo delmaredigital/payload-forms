@@ -26,7 +26,7 @@ export function TypePicker({ onPick }: { onPick: (type: string) => void }) {
 /** The page being edited, looking as it will for visitors. Clicking a question opens its settings. */
 export function Canvas() {
   const t = useT()
-  const { definition, context, words, fonts, selected, select, edit, typeOptions } = useEditor()
+  const { definition, context, words, fonts, selected, select, edit, typeOptions, offered } = useEditor()
   const [adding, setAdding] = useState(false)
   const addButton = useRef<HTMLButtonElement>(null)
   const place = ops.findQuestion(definition, selected)
@@ -68,7 +68,7 @@ export function Canvas() {
       <Frame design={definition.design && { ...definition.design, display: 'page' }} look={page} context={context} fonts={stacks}>
         {page.showWhen && <div><button type="button" className="pfb-tag" style={{ border: 0 }} onClick={() => select(page.id)}>{t('Page shows when {rule}', { rule: sayRule(page.showWhen, words) })}</button></div>}
         <StepView
-          step={{ page, questions: ops.withPlaceholders(questions) }} values={{}} errors={{}} onAnswer={() => {}} context={context}
+          step={{ page, questions: ops.withPlaceholders(questions, offered) }} values={{}} errors={{}} onAnswer={() => {}} context={context}
           wrap={(question, field) => (
             <div key={question.id} className="pfb-q" data-half={question.width === 'half'} data-on={question.id === selected} data-source={sources.has(question.id)}>
               {question.hidden && <div className="pfb-tag">{question.link ? t('Hidden from visitors. A link answers it.') : t('Hidden from visitors')}</div>}

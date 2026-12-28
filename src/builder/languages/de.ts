@@ -581,6 +581,7 @@ export const de: Dictionary = {
     'Choose one': 'Bitte wählen',
     'Each choice counts with its price in the collection.': 'Jede Auswahl zählt mit ihrem Preis aus der Sammlung.',
     'No usable price, so visitors can’t choose it here: {names}': 'Ohne verwendbaren Preis und deshalb hier nicht wählbar: {names}',
+    'Choose a condition': 'Bedingung wählen',
     'On offer now': 'Derzeit im Angebot',
     'No choices are available right now.': 'Zurzeit ist nichts verfügbar.',
     'This site no longer offers this collection. Choose another one, or type a list.': 'Diese Website bietet diese Sammlung nicht mehr an. Wählen Sie eine andere, oder geben Sie eine Liste ein.',

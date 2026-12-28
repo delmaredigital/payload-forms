@@ -108,6 +108,8 @@ describe('choices from a collection', () => {
     const total: Question = { id: 'total', type: 'calculation', label: 'Total', settings: { currency: 'EUR', parts: [{ question: 'course' }] } }
     const { save } = open(form(sourced, total), { loadChoices: async () => ({ courses: { choices: [{ id: '1-x', label: 'Pottery', price: 20 }, { id: '2-x', label: 'Cooking' }] } }) })
     await settings().findByText('Pottery')
+    expect(settings().queryByText('Cooking')).toBeNull()
+    expect(settings().getByText('No usable price, so visitors can’t choose it here: Cooking')).toBeTruthy()
     await user.click(screen.getByRole('button', { name: 'Edit “Total”' }))
     expect(settings().getByText('Each choice counts with its price in the collection.')).toBeTruthy()
     expect(settings().getByText('No usable price, so visitors can’t choose it here: Cooking')).toBeTruthy()
@@ -117,6 +119,38 @@ describe('choices from a collection', () => {
     await user.click(await screen.findByRole('radio', { name: 'Pottery' }))
     expect(within(screen.getByRole('main')).getByText('€20.00')).toBeTruthy()
     expect(screen.queryByRole('radio', { name: 'Cooking' })).toBeNull()
+  })
+
+  it('make an email ask for its condition again when the kind of question changes', async () => {
+    const followUps: FollowUp[] = [{ id: 'f', type: 'email', to: { addresses: ['team@example.com'] }, subject: 'New', message: 'Hello', when: { match: 'all', conditions: [{ question: 'course', operator: 'is', value: '1-x' }] } }]
+    const { save } = open(form(sourced), { initial: { title: 'Sign-up', definition: form(sourced), acceptingResponses: true, closesAt: null, template: false, followUps } })
+    await settings().findByText('Pottery')
+    await user.selectOptions(screen.getByRole('combobox', { name: 'Kind of question' }), 'Several choices')
+    await user.click(screen.getByRole('button', { name: 'Settings' }))
+    const condition = () => screen.getByRole<HTMLSelectElement>('combobox', { name: 'Condition' })
+    expect(condition().selectedOptions[0]!.textContent).toBe('Choose a condition')
+    expect(screen.queryByRole('combobox', { name: 'Choice' })).toBeNull()
+    await user.selectOptions(condition(), 'includes')
+    await waitFor(() => expect((save.mock.lastCall![0].followUps![0] as any).when.conditions).toEqual([{ question: 'course', operator: 'includes', value: '1-x' }]), { timeout: 3000 })
+  })
+
+  it('are tested only with what is on offer at that moment', async () => {
+    const answers: ((found: typeof offer | undefined) => void)[] = []
+    open(form(sourced), { loadChoices: () => new Promise((done) => { answers.push(done) }) })
+    answers[0]!(offer)
+    await settings().findByText('Pottery')
+    await user.click(screen.getByRole('button', { name: 'Test' }))
+    expect(screen.queryByRole('radio', { name: 'Pottery' })).toBeNull()
+    answers[1]!({ ...offer, courses: { choices: [{ id: '3-x', label: 'Dancing' }] } } as never)
+    expect(await screen.findByRole('radio', { name: 'Dancing' })).toBeTruthy()
+    await user.click(screen.getByRole('button', { name: 'Start over' }))
+    expect(screen.queryByRole('radio', { name: 'Dancing' })).toBeNull()
+    answers[2]!(undefined)
+    expect(await screen.findByText('The choices couldn’t be looked up. Try again later.')).toBeTruthy()
+    // Nothing can be tried without them.
+    expect(screen.queryByRole('button', { name: 'Send' })).toBeNull()
+    await user.click(screen.getByRole('button', { name: 'Build' }))
+    expect(within(screen.getByRole('main')).queryByText('…')).toBeNull()
   })
 
   it('aren’t mentioned on a site without collections', () => {

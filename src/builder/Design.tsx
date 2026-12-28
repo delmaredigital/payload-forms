@@ -75,7 +75,7 @@ export function Device({ device, children }: { device: string; children: ReactNo
 
 export function DesignStage({ page, onPage }: { page: string; onPage: (id: string) => void }) {
   const t = useT()
-  const { words, context, fonts, types } = useEditor()
+  const { words, context, fonts, types, offered } = useEditor()
   // With what the collections offer.
   const { definition } = words
   const [device, setDevice] = useState('desktop')
@@ -106,7 +106,7 @@ export function DesignStage({ page, onPage }: { page: string; onPage: (id: strin
             {page === 'confirmation' && <Screen screen={definition.confirmation ?? {}} title={texts('thanksTitle')} message={definition.confirmation?.title ? undefined : texts('thanksMessage')} context={context} action={<DoneAction screen={definition.confirmation ?? {}} context={context} />} />}
             {step && (
               <>
-                <StepView step={{ ...step, questions: ops.withPlaceholders(step.questions) }} display={definition.design?.display} values={{}} errors={{}} onAnswer={() => {}} context={context} />
+                <StepView step={{ ...step, questions: ops.withPlaceholders(step.questions, offered) }} display={definition.design?.display} values={{}} errors={{}} onAnswer={() => {}} context={context} />
                 <div className="pf__actions"><span className="pf__button">{at === definition.pages.length - 1 && !single ? read(definition.submitLabel, texts('submit')) : texts('next')}</span></div>
               </>
             )}
