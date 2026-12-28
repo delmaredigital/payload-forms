@@ -408,7 +408,7 @@ describe('when things go wrong halfway', () => {
     const row = await read()
     // As 0.1 stores it: entries without a form or pools, its own version next to what it doesn't know, and no sums.
     const old = async (booking: string, people: number, more: object) => {
-      const doc = await site.payload.db.create({ collection: 'form-responses', data: { ...(await responses(id))[0] as object, id: newId(), key: key(), answers: { email: 'old@example.com', day: 'mon', people }, booking, takes: null } } as never) as any
+      const doc = await site.payload.db.create({ collection: 'form-responses', data: { version: ((await responses(id))[0] as any).version.id, form: id, status: 'new', id: newId(), key: key(), answers: { email: 'old@example.com', day: 'mon', people }, booking, takes: null } } as never) as any
       return { [doc.id]: { amount: people, picks: ['day:mon'], at: Date.now(), ...more } }
     }
     const taken = { ...row.ledger.taken, ...await old('confirmed', 1, {}) }
