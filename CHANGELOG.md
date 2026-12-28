@@ -1,6 +1,6 @@
 # Changelog
 
-## [0.2.0] - unreleased
+## [0.2.0] - 2026-12-28
 
 Before you update, read [Upgrade to 0.2](https://plugins.delmaredigital.com/docs/forms/upgrade-0-2). Postgres and SQLite need a migration.
 
