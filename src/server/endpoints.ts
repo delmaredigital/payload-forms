@@ -198,9 +198,11 @@ export function createEndpoints(context: FormsContext): Endpoint[] {
       const fileQuestions = new Set(version.definition.pages.flatMap(({ questions }) => questions).filter(({ type }) => type === 'file').map(({ id }) => id))
       // The spam check can take a while. Someone may have limited the places since.
       const newest = (await latestVersion(context, payload, form.id) ?? latest).definition
-      // What was picked from a collection counts from the start: it may get a limit later. How full a restricted answer is would tell everyone about it.
+      // Someone restricted it since this form was opened. How full the choice is would tell everyone about the answer, and not counting it would give out more places than there are.
+      if (sourcedQuestions(version.definition).some(({ id }) => restricted.includes(id) && own(answers, id) !== undefined)) return refuse(req, 'formChanged')
+      // What was picked from a collection counts from the start: it may get a limit later.
       const picks = offersIn(version.definition)?.picks
-      const takes: Takes = Object.fromEntries(Object.entries(answers).flatMap(([question, answer]) => (restricted.includes(question) ? [] : [answer].flat().flatMap((choice) => { const pick = typeof choice === 'string' ? poolOf(question, choice) : ''; const pools = picks?.get(pick); return pools ? [[pick, pools]] : [] }))))
+      const takes: Takes = Object.fromEntries(Object.entries(answers).flatMap(([question, answer]) => [answer].flat().flatMap((choice) => { const pick = typeof choice === 'string' ? poolOf(question, choice) : ''; const pools = picks?.get(pick); return pools ? [[pick, pools]] : [] })))
       const limited = placeLimits(newest).size > 0 || sourcedQuestions(newest).length > 0 || Object.keys(takes).length > 0
       const todo: Todo = { files, ...(hidden && { restricted: hidden }), followUps: planFollowUps(version, seen) }
       const created: StartedResponse = { id: newId(), form: form.id, todo, state: files.length || todo.followUps.length || limited || payment ? 'open' : null, ...(payment && { payment: payment.payment, paymentRevision: payment.paymentRevision }) }

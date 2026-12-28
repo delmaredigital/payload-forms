@@ -305,6 +305,31 @@ describe('what a source says', () => {
   })
 })
 
+describe('a question whose answers only some people may see', () => {
+  const restrict = (definition: FormDefinition): FormDefinition => { const copy = structuredClone(definition); copy.pages[0]!.questions[2]!.restricted = true; return copy }
+  it('can’t take choices from a collection, because how full they are would tell', async () => {
+    const own = await build({ access: { readRestricted: () => true } })
+    await expect(form(restrict(signUp()), {}, own)).rejects.toMatchObject({ data: { errors: [{ message: expect.stringContaining('can’t have choices that can be full') }] } })
+  })
+
+  it('doesn’t let anyone past the limit who opened the form before it was restricted', async () => {
+    const own = await build({ access: { readRestricted: () => true } })
+    await course({ places: 1 }, own)
+    const id = await form(signUp(), {}, own)
+    const [pick] = await ids(id, own)
+    expect(await send(id, [pick!], {}, own)).toMatchObject({ booking: 'confirmed' })
+    // Typed choices from now on, for the team only.
+    const typed = restrict(signUp())
+    typed.pages[0]!.questions[2]!.settings = { choices: [{ id: 'a', label: 'A' }] }
+    await publish(id, typed, {}, own)
+    const old = async (picks: string[]) => (await own.submit(id, { version: 1, answers: { email: 'late@example.com', ...(picks.length && { course: picks }) } })).body
+    expect(await old([pick!])).toEqual({ ok: false, error: 'formChanged' })
+    expect(await responses(id, own)).toHaveLength(1)
+    // Whoever picked nothing isn't kept waiting for it.
+    expect(await old([])).toMatchObject({ ok: true })
+  })
+})
+
 describe('several tenants', () => {
   let own: Site
   beforeAll(async () => {

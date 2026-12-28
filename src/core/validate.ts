@@ -124,7 +124,7 @@ export function validateDefinition(input: unknown, types: QuestionTypes = defaul
       if (question.required !== undefined && typeof question.required !== 'boolean') report([...at, 'required'], 'Required must be on or off.', id)
       if (question.restricted !== undefined && typeof question.restricted !== 'boolean') report([...at, 'restricted'], 'Restricted must be on or off.', id)
       // How full a choice is shows on the form itself, so it would tell everyone what people answered.
-      if (question.restricted === true && isRecord(question.settings) && Array.isArray(question.settings.choices) && question.settings.choices.some((choice) => isRecord(choice) && choice.places !== undefined)) report([...at, 'restricted'], 'A question that only some people may see can’t have choices that can be full.', id)
+      if (question.restricted === true && isRecord(question.settings) && (question.settings.choicesFrom !== undefined || (Array.isArray(question.settings.choices) && question.settings.choices.some((choice) => isRecord(choice) && choice.places !== undefined)))) report([...at, 'restricted'], 'A question that only some people may see can’t have choices that can be full.', id)
       if (question.link !== undefined) {
         const name = String(question.link).toLowerCase()
         if (!isLinkName(question.link)) report([...at, 'link'], 'The name in the link starts with a letter and has only letters, numbers, - and _.', id)
