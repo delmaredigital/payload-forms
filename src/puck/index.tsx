@@ -1,5 +1,5 @@
 import type { CSSProperties } from 'react'
-import { isRecord } from '../core/util.js'
+import { openSealed, type LoadedForm } from '../core/loaded.js'
 import { FormLoader, type FormLoaderProps } from '../react/FormLoader.js'
 import type { FormToShow } from '../react/PayloadForm.js'
 import { FormName } from './FormName.js'
@@ -43,11 +43,14 @@ export interface FormBlockOptions extends Omit<FormLoaderProps, 'id' | 'loaded' 
 type Picked = { id: string | number; title?: string } | null | undefined
 export interface FormBlockProps {
   form?: Picked
-  /** The form itself. The server adds it before the page is rendered (see `puckForms`). It is never saved. */
-  loaded?: FormToShow
+  /** The form itself. The server adds it before the page is rendered. It is never saved. */
+  loaded?: LoadedForm
 }
-/** Page data can hold anything, so only what looks like this very form is shown. If not, the browser loads it. */
-const loadedForm = (loaded: unknown, id: string | number) => (isRecord(loaded) && String(loaded.id) === String(id) && isRecord(loaded.definition) && Array.isArray(loaded.definition.pages) ? loaded as unknown as FormToShow : undefined)
+/** Page data can hold anything, so only what this server added is shown. If there is nothing, the browser loads the form. */
+const loadedForm = (loaded: unknown, id: string | number) => {
+  const form = openSealed(loaded) as FormToShow | undefined
+  return form && String(form.id) === String(id) ? form : undefined
+}
 
 const note: CSSProperties = { padding: 32, border: '1px dashed currentColor', borderRadius: 6, textAlign: 'center' }
 

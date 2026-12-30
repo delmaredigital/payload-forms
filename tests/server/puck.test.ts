@@ -1,5 +1,9 @@
+import { Render, type Config } from '@puckeditor/core'
+import { createElement } from 'react'
+import { renderToString } from 'react-dom/server'
 import { beforeAll, describe, expect, it } from 'vitest'
 import type { Payload } from 'payload'
+import { createFormBlock } from '../../src/puck/index.js'
 import { createSite, type Site } from './fixture.js'
 
 type Integration = { name: string; blocks: string[]; resolve(data: object, context: { payload: Payload }): Promise<{ content: any[] }> }
@@ -19,12 +23,28 @@ describe('the part for payload-puck', () => {
     const data = page(Form({ id }), { type: 'Section', props: { id: 's', content: [Form({ id })] } }, Form({ id: draft }), Form(null), { type: 'Text', props: { id: 't', form: { id } } })
     const before = structuredClone(data)
     const result = await integration.resolve(data, { payload: site.payload })
-    const loaded = { id, definition: { pages: expect.any(Array) } }
+    const loaded = { form: { id, definition: { pages: expect.any(Array) } }, seal: expect.any(String) }
     expect(result.content[0].props).toMatchObject({ form: { id }, loaded })
     expect(result.content[1].props.content).toMatchObject([{ props: { loaded } }])
     for (const index of [2, 3, 4]) expect(result.content[index]).toEqual(data.content[index])
     expect(JSON.stringify(result)).not.toContain('Only for the team')
     expect(data).toEqual(before)
+  })
+
+  it('sends the form along with the page, unless someone changed it or put it into another block', async () => {
+    const definition = { pages: [{ id: 'p', questions: [{ id: 'n', type: 'shortText', label: 'Your name' }] }] }
+    const [{ id }, { id: other }] = [await site.createForm({ definition }), await site.createForm()]
+    // As it is after other integrations have copied the page.
+    const result = JSON.parse(JSON.stringify(await integrations(site)[0]!.resolve(page(Form({ id })), { payload: site.payload })))
+    const config = { components: { Form: createFormBlock() } } as unknown as Config
+    const html = (change: (props: any) => void) => {
+      const data = structuredClone(result)
+      change(data.content[0].props)
+      return renderToString(createElement(Render, { config, data }))
+    }
+    expect(html(() => {})).toContain('Your name')
+    expect(html(({ loaded }) => { loaded.form.definition.pages[0].questions[0].label = 'Your password' })).not.toMatch(/Your (name|password)/)
+    expect(html((props) => { props.form.id = other })).not.toContain('Your name')
   })
 
   it('throws away what a page has stored in place of a form', async () => {

@@ -1,7 +1,11 @@
+import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto'
 import type { Payload, PayloadRequest, Where } from 'payload'
+import { setSealCheck, type LoadedForm } from '../core/loaded.js'
 import { isRecord } from '../core/util.js'
 import type { LiveForm } from './options.js'
 import { getLiveForm } from './plugin.js'
+
+const KEY = Symbol.for('@delmaredigital/payload-forms/seal')
 
 /**
  * Loads the forms a page uses, for `<FormsProvider forms={…}>`. Pages then
@@ -26,6 +30,17 @@ export async function getFormsInPage(payload: Payload, data: unknown, { block, r
   const forms = await Promise.all([...ids].map(async (id) => [String(id), await getLiveForm(payload, id, { req, where })] as const))
   return Object.fromEntries(forms.filter((entry): entry is readonly [string, LiveForm] => entry[1] !== null))
 }
+
+// A new one with every start: a page that is kept for longer than that loads its forms in the browser.
+const shared = globalThis as { [KEY]?: Buffer }
+const key = () => (shared[KEY] ??= randomBytes(32))
+const sealOf = (form: unknown) => createHmac('sha256', key()).update(JSON.stringify(form)).digest()
+const seal = (form: LiveForm): LoadedForm => ({ form, seal: sealOf(form).toString('base64url') })
+setSealCheck((loaded) => {
+  if (!isRecord(loaded) || !isRecord(loaded.form) || typeof loaded.seal !== 'string') return
+  const [given, right] = [Buffer.from(loaded.seal, 'base64url'), sealOf(loaded.form)]
+  return given.length === right.length && timingSafeEqual(given, right) ? loaded.form : undefined
+})
 
 /** What payload-puck gives an integration. Written out here, so this package works without it. */
 interface PuckForms {
@@ -52,7 +67,7 @@ export const puckForms = (block: string): PuckForms => ({
       const { loaded: _, ...props } = copy.props
       const id = isRecord(props.form) ? props.form.id : props.form
       const form = typeof id === 'string' || typeof id === 'number' ? forms[String(id)] : undefined
-      return { ...copy, props: form ? { ...props, loaded: form } : props }
+      return { ...copy, props: form ? { ...props, loaded: seal(form) } : props }
     }
     return fill(data) as object
   },
