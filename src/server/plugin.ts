@@ -64,7 +64,7 @@ export const formsPlugin = (given: FormsPluginOptions = {}): Plugin => (config) 
     collections, custom: {
       ...config.custom, [MARK]: mark,
       // Only the API asks `access.respond`, so with it every form is loaded from there.
-      ...(options.puckBlock !== false && !options.access?.respond && { puckServerIntegrations: [...((config.custom?.puckServerIntegrations as unknown[] | undefined) ?? []), puckForms(options.puckBlock ?? 'Form')] }),
+      ...(options.puckBlock !== false && !options.access?.respond && { puckServerIntegrations: [...((config.custom?.puckServerIntegrations as unknown[] | undefined) ?? []), puckForms(options.puckBlock ?? 'Form', [slugs.forms, ...new Set(options.choiceSources?.map(({ collection }) => collection))])] }),
     },
     ...(providers.length > 0 && { admin: { ...config.admin, components: { ...config.admin?.components, providers: [...(config.admin?.components?.providers ?? []), ...providers] } } }),
   }

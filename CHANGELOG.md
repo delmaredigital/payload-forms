@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.3.0] - 2026-12-30
+
+### Added
+
+- Forms arrive with a Puck page, without code for it: with payload-puck 0.20 and its `resolvePuckData`, the plugin puts them into their blocks ([docs](https://plugins.delmaredigital.com/docs/forms/showing-forms#with-puck)). You no longer need `getFormsInPage` and a `FormsProvider` with `forms` there. With `access.respond`, forms still load in the browser, because only the API asks it.
+- `puckBlock` in the plugin options, for a form block that isn't called `Form`. `false` turns this off.
+- `FormLoader` takes a form your server has loaded, in `loaded`.
+
 ## [0.2.0] - 2026-12-28
 
 Before you update, read [Upgrade to 0.2](https://plugins.delmaredigital.com/docs/forms/upgrade-0-2). Postgres and SQLite need a migration.

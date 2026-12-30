@@ -47,6 +47,13 @@ describe('the part for payload-puck', () => {
     expect(html((props) => { props.form.id = other })).not.toContain('Your name')
   })
 
+  it('says which collections a cached page depends on, also if no form can be shown', async () => {
+    const [here, renamed] = [site, await createSite({ slugs: { forms: 'surveys' }, choiceSources: ['now', 'later'].map((name) => ({ name, collection: 'customers', places: () => null })) })]
+    const of = async (from: Site) => { const slugs: string[] = []; await integrations(from)[0]!.resolve(page(Form({ id: 999_999 })), { payload: from.payload, dependsOn: (...more: string[]) => slugs.push(...more) } as never); return slugs }
+    expect(await of(here)).toEqual(['forms'])
+    expect(await of(renamed)).toEqual(['surveys', 'customers'])
+  }, 30_000)
+
   it('throws away what a page has stored in place of a form', async () => {
     const { id: draft } = await site.createForm({ _status: 'draft' })
     const fake = { id: draft, version: 1, definition: { pages: [] } }

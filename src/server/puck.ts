@@ -46,17 +46,19 @@ setSealCheck((loaded) => {
 interface PuckForms {
   name: string
   blocks: string[]
-  resolve(data: object, context: { payload: Payload }): Promise<object>
+  resolve(data: object, context: { payload: Payload; dependsOn?(...collections: string[]): void }): Promise<object>
 }
 
 /**
  * Puts the forms of a Puck page into their blocks, so they arrive with the page. payload-puck 0.20 runs it for the
  * site and for its Preview. More than 20 forms on a page, and those nobody can fill in, are left to the browser.
  */
-export const puckForms = (block: string): PuckForms => ({
+export const puckForms = (block: string, collections: readonly string[]): PuckForms => ({
   name: 'payload-forms',
   blocks: [block],
-  async resolve(data, { payload }) {
+  async resolve(data, { payload, dependsOn }) {
+    // Also when no form can be filled in: the next change can open one.
+    dependsOn?.(...collections)
     const forms = await getFormsInPage(payload, data, { block })
     const fill = (value: unknown): unknown => {
       if (Array.isArray(value)) return value.map(fill)
