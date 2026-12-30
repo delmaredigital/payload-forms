@@ -1,5 +1,7 @@
 import type { CSSProperties } from 'react'
+import { isRecord } from '../core/util.js'
 import { FormLoader, type FormLoaderProps } from '../react/FormLoader.js'
+import type { FormToShow } from '../react/PayloadForm.js'
 import { FormName } from './FormName.js'
 
 export { FormsProvider } from '../react/FormLoader.js'
@@ -31,7 +33,7 @@ const english: FormBlockEditorTexts = {
   unavailable: 'This form isn’t published, or it takes no responses right now. Visitors see a short message here.',
 }
 
-export interface FormBlockOptions extends Omit<FormLoaderProps, 'id' | 'fullPage'> {
+export interface FormBlockOptions extends Omit<FormLoaderProps, 'id' | 'loaded' | 'fullPage'> {
   /** The name of the block in the editor. */
   label?: string
   /** What the block says to editors, in another language. What you leave out is in English. */
@@ -39,7 +41,13 @@ export interface FormBlockOptions extends Omit<FormLoaderProps, 'id' | 'fullPage
 }
 /** Pages saved before 0.1.2 have the title too. */
 type Picked = { id: string | number; title?: string } | null | undefined
-export interface FormBlockProps { form?: Picked }
+export interface FormBlockProps {
+  form?: Picked
+  /** The form itself. The server adds it before the page is rendered (see `puckForms`). It is never saved. */
+  loaded?: FormToShow
+}
+/** Page data can hold anything, so only what looks like this very form is shown. If not, the browser loads it. */
+const loadedForm = (loaded: unknown, id: string | number) => (isRecord(loaded) && String(loaded.id) === String(id) && isRecord(loaded.definition) && Array.isArray(loaded.definition.pages) ? loaded as unknown as FormToShow : undefined)
 
 const note: CSSProperties = { padding: 32, border: '1px dashed currentColor', borderRadius: 6, textAlign: 'center' }
 
@@ -96,10 +104,10 @@ export function createFormBlock({ label = 'Form', editorTexts, ...options }: For
         getItemSummary: (item: Picked) => (item?.id === undefined ? texts.form : <FormName key={item.id} id={item.id} url={`${serverURL}${path}`} unknown={texts.form} />),
       },
     },
-    render: ({ form, puck }: FormBlockProps & { puck?: { isEditing?: boolean } }) => {
+    render: ({ form, loaded, puck }: FormBlockProps & { puck?: { isEditing?: boolean } }) => {
       const id = form && typeof form === 'object' ? form.id : undefined
       if (typeof id !== 'string' && typeof id !== 'number') return puck?.isEditing ? <div style={note}>{texts.empty}</div> : <></>
-      const shown = <FormLoader {...options} id={id} unavailable={options.unavailable ?? (puck?.isEditing ? <div style={note}>{texts.unavailable}</div> : undefined)} />
+      const shown = <FormLoader {...options} id={id} loaded={loadedForm(loaded, id)} unavailable={options.unavailable ?? (puck?.isEditing ? <div style={note}>{texts.unavailable}</div> : undefined)} />
       // Clicks in the editor select the block instead of filling in the form.
       return puck?.isEditing ? <div inert>{shown}</div> : shown
     },

@@ -48,6 +48,11 @@ export interface FormsPluginOptions {
   builder?: false | string
   /** Where a published form can be seen, for a link in the builder: `/forms/:id`. */
   formURL?: string
+  /**
+   * The name of the form block in your Puck config. With payload-puck 0.20 and its `resolvePuckData`, forms then arrive
+   * with the page. Default: `Form`. `false` leaves loading them to the browser, as `access.respond` does.
+   */
+  puckBlock?: string | false
   /** The upload collection pictures are chosen from. Default: every upload collection. */
   media?: string | string[]
   /** Packages of question types, actions, settings and panels. */

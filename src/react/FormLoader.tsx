@@ -25,13 +25,15 @@ export function FormsProvider({ forms, extensions, languages, children }: FormsP
 
 export interface FormLoaderProps extends Omit<PayloadFormProps, 'form'> {
   id: string | number
+  /** The form with this id, if your server loaded it. Otherwise it comes from a `FormsProvider`, or from the API. */
+  loaded?: FormToShow
   /** Shown until the form is there. Default: an empty space of about its size. */
   loading?: ReactNode
   /** Shown when there is no such form, or it takes no responses. Default: a short message. */
   unavailable?: ReactNode
 }
 
-export interface FormBlockProps extends Omit<FormLoaderProps, 'id'> {
+export interface FormBlockProps extends Omit<FormLoaderProps, 'id' | 'loaded'> {
   /** What Payload stored in the block. It is always an id, although Payload's generated types also allow the form itself. */
   form?: string | number | { id: string | number } | null
 }
@@ -42,8 +44,9 @@ export function FormBlock({ form, ...props }: FormBlockProps) {
 }
 
 /** A published form by its id. It comes from a `FormsProvider`, or else from the API. */
-export function FormLoader({ id, loading, unavailable, ...props }: FormLoaderProps) {
-  const prepared = useContext(Loaded)[String(id)]
+export function FormLoader({ id, loaded, loading, unavailable, ...props }: FormLoaderProps) {
+  const provided = useContext(Loaded)[String(id)]
+  const prepared = loaded ?? provided
   const { serverURL = '', path = '/api/forms', messages, locale } = props
   const site = useContext(SiteLanguages)
   const languages = props.languages ?? site

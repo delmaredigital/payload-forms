@@ -26,3 +26,34 @@ export async function getFormsInPage(payload: Payload, data: unknown, { block, r
   const forms = await Promise.all([...ids].map(async (id) => [String(id), await getLiveForm(payload, id, { req, where })] as const))
   return Object.fromEntries(forms.filter((entry): entry is readonly [string, LiveForm] => entry[1] !== null))
 }
+
+/** What payload-puck gives an integration. Written out here, so this package works without it. */
+interface PuckForms {
+  name: string
+  blocks: string[]
+  resolve(data: object, context: { payload: Payload }): Promise<object>
+}
+
+/**
+ * Puts the forms of a Puck page into their blocks, so they arrive with the page. payload-puck 0.20 runs it for the
+ * site and for its Preview. More than 20 forms on a page, and those nobody can fill in, are left to the browser.
+ */
+export const puckForms = (block: string): PuckForms => ({
+  name: 'payload-forms',
+  blocks: [block],
+  async resolve(data, { payload }) {
+    const forms = await getFormsInPage(payload, data, { block })
+    const fill = (value: unknown): unknown => {
+      if (Array.isArray(value)) return value.map(fill)
+      if (!isRecord(value)) return value
+      const copy = Object.fromEntries(Object.entries(value).map(([key, item]) => [key, fill(item)]))
+      if (value.type !== block || !isRecord(copy.props)) return copy
+      // Whatever the page has stored there is not from here.
+      const { loaded: _, ...props } = copy.props
+      const id = isRecord(props.form) ? props.form.id : props.form
+      const form = typeof id === 'string' || typeof id === 'number' ? forms[String(id)] : undefined
+      return { ...copy, props: form ? { ...props, loaded: form } : props }
+    }
+    return fill(data) as object
+  },
+})

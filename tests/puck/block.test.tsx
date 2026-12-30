@@ -29,6 +29,15 @@ describe('the Puck block', () => {
     expect(html).toContain('Name')
     expect(fetch).not.toHaveBeenCalled()
   })
+  it('shows the form that the server put into the block, without a request', () => {
+    const data = page({ id: 7 })
+    const html = (loaded: unknown) => renderToString(<Render config={config} data={{ ...data, content: [{ type: 'Form', props: { ...data.content[0]!.props, loaded } }] } as never} />)
+    expect(html(live)).toContain('Name')
+    expect(html({ ...live, id: '7' })).toContain('Name')
+    expect(fetch).not.toHaveBeenCalled()
+    // Not this form, or not a form at all: the browser loads the right one.
+    for (const wrong of [{ ...live, id: 8 }, { id: 7 }, { id: 7, definition: { pages: 'x' } }, 'x', [], null]) expect(html(wrong)).not.toContain('Name')
+  })
   it('explains itself when a form is closed or gone, and survives broken page data', async () => {
     render(<Render config={config} data={page({ id: 8 })} />)
     expect(await screen.findByText('This form is closed')).toBeTruthy()

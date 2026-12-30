@@ -13,6 +13,7 @@ import { release } from './locks.js'
 import { alone } from './mongo.js'
 import { RETURN, settleOverdue } from './payments.js'
 import { placesNow, tidyRegisters } from './places.js'
+import { puckForms } from './puck.js'
 import { settleStarted } from './responses.js'
 import { savesTogether } from './together.js'
 import type { FormsContext, FormsPluginOptions, LiveForm } from './options.js'
@@ -60,7 +61,11 @@ export const formsPlugin = (given: FormsPluginOptions = {}): Plugin => (config) 
       warnAboutTwins(context, payload)
       if (savesTogether(options)) await needTransactions(payload)
     },
-    collections, custom: { ...config.custom, [MARK]: mark },
+    collections, custom: {
+      ...config.custom, [MARK]: mark,
+      // Only the API asks `access.respond`, so with it every form is loaded from there.
+      ...(options.puckBlock !== false && !options.access?.respond && { puckServerIntegrations: [...((config.custom?.puckServerIntegrations as unknown[] | undefined) ?? []), puckForms(options.puckBlock ?? 'Form')] }),
+    },
     ...(providers.length > 0 && { admin: { ...config.admin, components: { ...config.admin?.components, providers: [...(config.admin?.components?.providers ?? []), ...providers] } } }),
   }
 }
