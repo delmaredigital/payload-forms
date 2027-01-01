@@ -5,7 +5,13 @@ import type { FormsContext } from './options.js'
 import { ask } from './payloads.js'
 
 /** Sites often have customer logins too, so being signed in is not enough. */
-export const isAdminUser: Access = ({ req }) => Boolean(req.user) && req.user?.collection === req.payload.config.admin.user
+export const isAdminUser: Access = async ({ req }) => {
+  const { user, payload } = req
+  if (!user || user.collection !== payload.config.admin.user) return false
+  // Some sites keep customers and staff in one collection, and say here who gets into the admin.
+  const enter = payload.collections[user.collection as CollectionSlug]?.config.access.admin
+  return enter ? Boolean(await ask(enter as Access, user.collection as CollectionSlug, { req })) : true
+}
 
 /**
  * The same condition, where being a draft counts for nothing. Whoever may open

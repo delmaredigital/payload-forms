@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.3.1] - 2026-12-31
+
+### Security
+
+- **Customers who may not enter the admin panel no longer manage forms.** Without `access.manage`, everyone in the collection of your admin users could build forms, and read and delete responses through the API, also those your `access.admin` rule keeps out of the panel. Now that rule counts here too. This affects sites with customers and staff in one collection, in all versions before. If you can't update yet, set `access.manage`. The same goes for users with an API key: one that `access.admin` keeps out now needs `access.manage` to work with forms.
+
 ## [0.3.0] - 2026-12-31
 
 ### Added
